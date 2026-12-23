@@ -701,3 +701,72 @@ TEST_CASE("InputQueue keeps the server in step with the client's prediction unde
   // Applying the newest input each tick instead corrects on more than a third of snapshots.
   CHECK(corrections * 100 <= snapshots * 5);
 }
+
+namespace {
+StateSnapshot MakeSnapshot(int index) {
+  StateSnapshot snapshot;
+  snapshot.server_tick = 300;
+  snapshot.client_id = "0123456789abcdef0123456" + std::string(1, static_cast<char>('a' + index));
+  snapshot.pos_x = 1.5 + index;
+  snapshot.vel_x = 0.25 + index;
+  snapshot.health = 100.0 - index;
+  snapshot.ammo_in_mag = 30;
+  snapshot.view_yaw_q = static_cast<int16_t>(100 + index);
+  return snapshot;
+}
+
+StateSnapshotDelta MakeDelta(int index) {
+  StateSnapshotDelta delta;
+  delta.server_tick = 300;
+  delta.base_tick = 297;
+  delta.mask = kSnapshotMaskPosX | kSnapshotMaskHealth;
+  delta.client_id = "delta0123456789abcdef012" + std::string(1, static_cast<char>('a' + index));
+  delta.pos_x = 2.5 + index;
+  delta.health = 50.0 - index;
+  return delta;
+}
+} // namespace
+
+TEST_CASE("Snapshot batches carry every player once within the size limit") {
+  std::vector<StateSnapshot> keyframes;
+  std::vector<StateSnapshotDelta> deltas;
+  for (int i = 0; i < 12; ++i) {
+    keyframes.push_back(MakeSnapshot(i));
+    deltas.push_back(MakeDelta(i));
+  }
+  const auto payloads = BuildSnapshotBatchPayloads(keyframes, deltas);
+  CHECK(payloads.size() > 1);
+  CHECK(payloads.size() <= 4);
+  size_t keyframe_count = 0;
+  size_t delta_count = 0;
+  for (const auto &payload : payloads) {
+    CHECK(payload.size() + kProtocolHeaderBytes <= kMaxSnapshotMessageBytes);
+    flatbuffers::Verifier verifier(payload.data(), payload.size());
+    REQUIRE(verifier.VerifyBuffer<afps::protocol::SnapshotBatch>());
+    const auto *batch = flatbuffers::GetRoot<afps::protocol::SnapshotBatch>(payload.data());
+    for (unsigned i = 0; batch->keyframes() && i < batch->keyframes()->size(); ++i) {
+      const auto *entry = batch->keyframes()->Get(i);
+      const auto &expected = keyframes[keyframe_count++];
+      CHECK(entry->client_id()->str() == expected.client_id);
+      CHECK(entry->pos_x() == expected.pos_x);
+      CHECK(entry->health() == expected.health);
+      CHECK(entry->view_yaw_q() == expected.view_yaw_q);
+    }
+    for (unsigned i = 0; batch->deltas() && i < batch->deltas()->size(); ++i) {
+      const auto *entry = batch->deltas()->Get(i);
+      const auto &expected = deltas[delta_count++];
+      CHECK(entry->client_id()->str() == expected.client_id);
+      CHECK(entry->base_tick() == 297);
+      CHECK(entry->mask() == expected.mask);
+      CHECK(entry->pos_x() == expected.pos_x);
+    }
+  }
+  CHECK(keyframe_count == keyframes.size());
+  CHECK(delta_count == deltas.size());
+}
+
+TEST_CASE("Snapshot batches handle no players and a limit smaller than one") {
+  CHECK(BuildSnapshotBatchPayloads({}, {}).empty());
+  const auto payloads = BuildSnapshotBatchPayloads({MakeSnapshot(0), MakeSnapshot(1)}, {}, 10);
+  CHECK(payloads.size() == 2);
+}

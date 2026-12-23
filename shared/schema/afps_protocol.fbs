@@ -19,7 +19,8 @@ enum MessageType:ushort {
   Error = 12,
   Disconnect = 13,
   FireWeaponRequest = 14,
-  SetLoadoutRequest = 15
+  SetLoadoutRequest = 15,
+  SnapshotBatch = 16
 }
 
 enum HitKind:ubyte {
@@ -343,4 +344,11 @@ table Error {
 table Disconnect {
   code:string;
   message:string;
+}
+
+// Every player's state for one snapshot tick, in as many messages as it takes to keep each within
+// one packet. Each player is in exactly one of them.
+table SnapshotBatch {
+  keyframes:[StateSnapshot];
+  deltas:[StateSnapshotDelta];
 }

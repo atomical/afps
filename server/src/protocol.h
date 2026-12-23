@@ -6,13 +6,16 @@
 #include <variant>
 #include <vector>
 
-constexpr int kProtocolVersion = 8;
+constexpr int kProtocolVersion = 9;
 constexpr int kServerTickRate = 60;
 constexpr int kSnapshotRate = 20;
 constexpr int kSnapshotKeyframeInterval = 5;
 constexpr size_t kMaxClientMessageBytes = 4096;
 constexpr size_t kMaxRecentInputs = 8;
 constexpr size_t kProtocolHeaderBytes = 20;
+// Snapshot messages stay below this, so that each fits in one packet and losing a packet costs no
+// more than one message. libdatachannel's default MTU of 1280 leaves 1144 bytes for a message.
+constexpr size_t kMaxSnapshotMessageBytes = 1100;
 constexpr const char *kReliableChannelLabel = "afps_reliable";
 constexpr const char *kUnreliableChannelLabel = "afps_unreliable";
 constexpr uint8_t kProtocolMagic[4] = {'A', 'F', 'P', 'S'};
@@ -365,7 +368,8 @@ enum class MessageType : uint16_t {
   Error = 12,
   Disconnect = 13,
   FireWeaponRequest = 14,
-  SetLoadoutRequest = 15
+  SetLoadoutRequest = 15,
+  SnapshotBatch = 16
 };
 
 struct MessageHeader {
@@ -400,6 +404,11 @@ std::vector<uint8_t> BuildProtocolError(const std::string &code, const std::stri
                                         uint32_t msg_seq, uint32_t server_seq_ack);
 std::vector<uint8_t> BuildPong(const Pong &pong, uint32_t msg_seq, uint32_t server_seq_ack);
 std::vector<uint8_t> BuildGameEventBatch(const GameEventBatch &event, uint32_t msg_seq, uint32_t server_seq_ack);
+// Payloads (without envelope, so all recipients can share them) of the SnapshotBatch messages for
+// one snapshot tick.
+std::vector<std::vector<uint8_t>> BuildSnapshotBatchPayloads(
+    const std::vector<StateSnapshot> &keyframes, const std::vector<StateSnapshotDelta> &deltas,
+    size_t max_message_bytes = kMaxSnapshotMessageBytes);
 std::vector<uint8_t> BuildStateSnapshot(const StateSnapshot &snapshot, uint32_t msg_seq, uint32_t server_seq_ack);
 std::vector<uint8_t> BuildStateSnapshotDelta(const StateSnapshotDelta &delta, uint32_t msg_seq,
                                              uint32_t server_seq_ack);

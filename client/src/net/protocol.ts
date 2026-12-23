@@ -25,6 +25,7 @@ import { ServerHello as ServerHelloFbs } from './fbs/afps/protocol/server-hello'
 import { SetLoadoutRequestT } from './fbs/afps/protocol/set-loadout-request';
 import { ShotFiredFx } from './fbs/afps/protocol/shot-fired-fx';
 import { ShotTraceFx } from './fbs/afps/protocol/shot-trace-fx';
+import { SnapshotBatch as SnapshotBatchFbs } from './fbs/afps/protocol/snapshot-batch';
 import { StateSnapshot as StateSnapshotFbs } from './fbs/afps/protocol/state-snapshot';
 import { StateSnapshotDelta as StateSnapshotDeltaFbs } from './fbs/afps/protocol/state-snapshot-delta';
 import { SurfaceType } from './fbs/afps/protocol/surface-type';
@@ -32,7 +33,7 @@ import { VentFx } from './fbs/afps/protocol/vent-fx';
 import { MessageType } from './fbs/afps/protocol/message-type';
 import type { InputCmd } from './input_cmd';
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 export const SNAPSHOT_MASK_POS_X = 1 << 0;
 export const SNAPSHOT_MASK_POS_Y = 1 << 1;
 export const SNAPSHOT_MASK_POS_Z = 1 << 2;
@@ -328,7 +329,7 @@ const toUint8Array = (data: ArrayBuffer | Uint8Array) =>
   data instanceof Uint8Array ? data : new Uint8Array(data);
 
 const isMessageType = (value: number): value is MessageType =>
-  value >= MessageType.ClientHello && value <= MessageType.SetLoadoutRequest;
+  MessageType[value] !== undefined;
 
 export const decodeEnvelope = (data: ArrayBuffer | Uint8Array): DecodedEnvelope | null => {
   const bytes = toUint8Array(data);
@@ -575,7 +576,10 @@ export const parsePongPayload = (payload: Uint8Array): PongMessage | null => {
 
 export const parseStateSnapshotPayload = (payload: Uint8Array): StateSnapshot | null => {
   const bb = new flatbuffers.ByteBuffer(payload);
-  const message = StateSnapshotFbs.getRootAsStateSnapshot(bb);
+  return readStateSnapshot(StateSnapshotFbs.getRootAsStateSnapshot(bb));
+};
+
+const readStateSnapshot = (message: StateSnapshotFbs): StateSnapshot | null => {
   const serverTick = message.serverTick();
   const lastProcessedInputSeq = message.lastProcessedInputSeq();
   if (serverTick < 0 || lastProcessedInputSeq < -1) {
@@ -624,7 +628,10 @@ export const parseStateSnapshotPayload = (payload: Uint8Array): StateSnapshot | 
 
 export const parseStateSnapshotDeltaPayload = (payload: Uint8Array): StateSnapshotDelta | null => {
   const bb = new flatbuffers.ByteBuffer(payload);
-  const message = StateSnapshotDeltaFbs.getRootAsStateSnapshotDelta(bb);
+  return readStateSnapshotDelta(StateSnapshotDeltaFbs.getRootAsStateSnapshotDelta(bb));
+};
+
+const readStateSnapshotDelta = (message: StateSnapshotDeltaFbs): StateSnapshotDelta | null => {
   const serverTick = message.serverTick();
   const baseTick = message.baseTick();
   const lastProcessedInputSeq = message.lastProcessedInputSeq();
@@ -684,6 +691,27 @@ export const parseStateSnapshotDeltaPayload = (payload: Uint8Array): StateSnapsh
     return null;
   }
   return snapshot;
+};
+
+/** The players in one SnapshotBatch message. Malformed entries are left out. */
+export const parseSnapshotBatchPayload = (payload: Uint8Array): SnapshotMessage[] => {
+  const message = SnapshotBatchFbs.getRootAsSnapshotBatch(new flatbuffers.ByteBuffer(payload));
+  const snapshots: SnapshotMessage[] = [];
+  for (let i = 0; i < message.keyframesLength(); i += 1) {
+    const entry = message.keyframes(i);
+    const snapshot = entry && readStateSnapshot(entry);
+    if (snapshot) {
+      snapshots.push(snapshot);
+    }
+  }
+  for (let i = 0; i < message.deltasLength(); i += 1) {
+    const entry = message.deltas(i);
+    const delta = entry && readStateSnapshotDelta(entry);
+    if (delta) {
+      snapshots.push(delta);
+    }
+  }
+  return snapshots;
 };
 
 export const parseGameEventPayload = (payload: Uint8Array): GameEventBatch | null => {
