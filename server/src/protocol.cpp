@@ -47,7 +47,7 @@ void WriteU32(uint8_t *data, uint32_t value) {
 
 bool IsValidMessageType(uint16_t value) {
   return value >= static_cast<uint16_t>(MessageType::ClientHello) &&
-         value <= static_cast<uint16_t>(MessageType::SetLoadoutRequest);
+         value <= static_cast<uint16_t>(MessageType::MatchState);
 }
 
 template <typename T>
@@ -156,6 +156,9 @@ bool ParseClientHelloPayload(const std::vector<uint8_t> &payload, ClientHello &o
   }
   if (const auto *character_id = hello->character_id()) {
     out.character_id = character_id->str();
+  }
+  if (const auto *resume_nonce = hello->resume_nonce()) {
+    out.resume_nonce = resume_nonce->str();
   }
   return true;
 }
@@ -708,5 +711,26 @@ std::vector<uint8_t> BuildPlayerProfile(const PlayerProfile &profile, uint32_t m
   const auto offset = afps::protocol::CreatePlayerProfile(builder, client_id, nickname, character_id);
   builder.Finish(offset);
   return EncodeEnvelope(MessageType::PlayerProfile, builder.GetBufferPointer(), builder.GetSize(), msg_seq,
+                        server_seq_ack);
+}
+
+std::vector<uint8_t> BuildMatchState(const MatchState &state, uint32_t msg_seq, uint32_t server_seq_ack) {
+  flatbuffers::FlatBufferBuilder builder(512);
+  std::vector<flatbuffers::Offset<afps::protocol::MatchStanding>> standings;
+  standings.reserve(state.standings.size());
+  for (const auto &standing : state.standings) {
+    const auto client_id = builder.CreateString(standing.client_id);
+    const auto nickname = builder.CreateString(standing.nickname);
+    standings.push_back(afps::protocol::CreateMatchStanding(builder, client_id, nickname,
+                                                            static_cast<uint16_t>(standing.place),
+                                                            standing.kills, standing.deaths));
+  }
+  const auto standings_offset = builder.CreateVector(standings);
+  builder.Finish(afps::protocol::CreateMatchState(
+      builder, static_cast<afps::protocol::MatchPhase>(state.phase), state.server_tick,
+      state.phase_end_tick, state.reset_tick, state.kill_limit, state.time_limit_seconds,
+      state.short_handed, static_cast<afps::protocol::MatchEndReason>(state.end_reason),
+      standings_offset));
+  return EncodeEnvelope(MessageType::MatchState, builder.GetBufferPointer(), builder.GetSize(), msg_seq,
                         server_seq_ack);
 }

@@ -36,6 +36,7 @@ private:
 #include "combat.h"
 #include "input_queue.h"
 #include "map_world.h"
+#include "match.h"
 #include "signaling.h"
 #include "sim/sim.h"
 #include "weapons/weapon_defs.h"
@@ -47,11 +48,15 @@ public:
            int tick_rate,
            int snapshot_keyframe_interval,
            uint32_t map_seed = 0,
-           const afps::world::MapWorldOptions &map_options = {});
+           const afps::world::MapWorldOptions &map_options = {},
+           const afps::match::Config &match_config = {});
   ~TickLoop();
 
   void Start();
   void Stop();
+
+  // For code on the tick thread, such as bots.
+  const afps::match::Match &match() const { return match_; }
 
 private:
   struct WeaponSlotState {
@@ -93,6 +98,10 @@ private:
 
   void Run();
   void Step();
+  // Match bookkeeping around the simulation; the state machine itself is in match.h.
+  void KeepDepartedScores(const std::unordered_set<std::string> &active);
+  void RestoreScore(const std::string &connection_id);
+  void SendMatchState(const std::vector<std::string> &active_ids);
 
   SignalingStore &store_;
   TickAccumulator accumulator_;
@@ -115,6 +124,17 @@ private:
   std::vector<afps::combat::ProjectileState> projectiles_;
   std::vector<PickupState> pickups_;
   std::unordered_set<std::string> pickup_sync_sent_;
+  afps::match::Match match_;
+  MatchState match_state_; // as last announced
+  bool match_state_stale_ = true;
+  std::unordered_set<std::string> match_state_sent_;
+  std::unordered_map<std::string, PlayerIdentity> identities_;
+  struct KeptScore {
+    int kills = 0;
+    int deaths = 0;
+  };
+  // Scores of players who left this match, by connection nonce, in case they reconnect.
+  std::unordered_map<std::string, KeptScore> departed_scores_;
   int next_projectile_id_ = 1;
   uint32_t map_seed_ = 0;
   afps::world::MapWorldOptions map_options_{};

@@ -188,6 +188,43 @@ ParseResult ParseArgs(int argc, const char *const *argv) {
           result.config.handshake_timeout_seconds = seconds;
         }
       }
+    } else if (arg == "--match-mode") {
+      auto value = require_value("--match-mode");
+      if (!value.empty()) {
+        result.config.match_mode = value;
+      }
+    } else if (arg == "--match-kill-limit") {
+      auto value = require_value("--match-kill-limit");
+      if (!value.empty()) {
+        const int parsed = ParseNonNegativeInt(value, "match kill limit", result.errors);
+        if (parsed >= 0) {
+          result.config.match_kill_limit = parsed;
+        }
+      }
+    } else if (arg == "--match-time-limit") {
+      auto value = require_value("--match-time-limit");
+      if (!value.empty()) {
+        const int parsed = ParseNonNegativeInt(value, "match time limit", result.errors);
+        if (parsed >= 0) {
+          result.config.match_time_limit_seconds = parsed;
+        }
+      }
+    } else if (arg == "--match-warmup") {
+      auto value = require_value("--match-warmup");
+      if (!value.empty()) {
+        const int parsed = ParseNonNegativeInt(value, "match warmup", result.errors);
+        if (parsed >= 0) {
+          result.config.match_warmup_seconds = parsed;
+        }
+      }
+    } else if (arg == "--match-results") {
+      auto value = require_value("--match-results");
+      if (!value.empty()) {
+        const int parsed = ParseNonNegativeInt(value, "match results", result.errors);
+        if (parsed >= 0) {
+          result.config.match_results_seconds = parsed;
+        }
+      }
     } else {
       result.errors.push_back("Unknown argument: " + arg);
     }
@@ -225,8 +262,31 @@ std::vector<std::string> ValidateConfig(const ServerConfig &config) {
   if (!(config.map_mode == "legacy" || config.map_mode == "static")) {
     errors.push_back("Map mode must be one of: legacy, static");
   }
+  if (!(config.match_mode == "ffa" || config.match_mode == "endless")) {
+    errors.push_back("Match mode must be one of: ffa, endless");
+  }
+  if (config.match_mode == "ffa" && config.match_kill_limit == 0 &&
+      config.match_time_limit_seconds == 0) {
+    errors.push_back("A match needs a kill limit or a time limit; use --match-mode endless for neither");
+  }
+  if (config.match_time_limit_seconds > afps::match::kMaxPhaseSeconds ||
+      config.match_warmup_seconds > afps::match::kMaxPhaseSeconds ||
+      config.match_results_seconds > afps::match::kMaxPhaseSeconds) {
+    errors.push_back("Match times must be at most a day");
+  }
   if (config.map_mode == "static" && config.map_manifest_path.empty()) {
     errors.push_back("Static map mode requires --map-manifest <path>");
   }
   return errors;
+}
+
+afps::match::Config BuildMatchConfig(const ServerConfig &config) {
+  afps::match::Config match;
+  match.mode = config.match_mode == "endless" ? afps::match::Mode::Endless
+                                              : afps::match::Mode::FreeForAll;
+  match.kill_limit = config.match_kill_limit;
+  match.time_limit_seconds = config.match_time_limit_seconds;
+  match.warmup_seconds = config.match_warmup_seconds;
+  match.results_seconds = config.match_results_seconds;
+  return match;
 }

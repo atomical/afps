@@ -35,6 +35,7 @@ struct CombatState {
   int deaths = 0;
   bool alive = true;
   double respawn_timer = 0.0;
+  bool damage_off = false; // set while the match results are shown
 };
 
 class PoseHistory {

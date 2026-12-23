@@ -678,6 +678,20 @@ std::vector<std::string> SignalingStore::ReadyConnectionIds() {
   return ready;
 }
 
+PlayerIdentity SignalingStore::Identity(const std::string &connection_id) const {
+  std::shared_ptr<ConnectionState> connection;
+  {
+    std::scoped_lock lock(mutex_);
+    const auto iter = connections_.find(connection_id);
+    if (iter == connections_.end()) {
+      return {};
+    }
+    connection = iter->second;
+  }
+  std::scoped_lock lock(connection->mutex);
+  return {connection->nickname, connection->connection_nonce, connection->resume_nonce};
+}
+
 bool SignalingStore::SendReliable(const std::string &connection_id, const std::vector<uint8_t> &message) {
   std::shared_ptr<ConnectionState> connection;
   {
@@ -1117,6 +1131,7 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
       connection->client_build = hello.build;
       connection->nickname = nickname;
       connection->character_id = character_id;
+      connection->resume_nonce = hello.resume_nonce;
     }
     log_event("handshake_complete", hello.build);
 

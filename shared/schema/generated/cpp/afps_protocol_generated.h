@@ -108,6 +108,14 @@ struct PlayerProfile;
 struct PlayerProfileBuilder;
 struct PlayerProfileT;
 
+struct MatchStanding;
+struct MatchStandingBuilder;
+struct MatchStandingT;
+
+struct MatchState;
+struct MatchStateBuilder;
+struct MatchStateT;
+
 struct GameEvent;
 struct GameEventBuilder;
 struct GameEventT;
@@ -171,11 +179,12 @@ enum class MessageType : uint16_t {
   Disconnect = 13,
   FireWeaponRequest = 14,
   SetLoadoutRequest = 15,
+  MatchState = 16,
   MIN = ClientHello,
-  MAX = SetLoadoutRequest
+  MAX = MatchState
 };
 
-inline const MessageType (&EnumValuesMessageType())[15] {
+inline const MessageType (&EnumValuesMessageType())[16] {
   static const MessageType values[] = {
     MessageType::ClientHello,
     MessageType::ServerHello,
@@ -191,13 +200,14 @@ inline const MessageType (&EnumValuesMessageType())[15] {
     MessageType::Error,
     MessageType::Disconnect,
     MessageType::FireWeaponRequest,
-    MessageType::SetLoadoutRequest
+    MessageType::SetLoadoutRequest,
+    MessageType::MatchState
   };
   return values;
 }
 
 inline const char * const *EnumNamesMessageType() {
-  static const char * const names[16] = {
+  static const char * const names[17] = {
     "ClientHello",
     "ServerHello",
     "JoinRequest",
@@ -213,13 +223,14 @@ inline const char * const *EnumNamesMessageType() {
     "Disconnect",
     "FireWeaponRequest",
     "SetLoadoutRequest",
+    "MatchState",
     nullptr
   };
   return names;
 }
 
 inline const char *EnumNameMessageType(MessageType e) {
-  if (::flatbuffers::IsOutRange(e, MessageType::ClientHello, MessageType::SetLoadoutRequest)) return "";
+  if (::flatbuffers::IsOutRange(e, MessageType::ClientHello, MessageType::MatchState)) return "";
   const size_t index = static_cast<size_t>(e) - static_cast<size_t>(MessageType::ClientHello);
   return EnumNamesMessageType()[index];
 }
@@ -360,6 +371,81 @@ inline const char *EnumNameKillCause(KillCause e) {
   if (::flatbuffers::IsOutRange(e, KillCause::Unknown, KillCause::Shockwave)) return "";
   const size_t index = static_cast<size_t>(e);
   return EnumNamesKillCause()[index];
+}
+
+enum class MatchPhase : uint8_t {
+  Endless = 0,
+  Waiting = 1,
+  Warmup = 2,
+  Live = 3,
+  Results = 4,
+  MIN = Endless,
+  MAX = Results
+};
+
+inline const MatchPhase (&EnumValuesMatchPhase())[5] {
+  static const MatchPhase values[] = {
+    MatchPhase::Endless,
+    MatchPhase::Waiting,
+    MatchPhase::Warmup,
+    MatchPhase::Live,
+    MatchPhase::Results
+  };
+  return values;
+}
+
+inline const char * const *EnumNamesMatchPhase() {
+  static const char * const names[6] = {
+    "Endless",
+    "Waiting",
+    "Warmup",
+    "Live",
+    "Results",
+    nullptr
+  };
+  return names;
+}
+
+inline const char *EnumNameMatchPhase(MatchPhase e) {
+  if (::flatbuffers::IsOutRange(e, MatchPhase::Endless, MatchPhase::Results)) return "";
+  const size_t index = static_cast<size_t>(e);
+  return EnumNamesMatchPhase()[index];
+}
+
+enum class MatchEndReason : uint8_t {
+  None = 0,
+  KillLimit = 1,
+  TimeLimit = 2,
+  PlayersLeft = 3,
+  MIN = None,
+  MAX = PlayersLeft
+};
+
+inline const MatchEndReason (&EnumValuesMatchEndReason())[4] {
+  static const MatchEndReason values[] = {
+    MatchEndReason::None,
+    MatchEndReason::KillLimit,
+    MatchEndReason::TimeLimit,
+    MatchEndReason::PlayersLeft
+  };
+  return values;
+}
+
+inline const char * const *EnumNamesMatchEndReason() {
+  static const char * const names[5] = {
+    "None",
+    "KillLimit",
+    "TimeLimit",
+    "PlayersLeft",
+    nullptr
+  };
+  return names;
+}
+
+inline const char *EnumNameMatchEndReason(MatchEndReason e) {
+  if (::flatbuffers::IsOutRange(e, MatchEndReason::None, MatchEndReason::PlayersLeft)) return "";
+  const size_t index = static_cast<size_t>(e);
+  return EnumNamesMatchEndReason()[index];
 }
 
 enum class FxEvent : uint8_t {
@@ -2167,6 +2253,7 @@ struct ClientHelloT : public ::flatbuffers::NativeTable {
   std::string build{};
   std::string nickname{};
   std::string character_id{};
+  std::string resume_nonce{};
 };
 
 struct ClientHello FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -2178,7 +2265,8 @@ struct ClientHello FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_CONNECTION_ID = 8,
     VT_BUILD = 10,
     VT_NICKNAME = 12,
-    VT_CHARACTER_ID = 14
+    VT_CHARACTER_ID = 14,
+    VT_RESUME_NONCE = 16
   };
   uint16_t protocol_version() const {
     return GetField<uint16_t>(VT_PROTOCOL_VERSION, 0);
@@ -2198,6 +2286,9 @@ struct ClientHello FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::String *character_id() const {
     return GetPointer<const ::flatbuffers::String *>(VT_CHARACTER_ID);
   }
+  const ::flatbuffers::String *resume_nonce() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_RESUME_NONCE);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -2212,6 +2303,8 @@ struct ClientHello FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyString(nickname()) &&
            VerifyOffset(verifier, VT_CHARACTER_ID) &&
            verifier.VerifyString(character_id()) &&
+           VerifyOffset(verifier, VT_RESUME_NONCE) &&
+           verifier.VerifyString(resume_nonce()) &&
            verifier.EndTable();
   }
   ClientHelloT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -2241,6 +2334,9 @@ struct ClientHelloBuilder {
   void add_character_id(::flatbuffers::Offset<::flatbuffers::String> character_id) {
     fbb_.AddOffset(ClientHello::VT_CHARACTER_ID, character_id);
   }
+  void add_resume_nonce(::flatbuffers::Offset<::flatbuffers::String> resume_nonce) {
+    fbb_.AddOffset(ClientHello::VT_RESUME_NONCE, resume_nonce);
+  }
   explicit ClientHelloBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -2259,8 +2355,10 @@ inline ::flatbuffers::Offset<ClientHello> CreateClientHello(
     ::flatbuffers::Offset<::flatbuffers::String> connection_id = 0,
     ::flatbuffers::Offset<::flatbuffers::String> build = 0,
     ::flatbuffers::Offset<::flatbuffers::String> nickname = 0,
-    ::flatbuffers::Offset<::flatbuffers::String> character_id = 0) {
+    ::flatbuffers::Offset<::flatbuffers::String> character_id = 0,
+    ::flatbuffers::Offset<::flatbuffers::String> resume_nonce = 0) {
   ClientHelloBuilder builder_(_fbb);
+  builder_.add_resume_nonce(resume_nonce);
   builder_.add_character_id(character_id);
   builder_.add_nickname(nickname);
   builder_.add_build(build);
@@ -2277,12 +2375,14 @@ inline ::flatbuffers::Offset<ClientHello> CreateClientHelloDirect(
     const char *connection_id = nullptr,
     const char *build = nullptr,
     const char *nickname = nullptr,
-    const char *character_id = nullptr) {
+    const char *character_id = nullptr,
+    const char *resume_nonce = nullptr) {
   auto session_token__ = session_token ? _fbb.CreateString(session_token) : 0;
   auto connection_id__ = connection_id ? _fbb.CreateString(connection_id) : 0;
   auto build__ = build ? _fbb.CreateString(build) : 0;
   auto nickname__ = nickname ? _fbb.CreateString(nickname) : 0;
   auto character_id__ = character_id ? _fbb.CreateString(character_id) : 0;
+  auto resume_nonce__ = resume_nonce ? _fbb.CreateString(resume_nonce) : 0;
   return afps::protocol::CreateClientHello(
       _fbb,
       protocol_version,
@@ -2290,7 +2390,8 @@ inline ::flatbuffers::Offset<ClientHello> CreateClientHelloDirect(
       connection_id__,
       build__,
       nickname__,
-      character_id__);
+      character_id__,
+      resume_nonce__);
 }
 
 ::flatbuffers::Offset<ClientHello> CreateClientHello(::flatbuffers::FlatBufferBuilder &_fbb, const ClientHelloT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -4273,6 +4374,295 @@ inline ::flatbuffers::Offset<PlayerProfile> CreatePlayerProfileDirect(
 
 ::flatbuffers::Offset<PlayerProfile> CreatePlayerProfile(::flatbuffers::FlatBufferBuilder &_fbb, const PlayerProfileT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
 
+struct MatchStandingT : public ::flatbuffers::NativeTable {
+  typedef MatchStanding TableType;
+  std::string client_id{};
+  std::string nickname{};
+  uint16_t place = 0;
+  int32_t kills = 0;
+  int32_t deaths = 0;
+};
+
+struct MatchStanding FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef MatchStandingT NativeTableType;
+  typedef MatchStandingBuilder Builder;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_CLIENT_ID = 4,
+    VT_NICKNAME = 6,
+    VT_PLACE = 8,
+    VT_KILLS = 10,
+    VT_DEATHS = 12
+  };
+  const ::flatbuffers::String *client_id() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_CLIENT_ID);
+  }
+  const ::flatbuffers::String *nickname() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_NICKNAME);
+  }
+  uint16_t place() const {
+    return GetField<uint16_t>(VT_PLACE, 0);
+  }
+  int32_t kills() const {
+    return GetField<int32_t>(VT_KILLS, 0);
+  }
+  int32_t deaths() const {
+    return GetField<int32_t>(VT_DEATHS, 0);
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyOffset(verifier, VT_CLIENT_ID) &&
+           verifier.VerifyString(client_id()) &&
+           VerifyOffset(verifier, VT_NICKNAME) &&
+           verifier.VerifyString(nickname()) &&
+           VerifyField<uint16_t>(verifier, VT_PLACE, 2) &&
+           VerifyField<int32_t>(verifier, VT_KILLS, 4) &&
+           VerifyField<int32_t>(verifier, VT_DEATHS, 4) &&
+           verifier.EndTable();
+  }
+  MatchStandingT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(MatchStandingT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<MatchStanding> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const MatchStandingT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct MatchStandingBuilder {
+  typedef MatchStanding Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_client_id(::flatbuffers::Offset<::flatbuffers::String> client_id) {
+    fbb_.AddOffset(MatchStanding::VT_CLIENT_ID, client_id);
+  }
+  void add_nickname(::flatbuffers::Offset<::flatbuffers::String> nickname) {
+    fbb_.AddOffset(MatchStanding::VT_NICKNAME, nickname);
+  }
+  void add_place(uint16_t place) {
+    fbb_.AddElement<uint16_t>(MatchStanding::VT_PLACE, place, 0);
+  }
+  void add_kills(int32_t kills) {
+    fbb_.AddElement<int32_t>(MatchStanding::VT_KILLS, kills, 0);
+  }
+  void add_deaths(int32_t deaths) {
+    fbb_.AddElement<int32_t>(MatchStanding::VT_DEATHS, deaths, 0);
+  }
+  explicit MatchStandingBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<MatchStanding> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<MatchStanding>(end);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<MatchStanding> CreateMatchStanding(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    ::flatbuffers::Offset<::flatbuffers::String> client_id = 0,
+    ::flatbuffers::Offset<::flatbuffers::String> nickname = 0,
+    uint16_t place = 0,
+    int32_t kills = 0,
+    int32_t deaths = 0) {
+  MatchStandingBuilder builder_(_fbb);
+  builder_.add_deaths(deaths);
+  builder_.add_kills(kills);
+  builder_.add_nickname(nickname);
+  builder_.add_client_id(client_id);
+  builder_.add_place(place);
+  return builder_.Finish();
+}
+
+inline ::flatbuffers::Offset<MatchStanding> CreateMatchStandingDirect(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    const char *client_id = nullptr,
+    const char *nickname = nullptr,
+    uint16_t place = 0,
+    int32_t kills = 0,
+    int32_t deaths = 0) {
+  auto client_id__ = client_id ? _fbb.CreateString(client_id) : 0;
+  auto nickname__ = nickname ? _fbb.CreateString(nickname) : 0;
+  return afps::protocol::CreateMatchStanding(
+      _fbb,
+      client_id__,
+      nickname__,
+      place,
+      kills,
+      deaths);
+}
+
+::flatbuffers::Offset<MatchStanding> CreateMatchStanding(::flatbuffers::FlatBufferBuilder &_fbb, const MatchStandingT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
+struct MatchStateT : public ::flatbuffers::NativeTable {
+  typedef MatchState TableType;
+  afps::protocol::MatchPhase phase = afps::protocol::MatchPhase::Endless;
+  int32_t server_tick = 0;
+  int32_t phase_end_tick = -1;
+  int32_t reset_tick = 0;
+  int32_t kill_limit = 0;
+  int32_t time_limit_seconds = 0;
+  bool short_handed = false;
+  afps::protocol::MatchEndReason end_reason = afps::protocol::MatchEndReason::None;
+  std::vector<std::unique_ptr<afps::protocol::MatchStandingT>> standings{};
+  MatchStateT() = default;
+  MatchStateT(const MatchStateT &o);
+  MatchStateT(MatchStateT&&) FLATBUFFERS_NOEXCEPT = default;
+  MatchStateT &operator=(MatchStateT o) FLATBUFFERS_NOEXCEPT;
+};
+
+struct MatchState FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef MatchStateT NativeTableType;
+  typedef MatchStateBuilder Builder;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_PHASE = 4,
+    VT_SERVER_TICK = 6,
+    VT_PHASE_END_TICK = 8,
+    VT_RESET_TICK = 10,
+    VT_KILL_LIMIT = 12,
+    VT_TIME_LIMIT_SECONDS = 14,
+    VT_SHORT_HANDED = 16,
+    VT_END_REASON = 18,
+    VT_STANDINGS = 20
+  };
+  afps::protocol::MatchPhase phase() const {
+    return static_cast<afps::protocol::MatchPhase>(GetField<uint8_t>(VT_PHASE, 0));
+  }
+  int32_t server_tick() const {
+    return GetField<int32_t>(VT_SERVER_TICK, 0);
+  }
+  int32_t phase_end_tick() const {
+    return GetField<int32_t>(VT_PHASE_END_TICK, -1);
+  }
+  int32_t reset_tick() const {
+    return GetField<int32_t>(VT_RESET_TICK, 0);
+  }
+  int32_t kill_limit() const {
+    return GetField<int32_t>(VT_KILL_LIMIT, 0);
+  }
+  int32_t time_limit_seconds() const {
+    return GetField<int32_t>(VT_TIME_LIMIT_SECONDS, 0);
+  }
+  bool short_handed() const {
+    return GetField<uint8_t>(VT_SHORT_HANDED, 0) != 0;
+  }
+  afps::protocol::MatchEndReason end_reason() const {
+    return static_cast<afps::protocol::MatchEndReason>(GetField<uint8_t>(VT_END_REASON, 0));
+  }
+  const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::MatchStanding>> *standings() const {
+    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::MatchStanding>> *>(VT_STANDINGS);
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyField<uint8_t>(verifier, VT_PHASE, 1) &&
+           VerifyField<int32_t>(verifier, VT_SERVER_TICK, 4) &&
+           VerifyField<int32_t>(verifier, VT_PHASE_END_TICK, 4) &&
+           VerifyField<int32_t>(verifier, VT_RESET_TICK, 4) &&
+           VerifyField<int32_t>(verifier, VT_KILL_LIMIT, 4) &&
+           VerifyField<int32_t>(verifier, VT_TIME_LIMIT_SECONDS, 4) &&
+           VerifyField<uint8_t>(verifier, VT_SHORT_HANDED, 1) &&
+           VerifyField<uint8_t>(verifier, VT_END_REASON, 1) &&
+           VerifyOffset(verifier, VT_STANDINGS) &&
+           verifier.VerifyVector(standings()) &&
+           verifier.VerifyVectorOfTables(standings()) &&
+           verifier.EndTable();
+  }
+  MatchStateT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(MatchStateT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<MatchState> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const MatchStateT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct MatchStateBuilder {
+  typedef MatchState Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_phase(afps::protocol::MatchPhase phase) {
+    fbb_.AddElement<uint8_t>(MatchState::VT_PHASE, static_cast<uint8_t>(phase), 0);
+  }
+  void add_server_tick(int32_t server_tick) {
+    fbb_.AddElement<int32_t>(MatchState::VT_SERVER_TICK, server_tick, 0);
+  }
+  void add_phase_end_tick(int32_t phase_end_tick) {
+    fbb_.AddElement<int32_t>(MatchState::VT_PHASE_END_TICK, phase_end_tick, -1);
+  }
+  void add_reset_tick(int32_t reset_tick) {
+    fbb_.AddElement<int32_t>(MatchState::VT_RESET_TICK, reset_tick, 0);
+  }
+  void add_kill_limit(int32_t kill_limit) {
+    fbb_.AddElement<int32_t>(MatchState::VT_KILL_LIMIT, kill_limit, 0);
+  }
+  void add_time_limit_seconds(int32_t time_limit_seconds) {
+    fbb_.AddElement<int32_t>(MatchState::VT_TIME_LIMIT_SECONDS, time_limit_seconds, 0);
+  }
+  void add_short_handed(bool short_handed) {
+    fbb_.AddElement<uint8_t>(MatchState::VT_SHORT_HANDED, static_cast<uint8_t>(short_handed), 0);
+  }
+  void add_end_reason(afps::protocol::MatchEndReason end_reason) {
+    fbb_.AddElement<uint8_t>(MatchState::VT_END_REASON, static_cast<uint8_t>(end_reason), 0);
+  }
+  void add_standings(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::MatchStanding>>> standings) {
+    fbb_.AddOffset(MatchState::VT_STANDINGS, standings);
+  }
+  explicit MatchStateBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<MatchState> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<MatchState>(end);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<MatchState> CreateMatchState(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    afps::protocol::MatchPhase phase = afps::protocol::MatchPhase::Endless,
+    int32_t server_tick = 0,
+    int32_t phase_end_tick = -1,
+    int32_t reset_tick = 0,
+    int32_t kill_limit = 0,
+    int32_t time_limit_seconds = 0,
+    bool short_handed = false,
+    afps::protocol::MatchEndReason end_reason = afps::protocol::MatchEndReason::None,
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::MatchStanding>>> standings = 0) {
+  MatchStateBuilder builder_(_fbb);
+  builder_.add_standings(standings);
+  builder_.add_time_limit_seconds(time_limit_seconds);
+  builder_.add_kill_limit(kill_limit);
+  builder_.add_reset_tick(reset_tick);
+  builder_.add_phase_end_tick(phase_end_tick);
+  builder_.add_server_tick(server_tick);
+  builder_.add_end_reason(end_reason);
+  builder_.add_short_handed(short_handed);
+  builder_.add_phase(phase);
+  return builder_.Finish();
+}
+
+inline ::flatbuffers::Offset<MatchState> CreateMatchStateDirect(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    afps::protocol::MatchPhase phase = afps::protocol::MatchPhase::Endless,
+    int32_t server_tick = 0,
+    int32_t phase_end_tick = -1,
+    int32_t reset_tick = 0,
+    int32_t kill_limit = 0,
+    int32_t time_limit_seconds = 0,
+    bool short_handed = false,
+    afps::protocol::MatchEndReason end_reason = afps::protocol::MatchEndReason::None,
+    const std::vector<::flatbuffers::Offset<afps::protocol::MatchStanding>> *standings = nullptr) {
+  auto standings__ = standings ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::MatchStanding>>(*standings) : 0;
+  return afps::protocol::CreateMatchState(
+      _fbb,
+      phase,
+      server_tick,
+      phase_end_tick,
+      reset_tick,
+      kill_limit,
+      time_limit_seconds,
+      short_handed,
+      end_reason,
+      standings__);
+}
+
+::flatbuffers::Offset<MatchState> CreateMatchState(::flatbuffers::FlatBufferBuilder &_fbb, const MatchStateT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
 struct GameEventT : public ::flatbuffers::NativeTable {
   typedef GameEvent TableType;
   int32_t server_tick = 0;
@@ -5138,6 +5528,7 @@ inline void ClientHello::UnPackTo(ClientHelloT *_o, const ::flatbuffers::resolve
   { auto _e = build(); if (_e) _o->build = _e->str(); }
   { auto _e = nickname(); if (_e) _o->nickname = _e->str(); }
   { auto _e = character_id(); if (_e) _o->character_id = _e->str(); }
+  { auto _e = resume_nonce(); if (_e) _o->resume_nonce = _e->str(); }
 }
 
 inline ::flatbuffers::Offset<ClientHello> CreateClientHello(::flatbuffers::FlatBufferBuilder &_fbb, const ClientHelloT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -5154,6 +5545,7 @@ inline ::flatbuffers::Offset<ClientHello> ClientHello::Pack(::flatbuffers::FlatB
   auto _build = _o->build.empty() ? 0 : _fbb.CreateString(_o->build);
   auto _nickname = _o->nickname.empty() ? 0 : _fbb.CreateString(_o->nickname);
   auto _character_id = _o->character_id.empty() ? 0 : _fbb.CreateString(_o->character_id);
+  auto _resume_nonce = _o->resume_nonce.empty() ? 0 : _fbb.CreateString(_o->resume_nonce);
   return afps::protocol::CreateClientHello(
       _fbb,
       _protocol_version,
@@ -5161,7 +5553,8 @@ inline ::flatbuffers::Offset<ClientHello> ClientHello::Pack(::flatbuffers::FlatB
       _connection_id,
       _build,
       _nickname,
-      _character_id);
+      _character_id,
+      _resume_nonce);
 }
 
 inline ServerHelloT *ServerHello::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
@@ -5810,6 +6203,120 @@ inline ::flatbuffers::Offset<PlayerProfile> PlayerProfile::Pack(::flatbuffers::F
       _client_id,
       _nickname,
       _character_id);
+}
+
+inline MatchStandingT *MatchStanding::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<MatchStandingT>(new MatchStandingT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void MatchStanding::UnPackTo(MatchStandingT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = client_id(); if (_e) _o->client_id = _e->str(); }
+  { auto _e = nickname(); if (_e) _o->nickname = _e->str(); }
+  { auto _e = place(); _o->place = _e; }
+  { auto _e = kills(); _o->kills = _e; }
+  { auto _e = deaths(); _o->deaths = _e; }
+}
+
+inline ::flatbuffers::Offset<MatchStanding> CreateMatchStanding(::flatbuffers::FlatBufferBuilder &_fbb, const MatchStandingT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return MatchStanding::Pack(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<MatchStanding> MatchStanding::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const MatchStandingT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const MatchStandingT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _client_id = _o->client_id.empty() ? 0 : _fbb.CreateString(_o->client_id);
+  auto _nickname = _o->nickname.empty() ? 0 : _fbb.CreateString(_o->nickname);
+  auto _place = _o->place;
+  auto _kills = _o->kills;
+  auto _deaths = _o->deaths;
+  return afps::protocol::CreateMatchStanding(
+      _fbb,
+      _client_id,
+      _nickname,
+      _place,
+      _kills,
+      _deaths);
+}
+
+inline MatchStateT::MatchStateT(const MatchStateT &o)
+      : phase(o.phase),
+        server_tick(o.server_tick),
+        phase_end_tick(o.phase_end_tick),
+        reset_tick(o.reset_tick),
+        kill_limit(o.kill_limit),
+        time_limit_seconds(o.time_limit_seconds),
+        short_handed(o.short_handed),
+        end_reason(o.end_reason) {
+  standings.reserve(o.standings.size());
+  for (const auto &standings_ : o.standings) { standings.emplace_back((standings_) ? new afps::protocol::MatchStandingT(*standings_) : nullptr); }
+}
+
+inline MatchStateT &MatchStateT::operator=(MatchStateT o) FLATBUFFERS_NOEXCEPT {
+  std::swap(phase, o.phase);
+  std::swap(server_tick, o.server_tick);
+  std::swap(phase_end_tick, o.phase_end_tick);
+  std::swap(reset_tick, o.reset_tick);
+  std::swap(kill_limit, o.kill_limit);
+  std::swap(time_limit_seconds, o.time_limit_seconds);
+  std::swap(short_handed, o.short_handed);
+  std::swap(end_reason, o.end_reason);
+  std::swap(standings, o.standings);
+  return *this;
+}
+
+inline MatchStateT *MatchState::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<MatchStateT>(new MatchStateT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void MatchState::UnPackTo(MatchStateT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = phase(); _o->phase = _e; }
+  { auto _e = server_tick(); _o->server_tick = _e; }
+  { auto _e = phase_end_tick(); _o->phase_end_tick = _e; }
+  { auto _e = reset_tick(); _o->reset_tick = _e; }
+  { auto _e = kill_limit(); _o->kill_limit = _e; }
+  { auto _e = time_limit_seconds(); _o->time_limit_seconds = _e; }
+  { auto _e = short_handed(); _o->short_handed = _e; }
+  { auto _e = end_reason(); _o->end_reason = _e; }
+  { auto _e = standings(); if (_e) { _o->standings.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->standings[_i]) { _e->Get(_i)->UnPackTo(_o->standings[_i].get(), _resolver); } else { _o->standings[_i] = std::unique_ptr<afps::protocol::MatchStandingT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->standings.resize(0); } }
+}
+
+inline ::flatbuffers::Offset<MatchState> CreateMatchState(::flatbuffers::FlatBufferBuilder &_fbb, const MatchStateT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return MatchState::Pack(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<MatchState> MatchState::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const MatchStateT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const MatchStateT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _phase = _o->phase;
+  auto _server_tick = _o->server_tick;
+  auto _phase_end_tick = _o->phase_end_tick;
+  auto _reset_tick = _o->reset_tick;
+  auto _kill_limit = _o->kill_limit;
+  auto _time_limit_seconds = _o->time_limit_seconds;
+  auto _short_handed = _o->short_handed;
+  auto _end_reason = _o->end_reason;
+  auto _standings = _o->standings.size() ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::MatchStanding>> (_o->standings.size(), [](size_t i, _VectorArgs *__va) { return CreateMatchStanding(*__va->__fbb, __va->__o->standings[i].get(), __va->__rehasher); }, &_va ) : 0;
+  return afps::protocol::CreateMatchState(
+      _fbb,
+      _phase,
+      _server_tick,
+      _phase_end_tick,
+      _reset_tick,
+      _kill_limit,
+      _time_limit_seconds,
+      _short_handed,
+      _end_reason,
+      _standings);
 }
 
 inline GameEventT *GameEvent::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {

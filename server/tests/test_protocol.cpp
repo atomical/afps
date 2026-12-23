@@ -701,3 +701,30 @@ TEST_CASE("InputQueue keeps the server in step with the client's prediction unde
   // Applying the newest input each tick instead corrects on more than a third of snapshots.
   CHECK(corrections * 100 <= snapshots * 5);
 }
+
+TEST_CASE("BuildMatchState carries the match and its standings") {
+  MatchState state;
+  state.phase = 4;
+  state.server_tick = 100;
+  state.phase_end_tick = 820;
+  state.reset_tick = 820;
+  state.kill_limit = 20;
+  state.time_limit_seconds = 300;
+  state.end_reason = 1;
+  state.standings = {{"a", "Ann", 1, 20, 3}, {"b", "Bob", 2, 11, 9}};
+
+  DecodedEnvelope envelope;
+  std::string error;
+  REQUIRE(DecodeEnvelope(BuildMatchState(state, 5, 4), envelope, error));
+  CHECK(envelope.header.msg_type == MessageType::MatchState);
+  flatbuffers::Verifier verifier(envelope.payload.data(), envelope.payload.size());
+  const auto *parsed = flatbuffers::GetRoot<afps::protocol::MatchState>(envelope.payload.data());
+  REQUIRE(parsed->Verify(verifier));
+  CHECK(parsed->phase() == afps::protocol::MatchPhase::Results);
+  CHECK(parsed->phase_end_tick() == 820);
+  CHECK(parsed->reset_tick() == 820);
+  CHECK(parsed->end_reason() == afps::protocol::MatchEndReason::KillLimit);
+  REQUIRE(parsed->standings()->size() == 2);
+  CHECK(parsed->standings()->Get(1)->nickname()->str() == "Bob");
+  CHECK(parsed->standings()->Get(1)->kills() == 11);
+}

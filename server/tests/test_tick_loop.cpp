@@ -57,7 +57,8 @@ struct Shot {
 
 class Player {
 public:
-  explicit Player(SignalingStore &store) : store_(store), peer_(Config(), false) {
+  explicit Player(SignalingStore &store, const std::string &resume_nonce = {})
+      : store_(store), peer_(Config(), false) {
     const auto token = store_.CreateSession().token;
     const auto offer = store_.CreateConnection(token, std::chrono::milliseconds(5000));
     if (!offer.ok) {
@@ -107,8 +108,9 @@ public:
         const auto session = builder.CreateString(token);
         const auto connection = builder.CreateString(id_);
         const auto build = builder.CreateString("test");
-        builder.Finish(
-            fbs::CreateClientHello(builder, kProtocolVersion, session, connection, build));
+        const auto resume = builder.CreateString(resume_nonce);
+        builder.Finish(fbs::CreateClientHello(builder, kProtocolVersion, session, connection, build,
+                                              0, 0, resume));
         hello_sent = Send(kReliableChannelLabel, MessageType::ClientHello, builder);
       }
       std::scoped_lock lock(mutex_);
@@ -124,6 +126,37 @@ public:
   }
 
   bool joined() const { return joined_; }
+  const std::string &id() const { return id_; }
+  std::string nonce() {
+    std::scoped_lock lock(mutex_);
+    return nonce_;
+  }
+  int deaths() {
+    std::scoped_lock lock(mutex_);
+    return deaths_;
+  }
+  fbs::MatchStateT match() {
+    std::scoped_lock lock(mutex_);
+    return match_;
+  }
+  bool WaitForPhase(fbs::MatchPhase phase) {
+    return WaitUntil([&] { return match().phase == phase; });
+  }
+  // Fires rockets at their own feet until dead.
+  bool Suicide() {
+    const int before = deaths();
+    return WaitUntil([&] {
+      Fire(kRocketLauncherSlot, -1.0);
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      return deaths() > before;
+    });
+  }
+  // The first own snapshot from this tick on.
+  std::optional<fbs::StateSnapshotT> SnapshotFrom(int tick) {
+    std::scoped_lock lock(mutex_);
+    const auto iter = own_snapshots_.lower_bound(tick);
+    return iter == own_snapshots_.end() ? std::nullopt : std::optional(iter->second);
+  }
 
   void Fire(int slot, double dir_z = 1.0, bool debug = false, double render_tick = -1.0,
             uint32_t server_seq_ack = 0) {
@@ -184,6 +217,12 @@ public:
     return iter == snapshot_seqs_.begin() ? std::pair<int, uint32_t>{0, 0}
                                           : std::pair<int, uint32_t>(*std::prev(iter));
   }
+  // Message seq of the last own snapshot before this tick.
+  uint32_t SnapshotSeqBefore(int tick) {
+    std::scoped_lock lock(mutex_);
+    const auto iter = snapshot_seqs_.lower_bound(tick);
+    return iter == snapshot_seqs_.begin() ? 0 : std::prev(iter)->second;
+  }
   uint32_t loadout() {
     std::scoped_lock lock(mutex_);
     return loadout_;
@@ -224,10 +263,19 @@ private:
         snapshots_ += 1;
         health_ = snapshot->health();
         ammo_ = snapshot->ammo_in_mag();
+        deaths_ = snapshot->deaths();
+        snapshot->UnPackTo(&own_snapshots_[snapshot->server_tick()]);
         loadout_ = snapshot->loadout_bits();
         speed_ = std::hypot(snapshot->vel_x(), snapshot->vel_y());
         snapshot_seqs_[snapshot->server_tick()] = envelope.header.msg_seq;
       }
+    } else if (envelope.header.msg_type == MessageType::ServerHello) {
+      nonce_ = flatbuffers::GetRoot<fbs::ServerHello>(envelope.payload.data())
+                   ->connection_nonce()
+                   ->str();
+    } else if (envelope.header.msg_type == MessageType::MatchState) {
+      match_ = {};
+      flatbuffers::GetRoot<fbs::MatchState>(envelope.payload.data())->UnPackTo(&match_);
     } else if (envelope.header.msg_type == MessageType::GameEvent) {
       const auto *batch = flatbuffers::GetRoot<fbs::GameEvent>(envelope.payload.data());
       for (unsigned i = 0; batch->events_type() && i < batch->events_type()->size(); ++i) {
@@ -249,6 +297,10 @@ private:
   int snapshots_ = 0;
   int hit_confirms_ = 0;
   double health_ = 0.0;
+  int deaths_ = 0;
+  std::string nonce_;
+  fbs::MatchStateT match_;
+  std::map<int, fbs::StateSnapshotT> own_snapshots_;
   int ammo_ = 0;
   double speed_ = 0.0;
   std::map<int, uint32_t> snapshot_seqs_;
@@ -261,7 +313,8 @@ private:
 };
 
 struct Game {
-  Game() : store(SignalingConfig{}), loop(store, kTickRate, 0) {
+  explicit Game(const afps::match::Config &match = {})
+      : store(SignalingConfig{}), loop(store, kTickRate, 0, 0, {}, match) {
     rtc::InitLogger(rtc::LogLevel::None);
     loop.Start();
   }
@@ -428,4 +481,126 @@ TEST_CASE("TickLoop aims a shot held for a weapon switch as it was fired") {
                std::hypot(held.x - first.x, held.y - first.y) < 0.2;
   }
   CHECK(unmoved >= 1);
+}
+
+namespace {
+afps::match::Config ShortMatch(int time_limit_seconds = 60) {
+  afps::match::Config config;
+  config.mode = afps::match::Mode::FreeForAll;
+  config.time_limit_seconds = time_limit_seconds;
+  config.warmup_seconds = 1;
+  config.results_seconds = 3;
+  return config;
+}
+} // namespace
+
+TEST_CASE("TickLoop plays a match to its results and resets everyone for the next") {
+  Game game(ShortMatch(8));
+  Player loser(game.store);
+  REQUIRE(loser.joined());
+  REQUIRE(loser.WaitForPhase(fbs::MatchPhase::Waiting));
+  // Practice does not count.
+  loser.Fire(kRocketLauncherSlot, -1.0);
+  REQUIRE(WaitUntil([&] { return loser.health() < 100.0; }));
+
+  Player winner(game.store);
+  REQUIRE(winner.joined());
+  REQUIRE(loser.WaitForPhase(fbs::MatchPhase::Warmup));
+  const int start = loser.match().reset_tick;
+  CHECK(start == loser.match().phase_end_tick);
+  REQUIRE(loser.WaitForPhase(fbs::MatchPhase::Live));
+  CHECK(loser.match().reset_tick == start);
+  REQUIRE(WaitUntil([&] { return loser.SnapshotFrom(start).has_value(); }));
+  CHECK(loser.SnapshotFrom(start)->health == 100.0);
+  CHECK(loser.SnapshotFrom(start)->deaths == 0);
+  const int full_magazine = loser.SnapshotFrom(start)->ammo_in_mag;
+
+  // Fired before the shooter saw the reset: not from the new spawn.
+  const size_t shots_before = loser.shots().size();
+  loser.Fire(0, 1.0, false, -1.0, loser.SnapshotSeqBefore(start));
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK(loser.shots().size() == shots_before);
+
+  CHECK(loser.Suicide());
+  REQUIRE(WaitUntil([&] { return loser.health() == 100.0; }));
+  loser.Fire(0);
+  CHECK(WaitUntil([&] { return loser.ammo() < full_magazine; }));
+
+  REQUIRE(loser.WaitForPhase(fbs::MatchPhase::Results));
+  const auto results = loser.match();
+  CHECK(results.end_reason == fbs::MatchEndReason::TimeLimit);
+  REQUIRE(results.standings.size() == 2);
+  CHECK(results.standings[0]->client_id == winner.id());
+  CHECK(results.standings[0]->place == 1);
+  CHECK_FALSE(results.standings[0]->nickname.empty());
+  CHECK(results.standings[1]->client_id == loser.id());
+  CHECK(results.standings[1]->place == 2);
+  CHECK(results.standings[1]->deaths == 1);
+
+  // No weapons and no damage while the results are up.
+  const size_t shots = loser.shots().size();
+  loser.Fire(kRocketLauncherSlot, -1.0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  CHECK(loser.shots().size() == shots);
+  CHECK(loser.health() == 100.0);
+
+  REQUIRE(loser.WaitForPhase(fbs::MatchPhase::Warmup));
+  REQUIRE(WaitUntil([&] { return loser.SnapshotFrom(results.reset_tick).has_value(); }));
+  const auto after = *loser.SnapshotFrom(results.reset_tick);
+  CHECK(after.deaths == 0);
+  CHECK(after.health == 100.0);
+  CHECK(after.ammo_in_mag == full_magazine);
+}
+
+TEST_CASE("TickLoop tells a late joiner about the match and carries on without a player who left") {
+  Game game(ShortMatch());
+  Player first(game.store);
+  auto second = std::make_unique<Player>(game.store);
+  REQUIRE(first.joined());
+  REQUIRE(second->joined());
+  REQUIRE(first.WaitForPhase(fbs::MatchPhase::Live));
+
+  Player late(game.store);
+  REQUIRE(late.joined());
+  REQUIRE(late.WaitForPhase(fbs::MatchPhase::Live));
+  CHECK(late.match().phase_end_tick == first.match().phase_end_tick);
+  CHECK(late.match().kill_limit == 20);
+  CHECK(late.match().server_tick > first.match().server_tick);
+
+  second.reset();
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  CHECK_FALSE(first.match().short_handed);
+}
+
+TEST_CASE("TickLoop gives a reconnecting player their score back") {
+  Game game(ShortMatch());
+  Player other(game.store);
+  auto player = std::make_unique<Player>(game.store);
+  REQUIRE(other.joined());
+  REQUIRE(player->joined());
+  REQUIRE(player->WaitForPhase(fbs::MatchPhase::Live));
+  REQUIRE(player->Suicide());
+  const auto nonce = player->nonce();
+
+  SUBCASE("after the server saw them leave") {
+    player.reset();
+    REQUIRE(WaitUntil([&] { return other.match().short_handed; }));
+    Player stranger(game.store, "not-a-nonce");
+    REQUIRE(stranger.joined());
+    CHECK(stranger.deaths() == 0);
+    Player back(game.store, nonce);
+    REQUIRE(back.joined());
+    CHECK(back.deaths() == 1);
+    CHECK(WaitUntil([&] { return !other.match().short_handed; }));
+    // Only once.
+    Player again(game.store, nonce);
+    REQUIRE(again.joined());
+    CHECK(again.deaths() == 0);
+  }
+  SUBCASE("while the old connection is still there") {
+    Player back(game.store, nonce);
+    REQUIRE(back.joined());
+    CHECK(back.deaths() == 1);
+    CHECK(WaitUntil([&] { return player->deaths() == 0; }));
+  }
 }

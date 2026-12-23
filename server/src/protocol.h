@@ -6,7 +6,7 @@
 #include <variant>
 #include <vector>
 
-constexpr int kProtocolVersion = 8;
+constexpr int kProtocolVersion = 9;
 constexpr int kServerTickRate = 60;
 constexpr int kSnapshotRate = 20;
 constexpr int kSnapshotKeyframeInterval = 5;
@@ -48,6 +48,8 @@ struct ClientHello {
   std::string build;
   std::string nickname;
   std::string character_id;
+  // connection_nonce of the connection this one replaces, to get its match score back.
+  std::string resume_nonce;
 };
 
 struct ServerHello {
@@ -350,6 +352,26 @@ struct PlayerProfile {
   std::string character_id;
 };
 
+struct MatchStanding {
+  std::string client_id;
+  std::string nickname;
+  int place = 0;
+  int kills = 0;
+  int deaths = 0;
+};
+
+struct MatchState {
+  uint8_t phase = 0; // afps::match::Phase
+  int server_tick = 0;
+  int phase_end_tick = -1;
+  int reset_tick = 0;
+  int kill_limit = 0;
+  int time_limit_seconds = 0;
+  bool short_handed = false;
+  uint8_t end_reason = 0; // afps::match::EndReason
+  std::vector<MatchStanding> standings;
+};
+
 enum class MessageType : uint16_t {
   ClientHello = 1,
   ServerHello = 2,
@@ -365,7 +387,8 @@ enum class MessageType : uint16_t {
   Error = 12,
   Disconnect = 13,
   FireWeaponRequest = 14,
-  SetLoadoutRequest = 15
+  SetLoadoutRequest = 15,
+  MatchState = 16
 };
 
 struct MessageHeader {
@@ -404,3 +427,4 @@ std::vector<uint8_t> BuildStateSnapshot(const StateSnapshot &snapshot, uint32_t 
 std::vector<uint8_t> BuildStateSnapshotDelta(const StateSnapshotDelta &delta, uint32_t msg_seq,
                                              uint32_t server_seq_ack);
 std::vector<uint8_t> BuildPlayerProfile(const PlayerProfile &profile, uint32_t msg_seq, uint32_t server_seq_ack);
+std::vector<uint8_t> BuildMatchState(const MatchState &state, uint32_t msg_seq, uint32_t server_seq_ack);

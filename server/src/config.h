@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "match.h"
 #include "protocol.h"
 
 struct ServerConfig {
@@ -24,6 +25,11 @@ struct ServerConfig {
   std::string character_manifest_path;
   int max_pending_connections = 4;
   int handshake_timeout_seconds = 30;
+  std::string match_mode = "ffa";
+  int match_kill_limit = 20;
+  int match_time_limit_seconds = 300;
+  int match_warmup_seconds = 10;
+  int match_results_seconds = 12;
   bool use_https = true;
   bool show_help = false;
 };
@@ -35,3 +41,4 @@ struct ParseResult {
 
 ParseResult ParseArgs(int argc, const char *const *argv);
 std::vector<std::string> ValidateConfig(const ServerConfig &config);
+afps::match::Config BuildMatchConfig(const ServerConfig &config);

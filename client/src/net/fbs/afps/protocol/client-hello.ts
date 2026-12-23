@@ -64,8 +64,15 @@ characterId(optionalEncoding?:any):string|Uint8Array|null {
   return offset ? this.bb!.__string(this.bb_pos + offset, optionalEncoding) : null;
 }
 
+resumeNonce():string|null
+resumeNonce(optionalEncoding:flatbuffers.Encoding):string|Uint8Array|null
+resumeNonce(optionalEncoding?:any):string|Uint8Array|null {
+  const offset = this.bb!.__offset(this.bb_pos, 16);
+  return offset ? this.bb!.__string(this.bb_pos + offset, optionalEncoding) : null;
+}
+
 static startClientHello(builder:flatbuffers.Builder) {
-  builder.startObject(6);
+  builder.startObject(7);
 }
 
 static addProtocolVersion(builder:flatbuffers.Builder, protocolVersion:number) {
@@ -92,12 +99,16 @@ static addCharacterId(builder:flatbuffers.Builder, characterIdOffset:flatbuffers
   builder.addFieldOffset(5, characterIdOffset, 0);
 }
 
+static addResumeNonce(builder:flatbuffers.Builder, resumeNonceOffset:flatbuffers.Offset) {
+  builder.addFieldOffset(6, resumeNonceOffset, 0);
+}
+
 static endClientHello(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createClientHello(builder:flatbuffers.Builder, protocolVersion:number, sessionTokenOffset:flatbuffers.Offset, connectionIdOffset:flatbuffers.Offset, buildOffset:flatbuffers.Offset, nicknameOffset:flatbuffers.Offset, characterIdOffset:flatbuffers.Offset):flatbuffers.Offset {
+static createClientHello(builder:flatbuffers.Builder, protocolVersion:number, sessionTokenOffset:flatbuffers.Offset, connectionIdOffset:flatbuffers.Offset, buildOffset:flatbuffers.Offset, nicknameOffset:flatbuffers.Offset, characterIdOffset:flatbuffers.Offset, resumeNonceOffset:flatbuffers.Offset):flatbuffers.Offset {
   ClientHello.startClientHello(builder);
   ClientHello.addProtocolVersion(builder, protocolVersion);
   ClientHello.addSessionToken(builder, sessionTokenOffset);
@@ -105,6 +116,7 @@ static createClientHello(builder:flatbuffers.Builder, protocolVersion:number, se
   ClientHello.addBuild(builder, buildOffset);
   ClientHello.addNickname(builder, nicknameOffset);
   ClientHello.addCharacterId(builder, characterIdOffset);
+  ClientHello.addResumeNonce(builder, resumeNonceOffset);
   return ClientHello.endClientHello(builder);
 }
 
@@ -115,7 +127,8 @@ unpack(): ClientHelloT {
     this.connectionId(),
     this.build(),
     this.nickname(),
-    this.characterId()
+    this.characterId(),
+    this.resumeNonce()
   );
 }
 
@@ -127,6 +140,7 @@ unpackTo(_o: ClientHelloT): void {
   _o.build = this.build();
   _o.nickname = this.nickname();
   _o.characterId = this.characterId();
+  _o.resumeNonce = this.resumeNonce();
 }
 }
 
@@ -137,7 +151,8 @@ constructor(
   public connectionId: string|Uint8Array|null = null,
   public build: string|Uint8Array|null = null,
   public nickname: string|Uint8Array|null = null,
-  public characterId: string|Uint8Array|null = null
+  public characterId: string|Uint8Array|null = null,
+  public resumeNonce: string|Uint8Array|null = null
 ){}
 
 
@@ -147,6 +162,7 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
   const build = (this.build !== null ? builder.createString(this.build!) : 0);
   const nickname = (this.nickname !== null ? builder.createString(this.nickname!) : 0);
   const characterId = (this.characterId !== null ? builder.createString(this.characterId!) : 0);
+  const resumeNonce = (this.resumeNonce !== null ? builder.createString(this.resumeNonce!) : 0);
 
   return ClientHello.createClientHello(builder,
     this.protocolVersion,
@@ -154,7 +170,8 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
     connectionId,
     build,
     nickname,
-    characterId
+    characterId,
+    resumeNonce
   );
 }
 }

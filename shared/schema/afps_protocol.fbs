@@ -19,7 +19,8 @@ enum MessageType:ushort {
   Error = 12,
   Disconnect = 13,
   FireWeaponRequest = 14,
-  SetLoadoutRequest = 15
+  SetLoadoutRequest = 15,
+  MatchState = 16
 }
 
 enum HitKind:ubyte {
@@ -46,6 +47,21 @@ enum KillCause:ubyte {
   Hitscan = 1,
   Explosion = 2,
   Shockwave = 3
+}
+
+enum MatchPhase:ubyte {
+  Endless = 0,
+  Waiting = 1,
+  Warmup = 2,
+  Live = 3,
+  Results = 4
+}
+
+enum MatchEndReason:ubyte {
+  None = 0,
+  KillLimit = 1,
+  TimeLimit = 2,
+  PlayersLeft = 3
 }
 
 table ShotFiredFx {
@@ -176,6 +192,7 @@ table ClientHello {
   build:string;
   nickname:string;
   character_id:string;
+  resume_nonce:string;
 }
 
 table ServerHello {
@@ -320,6 +337,26 @@ table PlayerProfile {
   client_id:string;
   nickname:string;
   character_id:string;
+}
+
+table MatchStanding {
+  client_id:string;
+  nickname:string;
+  place:ushort;
+  kills:int;
+  deaths:int;
+}
+
+table MatchState {
+  phase:MatchPhase;
+  server_tick:int;
+  phase_end_tick:int = -1;
+  reset_tick:int;
+  kill_limit:int;
+  time_limit_seconds:int;
+  short_handed:bool;
+  end_reason:MatchEndReason;
+  standings:[MatchStanding];
 }
 
 table GameEvent {

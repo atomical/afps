@@ -339,7 +339,7 @@ CombatState CreateCombatState() {
 }
 
 bool ApplyDamage(CombatState &target, CombatState *attacker, double damage) {
-  if (!target.alive) {
+  if (!target.alive || target.damage_off) {
     return false;
   }
   if (!std::isfinite(damage) || damage <= 0.0) {

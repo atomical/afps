@@ -814,8 +814,9 @@ void LogSpawnState(const std::string &connection_id, const afps::sim::PlayerStat
 } // namespace
 
 TickLoop::TickLoop(SignalingStore &store, int tick_rate, int snapshot_keyframe_interval,
-                   uint32_t map_seed, const afps::world::MapWorldOptions &map_options)
-    : store_(store), accumulator_(tick_rate),
+                   uint32_t map_seed, const afps::world::MapWorldOptions &map_options,
+                   const afps::match::Config &match_config)
+    : store_(store), accumulator_(tick_rate), match_(match_config, tick_rate),
       snapshot_keyframe_interval_(snapshot_keyframe_interval), map_seed_(map_seed),
       map_options_(map_options) {
   pose_history_limit_ = std::max(1, accumulator_.tick_rate() * 2);
@@ -931,6 +932,8 @@ void TickLoop::Step() {
       }
     }
   };
+  KeepDepartedScores(active_set);
+  prune(identities_);
   prune(input_queues_);
   prune(last_inputs_);
   prune(players_);
@@ -942,6 +945,9 @@ void TickLoop::Step() {
   prune(loadout_bits_);
   prune(pose_histories_);
   prune(combat_states_);
+  for (auto iter = match_state_sent_.begin(); iter != match_state_sent_.end();) {
+    iter = active_set.count(*iter) == 0 ? match_state_sent_.erase(iter) : std::next(iter);
+  }
   for (auto iter = pickup_sync_sent_.begin(); iter != pickup_sync_sent_.end();) {
     if (active_set.find(*iter) == active_set.end()) {
       iter = pickup_sync_sent_.erase(iter);
@@ -985,7 +991,7 @@ void TickLoop::Step() {
   };
   auto emit_hit_confirmed = [&](const std::string &attacker_id, const std::string &target_id,
                                 const afps::combat::DamageResult &dealt) {
-    if (attacker_id == target_id) {
+    if (attacker_id == target_id || !match_.CanDamage()) {
       return; // splash damage to yourself is not a hit
     }
     HitConfirmedFx hit;
@@ -1188,6 +1194,7 @@ void TickLoop::Step() {
       combat_states_[connection_id] = afps::combat::CreateCombatState();
       players_[connection_id] = MakeSpawnState(connection_id, sim_config_, collision_world_);
       LogSpawnState(connection_id, players_[connection_id], "join");
+      RestoreScore(connection_id);
     } else if (players_.find(connection_id) == players_.end()) {
       players_[connection_id] = MakeSpawnState(connection_id, sim_config_, collision_world_);
       LogSpawnState(connection_id, players_[connection_id], "restore");
@@ -1225,6 +1232,12 @@ void TickLoop::Step() {
   for (auto &batch : store_.DrainAllFireRequests()) {
     const auto ack_iter = snapshot_acks_.find(batch.connection_id);
     for (auto &request : batch.requests) {
+      const auto seen_tick = ack_iter == snapshot_acks_.end()
+                                 ? std::nullopt
+                                 : ack_iter->second.TickForAck(request.server_seq_ack);
+      if (!match_.CanFire() || (seen_tick && *seen_tick < match_.last_reset_tick())) {
+        continue; // the match is over, or it was fired before the shooter saw the reset
+      }
       // Targets are rewound to the tick the client was drawing, as far as the snapshot it acked
       // bears that out. Settled on arrival, so a shot that has to wait still hits what was aimed at.
       const double rewind_tick = afps::combat::ResolveRewindTick(
@@ -2150,6 +2163,59 @@ void TickLoop::Step() {
     projectiles_.swap(next_projectiles);
   }
 
+  std::vector<afps::match::Player> match_players;
+  match_players.reserve(active_ids.size());
+  for (const auto &connection_id : active_ids) {
+    auto &combat = combat_states_[connection_id];
+    if (!match_.Scoring()) {
+      combat.kills = 0;
+      combat.deaths = 0;
+    }
+    match_players.push_back({connection_id, connection_id, combat.kills, combat.deaths});
+  }
+  const auto match_step = match_.Step(server_tick_, match_players);
+  if (match_step.reset) {
+    for (const auto &projectile : projectiles_) {
+      ProjectileRemoveFx remove;
+      remove.projectile_id = projectile.id;
+      emit_fx_all(remove);
+    }
+    projectiles_.clear();
+    pending_fires_.clear();
+    departed_scores_.clear();
+    for (auto &pickup : pickups_) {
+      if (!pickup.active) {
+        pickup.active = true;
+        pickup.respawn_tick = -1;
+        emit_reliable_decal_all(to_spawn_fx(pickup));
+      }
+    }
+    for (const auto &connection_id : active_ids) {
+      combat_states_[connection_id] = afps::combat::CreateCombatState();
+      players_[connection_id] = MakeSpawnState(connection_id, sim_config_, collision_world_);
+      LogSpawnState(connection_id, players_[connection_id], "match");
+      init_weapon_state(weapon_states_[connection_id], connection_id);
+      // Nobody can be hit where they stood before the reset.
+      pose_histories_[connection_id].Clear();
+      afps::combat::RecordPose(pose_histories_[connection_id], combat_states_[connection_id],
+                               server_tick_, players_[connection_id]);
+    }
+    snapshot_sequence_.clear(); // start from full snapshots
+  }
+  if (match_step.changed) {
+    match_state_stale_ = true;
+  }
+  for (auto &entry : combat_states_) {
+    entry.second.damage_off = !match_.CanDamage();
+  }
+  if (!match_.CanFire()) {
+    pending_fires_.clear();
+    for (auto &entry : weapon_states_) {
+      entry.second.delayed_shot.reset();
+    }
+  }
+  SendMatchState(active_ids);
+
   auto fx_priority = [](const FxEventData &event) {
     return std::visit(
         [](const auto &typed) {
@@ -2440,6 +2506,89 @@ void TickLoop::Step() {
         }
       }
       sequence += 1;
+    }
+  }
+}
+
+void TickLoop::KeepDepartedScores(const std::unordered_set<std::string> &active) {
+  for (const auto &[id, combat] : combat_states_) {
+    if (active.count(id) > 0) {
+      continue;
+    }
+    const auto identity = identities_.find(id);
+    if (match_.KeepsScores() && identity != identities_.end() &&
+        !identity->second.connection_nonce.empty() && (combat.kills > 0 || combat.deaths > 0)) {
+      departed_scores_[identity->second.connection_nonce] = {combat.kills, combat.deaths};
+    }
+  }
+}
+
+void TickLoop::RestoreScore(const std::string &connection_id) {
+  const auto &identity = identities_[connection_id] = store_.Identity(connection_id);
+  if (!match_.KeepsScores() || identity.resume_nonce.empty()) {
+    return;
+  }
+  auto &combat = combat_states_[connection_id];
+  const auto departed = departed_scores_.find(identity.resume_nonce);
+  if (departed != departed_scores_.end()) {
+    combat.kills = departed->second.kills;
+    combat.deaths = departed->second.deaths;
+    departed_scores_.erase(departed);
+    return;
+  }
+  // The server may not have noticed yet that the old connection is gone.
+  for (const auto &[id, other] : identities_) {
+    const auto old = combat_states_.find(id);
+    if (id != connection_id && other.connection_nonce == identity.resume_nonce &&
+        old != combat_states_.end()) {
+      combat.kills = std::exchange(old->second.kills, 0);
+      combat.deaths = std::exchange(old->second.deaths, 0);
+      return;
+    }
+  }
+}
+
+void TickLoop::SendMatchState(const std::vector<std::string> &active_ids) {
+  constexpr size_t kMaxStandings = 24; // keeps the message well under the size limit
+  if (match_state_stale_) {
+    match_state_stale_ = false;
+    match_state_sent_.clear();
+    match_state_ = {};
+    match_state_.phase = static_cast<uint8_t>(match_.phase());
+    match_state_.phase_end_tick = match_.phase_end_tick();
+    match_state_.reset_tick = match_.reset_tick();
+    match_state_.kill_limit = match_.config().kill_limit;
+    match_state_.time_limit_seconds = match_.config().time_limit_seconds;
+    match_state_.short_handed = match_.short_handed();
+    match_state_.end_reason = static_cast<uint8_t>(match_.end_reason());
+    for (const auto &standing : match_.results()) {
+      const auto identity = identities_.find(standing.player.id);
+      match_state_.standings.push_back(
+          {standing.player.id, identity == identities_.end() ? "" : identity->second.nickname,
+           standing.place, standing.player.kills, standing.player.deaths});
+    }
+  }
+  for (const auto &connection_id : active_ids) {
+    if (match_state_sent_.count(connection_id) > 0) {
+      continue;
+    }
+    MatchState state = match_state_;
+    state.server_tick = server_tick_;
+    if (state.standings.size() > kMaxStandings) {
+      const auto own = std::find_if(
+          state.standings.begin() + kMaxStandings, state.standings.end(),
+          [&](const MatchStanding &standing) { return standing.client_id == connection_id; });
+      if (own != state.standings.end()) {
+        state.standings[kMaxStandings] = *own;
+        state.standings.resize(kMaxStandings + 1);
+      } else {
+        state.standings.resize(kMaxStandings);
+      }
+    }
+    if (store_.SendReliable(connection_id,
+                            BuildMatchState(state, store_.NextServerMessageSeq(connection_id),
+                                            store_.LastClientMessageSeq(connection_id)))) {
+      match_state_sent_.insert(connection_id);
     }
   }
 }

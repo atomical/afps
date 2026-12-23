@@ -53,6 +53,12 @@ struct LoadoutRequestBatch {
   std::vector<SetLoadoutRequest> requests;
 };
 
+struct PlayerIdentity {
+  std::string nickname;
+  std::string connection_nonce;
+  std::string resume_nonce;
+};
+
 enum class SignalingError {
   None,
   SessionNotFound,
@@ -115,6 +121,7 @@ public:
   std::vector<FireRequestBatch> DrainAllFireRequests();
   std::vector<LoadoutRequestBatch> DrainAllLoadoutRequests();
   std::vector<std::string> ReadyConnectionIds();
+  PlayerIdentity Identity(const std::string &connection_id) const;
   bool SendReliable(const std::string &connection_id, const std::vector<uint8_t> &message);
   bool SendUnreliable(const std::string &connection_id, const std::vector<uint8_t> &message);
   uint32_t NextServerMessageSeq(const std::string &connection_id);
@@ -153,6 +160,7 @@ private:
     std::string nickname;
     std::string character_id;
     std::string connection_nonce;
+    std::string resume_nonce;
     std::vector<InputCmd> pending_inputs;
     std::vector<FireWeaponRequest> pending_fire_requests;
     std::vector<SetLoadoutRequest> pending_loadout_requests;

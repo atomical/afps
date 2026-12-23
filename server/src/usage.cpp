@@ -24,6 +24,11 @@ std::string UsageText(const char *argv0) {
   out << "  --character-manifest <path> Character manifest JSON for allowlisting character ids\n";
   out << "  --max-pending-connections <n> Unfinished connections allowed per session (default 4)\n";
   out << "  --handshake-timeout <seconds> Drop connections that have not joined by then (default 30)\n";
+  out << "  --match-mode <ffa|endless> Matches with a winner, or endless play (default ffa)\n";
+  out << "  --match-kill-limit <n> Kills that win a match (default 20, 0=no limit)\n";
+  out << "  --match-time-limit <seconds> Length of a match (default 300, 0=no limit)\n";
+  out << "  --match-warmup <seconds> Countdown before a match (default 10)\n";
+  out << "  --match-results <seconds> How long the results are shown (default 12)\n";
   out << "  --http          Disable TLS (local development only)\n";
   out << "  -h, --help      Show this help text\n";
   return out.str();

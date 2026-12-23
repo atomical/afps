@@ -199,3 +199,44 @@ TEST_CASE("ValidateConfig requires positive connection limits") {
   config.handshake_timeout_seconds = 0;
   CHECK(ValidateConfig(config).size() == 2);
 }
+
+TEST_CASE("Match options default to a free-for-all and can be changed") {
+  ServerConfig config;
+  config.use_https = false;
+  config.auth_token = "secret";
+  CHECK(ValidateConfig(config).empty());
+  const auto defaults = BuildMatchConfig(config);
+  CHECK(defaults.mode == afps::match::Mode::FreeForAll);
+  CHECK(defaults.kill_limit == 20);
+  CHECK(defaults.time_limit_seconds == 300);
+
+  const char *args[] = {"server",         "--match-kill-limit", "7", "--match-time-limit", "90",
+                        "--match-warmup", "3",                  "--match-results",         "4"};
+  const auto result = ParseArgs(9, args);
+  CHECK(result.errors.empty());
+  const auto match = BuildMatchConfig(result.config);
+  CHECK(match.kill_limit == 7);
+  CHECK(match.time_limit_seconds == 90);
+  CHECK(match.warmup_seconds == 3);
+  CHECK(match.results_seconds == 4);
+
+  const char *endless[] = {"server", "--match-mode", "endless"};
+  CHECK(BuildMatchConfig(ParseArgs(3, endless).config).mode == afps::match::Mode::Endless);
+}
+
+TEST_CASE("ValidateConfig rejects matches that could never end") {
+  ServerConfig config;
+  config.use_https = false;
+  config.auth_token = "secret";
+  config.match_kill_limit = 0;
+  CHECK(ValidateConfig(config).empty());
+  config.match_time_limit_seconds = 0;
+  CHECK(ValidateConfig(config).size() == 1);
+  config.match_mode = "endless";
+  CHECK(ValidateConfig(config).empty());
+  config.match_mode = "deathmatch";
+  CHECK(ValidateConfig(config).size() == 1);
+  config.match_mode = "ffa";
+  config.match_time_limit_seconds = 100000000;
+  CHECK(ValidateConfig(config).size() == 1);
+}
