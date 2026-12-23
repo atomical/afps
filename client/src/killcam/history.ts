@@ -3,7 +3,15 @@ import type { GameEventBatch, StateSnapshot } from '../net/protocol';
 type FxEvent = GameEventBatch['events'][number];
 export type ReplayFxEvent = Extract<
   FxEvent,
-  { type: 'ShotFiredFx' | 'ShotTraceFx' | 'ProjectileSpawnFx' | 'ProjectileImpactFx' | 'ProjectileRemoveFx' }
+  {
+    type:
+      | 'ShotFiredFx'
+      | 'ShotTraceFx'
+      | 'ProjectileSpawnFx'
+      | 'ProjectileImpactFx'
+      | 'ProjectileRemoveFx'
+      | 'AbilityUsedFx';
+  }
 >;
 export type RecordedFxEvent = { tick: number; event: ReplayFxEvent };
 
@@ -17,7 +25,8 @@ const isReplayFx = (event: FxEvent): event is ReplayFxEvent =>
   event.type === 'ShotTraceFx' ||
   event.type === 'ProjectileSpawnFx' ||
   event.type === 'ProjectileImpactFx' ||
-  event.type === 'ProjectileRemoveFx';
+  event.type === 'ProjectileRemoveFx' ||
+  event.type === 'AbilityUsedFx';
 
 /** Fixed-capacity queue that overwrites its oldest entry when full. */
 class Ring<T> {

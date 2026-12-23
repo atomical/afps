@@ -1,6 +1,6 @@
 import type { StateSnapshot } from '../net/protocol';
-import { KillCause } from '../net/protocol';
-import { decodeOct16, dequantizeI16, dequantizeU16 } from '../net/quantization';
+import { KillCause, type AbilityKind } from '../net/protocol';
+import { decodeOct16, decodeYawQ, dequantizeI16, dequantizeU16 } from '../net/quantization';
 import type { KillCamHistory } from './history';
 
 export type Vec3 = { x: number; y: number; z: number };
@@ -44,6 +44,14 @@ export type ReplayImpact = {
   surfaceType: number;
 };
 
+export type ReplayAbility = {
+  tick: number;
+  playerId: string;
+  ability: AbilityKind;
+  position: Vec3;
+  yaw: number;
+};
+
 export type KillClip = {
   kill: KillInfo;
   tickRate: number;
@@ -58,6 +66,7 @@ export type KillClip = {
   shots: ReplayShot[];
   impacts: ReplayImpact[];
   projectiles: ReplayProjectile[];
+  abilities: ReplayAbility[];
 };
 
 export const REPLAY_LEAD_SECONDS = 1.9;
@@ -130,6 +139,7 @@ const collectFx = (history: KillCamHistory, startTick: number, endTick: number, 
   const projectiles = new Map<number, ReplayProjectile>();
   const impacts = new Map<number, ReplayImpact>();
   const removedAt = new Map<number, number>();
+  const abilities: ReplayAbility[] = [];
   const upsertShot = (
     tick: number,
     event: { shooterId: string; weaponSlot: number; shotSeq: number }
@@ -194,6 +204,19 @@ const collectFx = (history: KillCamHistory, startTick: number, endTick: number, 
           endTick: tick + dequantizeU16(event.ttlQ, TTL_STEP) * tickRate
         });
         break;
+      case 'AbilityUsedFx':
+        abilities.push({
+          tick,
+          playerId: event.playerId,
+          ability: event.ability,
+          position: {
+            x: dequantizeI16(event.posXQ, POSITION_STEP),
+            y: dequantizeI16(event.posYQ, POSITION_STEP),
+            z: dequantizeI16(event.posZQ, POSITION_STEP)
+          },
+          yaw: decodeYawQ(event.dirYawQ)
+        });
+        break;
       case 'ProjectileImpactFx':
       case 'ProjectileRemoveFx': {
         if (!removedAt.has(event.projectileId)) {
@@ -228,7 +251,8 @@ const collectFx = (history: KillCamHistory, startTick: number, endTick: number, 
   return {
     shots: Array.from(shots.values()).filter((shot) => shot.tick >= startTick),
     impacts: Array.from(impacts.values()).filter((impact) => impact.tick >= startTick),
-    projectiles: Array.from(projectiles.values()).filter((projectile) => projectile.endTick > startTick)
+    projectiles: Array.from(projectiles.values()).filter((projectile) => projectile.endTick > startTick),
+    abilities
   };
 };
 
@@ -320,14 +344,19 @@ export const buildKillClip = (
   if (!victim) {
     return null;
   }
-  const fx = collectFx(history, startTick, endTick, tickRate);
+  const { abilities, ...fx } = collectFx(history, startTick, endTick, tickRate);
+  const aimLagTicks = resolveAimLag(kill, fx.shots, victim, tickRate);
   return {
     kill,
     tickRate,
     startTick,
     endTick,
     cameraEndTick,
-    aimLagTicks: resolveAimLag(kill, fx.shots, victim, tickRate),
+    aimLagTicks,
+    // An ability belongs to the movement it causes, which the killer saw late.
+    abilities: abilities
+      .map((use) => (use.playerId === kill.killerId ? use : { ...use, tick: use.tick + aimLagTicks }))
+      .filter((use) => use.tick >= startTick),
     killer,
     others,
     ...fx

@@ -1102,6 +1102,7 @@ export const createApp = ({
 
   const getWeaponCooldown = (slot: number) => fireCooldowns.get(clampWeaponSlot(slot)) ?? 0;
   const getAbilityCooldowns = () => prediction.getAbilityCooldowns();
+  const getGrappleAnchor = () => prediction.getGrappleAnchor();
 
   const spawnProjectileVfx = (payload: {
     origin: { x: number; y: number; z: number };
@@ -1379,6 +1380,7 @@ export const createApp = ({
     getFxPoolStats,
     getWeaponCooldown,
     getAbilityCooldowns,
+    getGrappleAnchor,
     getRenderTick,
     setWeaponViewmodel,
     setMapSeed,

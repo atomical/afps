@@ -178,6 +178,9 @@ export interface NetworkSnapshot {
   playerFlags: number;
   weaponHeatQ: number;
   loadoutBits: number;
+  grappleXQ?: number;
+  grappleYQ?: number;
+  grappleZQ?: number;
   clientId?: string;
 }
 
@@ -292,6 +295,8 @@ export interface App {
   };
   getWeaponCooldown: (slot: number) => number;
   getAbilityCooldowns: () => AbilityCooldowns;
+  /** Where the player's own rope is attached in sim axes; undefined when the simulation cannot tell. */
+  getGrappleAnchor?: () => { x: number; y: number; z: number } | null | undefined;
   getRenderTick: () => number | null;
   setWeaponViewmodel: (weaponId?: string) => void;
   setMapSeed: (seed: number) => void;

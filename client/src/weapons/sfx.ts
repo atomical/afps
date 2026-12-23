@@ -16,7 +16,7 @@ type FireProfile = {
 
 type ReloadCategory = 'pistol' | 'rifle' | 'lmg' | 'shotgun' | 'sniper' | 'launcher' | 'energy';
 
-const SAMPLE_RATE = 44100;
+export const SAMPLE_RATE = 44100;
 const TWO_PI = Math.PI * 2;
 
 const FIRE_PROFILES: Record<string, FireProfile> = {
@@ -200,7 +200,7 @@ const resolveFireLength = (profile?: string) => FIRE_LENGTHS[profile ?? ''] ?? F
 const resolveReloadCategory = (profile?: string): ReloadCategory =>
   PROFILE_CATEGORY[profile ?? ''] ?? 'rifle';
 
-const hashString = (value: string) => {
+export const hashString = (value: string) => {
   let hash = 2166136261;
   for (let i = 0; i < value.length; i += 1) {
     hash ^= value.charCodeAt(i);
@@ -209,7 +209,7 @@ const hashString = (value: string) => {
   return hash >>> 0;
 };
 
-const createRandom = (seed: number) => {
+export const createRandom = (seed: number) => {
   let state = seed >>> 0;
   return () => {
     state += 0x6d2b79f5;
@@ -220,7 +220,7 @@ const createRandom = (seed: number) => {
   };
 };
 
-const createBuffer = (audio: AudioManager, samples: Float32Array) => {
+export const createBuffer = (audio: AudioManager, samples: Float32Array) => {
   const buffer = audio.createBuffer(1, samples.length, SAMPLE_RATE);
   const channelData = buffer?.getChannelData?.(0);
   if (!buffer || !channelData) {
@@ -230,12 +230,12 @@ const createBuffer = (audio: AudioManager, samples: Float32Array) => {
   return buffer;
 };
 
-const onePoleLowpass = (cutoff: number, dt: number) => {
+export const onePoleLowpass = (cutoff: number, dt: number) => {
   const rc = 1 / (TWO_PI * cutoff);
   return dt / (rc + dt);
 };
 
-const onePoleHighpass = (cutoff: number, dt: number) => {
+export const onePoleHighpass = (cutoff: number, dt: number) => {
   const rc = 1 / (TWO_PI * cutoff);
   return rc / (rc + dt);
 };
@@ -316,7 +316,7 @@ const generateClick = (durationSeconds: number, frequency: number, rand: () => n
   return data;
 };
 
-const mixIn = (target: Float32Array, source: Float32Array, startSample: number, gain = 1) => {
+export const mixIn = (target: Float32Array, source: Float32Array, startSample: number, gain = 1) => {
   for (let i = 0; i < source.length; i += 1) {
     const idx = startSample + i;
     if (idx >= target.length) {
