@@ -25,12 +25,10 @@ test('decal projection stays on wall when server hint is biased upward', async (
       return { error: 'missing_debug' as const };
     }
 
-    const pose = debug.getPlayerPose();
-    const eye: Vec3 = {
-      x: pose.posX,
-      y: pose.posZ + 1.6,
-      z: pose.posY
-    };
+    // Try several places: any one of them may be closed in by walls on some map.
+    const ground = debug.getPlayerPose().posZ;
+    const spots = [-18, -9, 0, 9, 18].flatMap((x) => [-18, -9, 0, 9, 18].map((z) => ({ x, y: ground + 1.6, z })));
+    let eye: Vec3 = spots[0]!;
 
     const candidates = 64;
     let picked:
@@ -40,27 +38,33 @@ test('decal projection stays on wall when server hint is biased upward', async (
         }
       | null = null;
 
-    for (let i = 0; i < candidates; i += 1) {
-      const yaw = (i / candidates) * Math.PI * 2;
-      const dirRaw = {
-        x: Math.sin(yaw),
-        y: -0.08,
-        z: -Math.cos(yaw)
-      };
-      const len = Math.hypot(dirRaw.x, dirRaw.y, dirRaw.z);
-      const dir: Vec3 = { x: dirRaw.x / len, y: dirRaw.y / len, z: dirRaw.z / len };
-      const wallHit = debug.raycastStaticSurface(eye, dir, 60);
-      if (!wallHit) {
-        continue;
+    for (const spot of spots) {
+      eye = spot;
+      for (let i = 0; i < candidates; i += 1) {
+        const yaw = (i / candidates) * Math.PI * 2;
+        const dirRaw = {
+          x: Math.sin(yaw),
+          y: -0.08,
+          z: -Math.cos(yaw)
+        };
+        const len = Math.hypot(dirRaw.x, dirRaw.y, dirRaw.z);
+        const dir: Vec3 = { x: dirRaw.x / len, y: dirRaw.y / len, z: dirRaw.z / len };
+        const wallHit = debug.raycastStaticSurface(eye, dir, 60);
+        if (!wallHit) {
+          continue;
+        }
+        if (wallHit.distance < 3 || wallHit.distance > 35) {
+          continue;
+        }
+        if (Math.abs(wallHit.normal.y) > 0.7) {
+          continue;
+        }
+        picked = { dir, wallHit };
+        break;
       }
-      if (wallHit.distance < 3 || wallHit.distance > 35) {
-        continue;
+      if (picked) {
+        break;
       }
-      if (Math.abs(wallHit.normal.y) > 0.7) {
-        continue;
-      }
-      picked = { dir, wallHit };
-      break;
     }
 
     if (!picked) {
@@ -214,12 +218,10 @@ test('projectile impact projection avoids roof-biased placement', async ({ page 
       return { error: 'missing_debug' as const };
     }
 
-    const pose = debug.getPlayerPose();
-    const eye: Vec3 = {
-      x: pose.posX,
-      y: pose.posZ + 1.6,
-      z: pose.posY
-    };
+    // Try several places: any one of them may be closed in by walls on some map.
+    const ground = debug.getPlayerPose().posZ;
+    const spots = [-18, -9, 0, 9, 18].flatMap((x) => [-18, -9, 0, 9, 18].map((z) => ({ x, y: ground + 1.6, z })));
+    let eye: Vec3 = spots[0]!;
 
     const candidates = 96;
     const pitchSamples = [-0.02, -0.06, -0.1, -0.14, -0.2];
@@ -230,34 +232,46 @@ test('projectile impact projection avoids roof-biased placement', async ({ page 
         }
       | null = null;
 
-    for (const pitch of pitchSamples) {
-      for (let i = 0; i < candidates; i += 1) {
-        const yaw = (i / candidates) * Math.PI * 2;
-        const dirRaw = {
-          x: Math.sin(yaw),
-          y: pitch,
-          z: -Math.cos(yaw)
-        };
-        const len = Math.hypot(dirRaw.x, dirRaw.y, dirRaw.z);
-        const dir: Vec3 = { x: dirRaw.x / len, y: dirRaw.y / len, z: dirRaw.z / len };
-        const wallHit = debug.raycastStaticSurface(eye, dir, 60);
-        if (!wallHit) {
-          continue;
+    for (const spot of spots) {
+      eye = spot;
+      for (const pitch of pitchSamples) {
+        for (let i = 0; i < candidates; i += 1) {
+          const yaw = (i / candidates) * Math.PI * 2;
+          const dirRaw = {
+            x: Math.sin(yaw),
+            y: pitch,
+            z: -Math.cos(yaw)
+          };
+          const len = Math.hypot(dirRaw.x, dirRaw.y, dirRaw.z);
+          const dir: Vec3 = { x: dirRaw.x / len, y: dirRaw.y / len, z: dirRaw.z / len };
+          const wallHit = debug.raycastStaticSurface(eye, dir, 60);
+          if (!wallHit) {
+            continue;
+          }
+          if (wallHit.distance < 2.5 || wallHit.distance > 30) {
+            continue;
+          }
+          const normalY = Math.abs(wallHit.normal.y);
+          if (normalY > 0.55) {
+            continue;
+          }
+          if (wallHit.position.y < 0.8 || wallHit.position.y > eye.y - 0.45) {
+            continue;
+          }
+          // The hint has to float above the wall. A mark on a wall that reaches up to it belongs there.
+          const { position: at, normal: out } = wallHit;
+          const above = { x: at.x + out.x * 0.5, y: at.y + 2.2, z: at.z + out.z * 0.5 };
+          if (debug.raycastStaticSurface(above, { x: -out.x, y: 0, z: -out.z }, 1.5)) {
+            continue;
+          }
+          const score = normalY + wallHit.distance * 0.001;
+          if (!picked || score < picked.score) {
+            picked = { wallHit, score };
+          }
         }
-        if (wallHit.distance < 2.5 || wallHit.distance > 30) {
-          continue;
-        }
-        const normalY = Math.abs(wallHit.normal.y);
-        if (normalY > 0.55) {
-          continue;
-        }
-        if (wallHit.position.y < 0.8 || wallHit.position.y > eye.y - 0.45) {
-          continue;
-        }
-        const score = normalY + wallHit.distance * 0.001;
-        if (!picked || score < picked.score) {
-          picked = { wallHit, score };
-        }
+      }
+      if (picked) {
+        break;
       }
     }
 
