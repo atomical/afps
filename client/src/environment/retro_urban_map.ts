@@ -1,3 +1,4 @@
+import { createGltfLoader } from '../assets/gltf_loader';
 import type { AabbCollider } from '../world/collision';
 import { sanitizeColliders } from '../world/collision';
 import type { Object3DLike, SceneLike, Vector3Like } from '../types';
@@ -726,8 +727,7 @@ export const loadRetroUrbanMap = async (
   };
 
   try {
-    const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
-    const loader = new GLTFLoader();
+    const loader = await createGltfLoader();
     const manifest = procedural
       ? toProceduralManifest(
           generateProceduralRetroUrbanMap({

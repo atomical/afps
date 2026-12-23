@@ -1,3 +1,4 @@
+import { createGltfLoader } from '../assets/gltf_loader';
 import type { CameraLike, Object3DLike, SceneLike, Vector3Like } from '../types';
 import { resolveWeaponModelSpec } from '../weapons/model_catalog';
 
@@ -64,8 +65,7 @@ export const loadWeaponViewmodel = async ({
   attach?: boolean;
 }) => {
   try {
-    const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
-    const loader = new GLTFLoader();
+    const loader = await createGltfLoader();
     const spec = resolveWeaponModelSpec(weaponId);
     const urls = resolveModelUrlCandidates(spec.file);
     return await new Promise<Object3DLike | null>((resolve) => {

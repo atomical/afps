@@ -1,3 +1,4 @@
+import { createGltfLoader } from '../assets/gltf_loader';
 import type { Object3D } from 'three';
 import type {
   DataTextureLike,
@@ -254,8 +255,8 @@ export const createRemoteAvatarManager = ({
 
   const getGltfLoader = async () => {
     if (!gltfLoaderPromise) {
-      gltfLoaderPromise = import('three/examples/jsm/loaders/GLTFLoader.js')
-        .then(({ GLTFLoader }) => new GLTFLoader() as unknown as { load: Function })
+      gltfLoaderPromise = createGltfLoader()
+        .then((loader) => loader as unknown as { load: Function })
         .catch(() => null);
     }
     return gltfLoaderPromise;
