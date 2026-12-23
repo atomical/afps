@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createSettingsOverlay } from '../../src/ui/settings';
 
 describe('settings overlay', () => {
-  it('renders audio and keyboard tabs', () => {
+  it('renders audio, keyboard and gameplay tabs', () => {
     document.body.innerHTML = '<div id="app"></div>';
     const onAudioSettingsChange = vi.fn();
     const settings = createSettingsOverlay(document, {
@@ -21,9 +21,10 @@ describe('settings overlay', () => {
     expect(settings.isVisible()).toBe(true);
 
     const tabs = Array.from(settings.element.querySelectorAll('.settings-tab')) as HTMLButtonElement[];
-    expect(tabs).toHaveLength(2);
+    expect(tabs).toHaveLength(3);
     expect(tabs[0]?.textContent).toContain('Audio');
     expect(tabs[1]?.textContent).toContain('Keyboard');
+    expect(tabs[2]?.textContent).toContain('Gameplay');
 
     const audioSection = settings.element.querySelector(".settings-section[data-tab='audio']") as HTMLElement;
     const keyboardSection = settings.element.querySelector(".settings-section[data-tab='keyboard']") as HTMLElement;
@@ -64,5 +65,23 @@ describe('settings overlay', () => {
 
     settings.dispose();
     expect(document.querySelector('.settings-overlay')).toBeNull();
+  });
+
+  it('shows the kill cam toggle, on by default, and reports changes', () => {
+    document.body.innerHTML = '<div id="app"></div>';
+    const onKillCamEnabledChange = vi.fn();
+    const settings = createSettingsOverlay(document, { onKillCamEnabledChange });
+    const tabs = Array.from(settings.element.querySelectorAll<HTMLButtonElement>('.settings-tab'));
+    tabs[2]!.click();
+    const section = settings.element.querySelector<HTMLElement>(".settings-section[data-tab='gameplay']")!;
+    expect(section.hidden).toBe(false);
+    const toggle = section.querySelector('input')!;
+    expect(toggle.checked).toBe(true);
+    toggle.click();
+    expect(onKillCamEnabledChange).toHaveBeenCalledWith(false);
+    expect(settings.element.textContent).toContain('Skip Kill Cam');
+
+    const off = createSettingsOverlay(document, { initialKillCamEnabled: false });
+    expect(off.element.querySelector<HTMLInputElement>("[data-tab='gameplay'] input")!.checked).toBe(false);
   });
 });
