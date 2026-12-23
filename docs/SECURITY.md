@@ -35,6 +35,7 @@ Signaling layer:
 - Rate limit per session token and per connection ID. Unknown tokens and IDs are rejected without being counted.
 - A session may hold `--max-pending-connections` (default `4`) connections that have not finished the handshake; more are refused with `429 too_many_connections`.
 - Connections that have not finished the handshake after `--handshake-timeout` (default `30`) seconds are closed.
+- Joined players who send nothing for 5 seconds are disconnected.
 - Neither limit caps the number of players or sessions.
 
 DataChannel layer:

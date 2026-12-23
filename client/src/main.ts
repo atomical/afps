@@ -2521,7 +2521,7 @@ const debugFxLog = (...args: unknown[]) => {
             hudStore.dispatch({ type: 'hitmarker', killed: event.killed, shielded: event.shielded });
             app.triggerOutlineFlash({ killed: event.killed });
             if (event.killed) {
-              liveAudio.play('fx:kill', { group: 'sfx', volume: 0.8 });
+              liveAudio.play('fx:kill', { group: 'sfx', volume: 1 });
             } else if (event.shielded) {
               liveAudio.play('fx:shield-hit', { group: 'sfx', volume: 0.7 });
             } else {
@@ -3394,6 +3394,7 @@ const debugFxLog = (...args: unknown[]) => {
         const pingInterval = window.setInterval(sendPing, 1000);
         const metricsInterval = window.setInterval(updateMetrics, 250);
 
+        const leave = () => session.close();
         const cleanup = () => {
           sender.stop();
           sampler?.dispose();
@@ -3424,9 +3425,14 @@ const debugFxLog = (...args: unknown[]) => {
             activeCleanup = null;
           }
           window.removeEventListener('beforeunload', cleanup);
+          if (reconnecting) {
+            window.removeEventListener('pagehide', leave);
+          }
         };
         activeCleanup = cleanup;
         window.addEventListener('beforeunload', cleanup);
+        // Tell the server at once. Otherwise the player stands there until it notices the silence.
+        window.addEventListener('pagehide', leave);
       })
       .catch((error: unknown) => {
         if (remotePruneInterval !== null) {

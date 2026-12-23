@@ -22,7 +22,7 @@ it('registers every feedback sound without clipping, clicks or silence', () => {
   for (const [key, data] of sounds) {
     const peak = data.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
     expect(peak, key).toBeGreaterThan(0.5);
-    expect(peak, key).toBeLessThanOrEqual(0.901);
+    expect(peak, key).toBeLessThanOrEqual(0.951);
     expect(rms(data), key).toBeGreaterThan(0.04);
     expect(Math.abs(data[0]!), key).toBeLessThan(0.01);
     expect(Math.abs(data[data.length - 1]!), key).toBeLessThan(0.01);

@@ -44,7 +44,7 @@ const SOUNDS: Record<string, () => Float32Array> = {
     render(
       'fx:shield-hit',
       0.24,
-      0.6,
+      0.9,
       6000,
       1500,
       (t, noise) =>
@@ -52,7 +52,7 @@ const SOUNDS: Record<string, () => Float32Array> = {
     ),
   // Two rising notes. The normal hit is a single click, so the two cannot be mistaken.
   'fx:kill': () =>
-    render('fx:kill', 0.42, 0.75, 5000, 900, (t, noise) => {
+    render('fx:kill', 0.42, 0.95, 5000, 900, (t, noise) => {
       const note = (hz: number, at: number, tau: number) =>
         t < at ? 0 : (sine(hz, t - at) + sine(hz * 2, t - at) * 0.35) * decay(t - at, tau);
       return note(659, 0, 0.06) + note(988, 0.09, 0.11) + noise * decay(t, 0.01) * 0.8;
@@ -64,7 +64,7 @@ const SOUNDS: Record<string, () => Float32Array> = {
       return beat(0) + beat(0.24) * 0.7;
     }),
   'fx:dash': () =>
-    render('fx:dash', 0.28, 0.6, 2600, 350, (t, noise) => noise * Math.sin(Math.PI * Math.min(1, t / 0.26)) ** 1.5),
+    render('fx:dash', 0.28, 0.9, 2600, 350, (t, noise) => noise * Math.sin(Math.PI * Math.min(1, t / 0.26)) ** 1.5),
   'fx:shockwave': () =>
     render(
       'fx:shockwave',

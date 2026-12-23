@@ -15,6 +15,7 @@ import type { PlayerProfile } from '../net/protocol';
 import { decodePitchQ, decodeYawQ } from '../net/quantization';
 import { SIM_CONFIG, resolveCrouchHeight, resolvePlayerHeight } from '../sim/config';
 import { resolveWeaponModelSpec as resolveWeaponVisualSpec } from '../weapons/model_catalog';
+import { extendShirtHem } from './shirt_hem';
 import { createAvatarRig, type AvatarRig } from './avatar_rig';
 import { resolveGripPose, resolveGripProfile } from './hand_grip';
 
@@ -1395,6 +1396,7 @@ export const createRemoteAvatarManager = ({
     current.groundOffsetY = computeGroundOffset(model.root);
     ensureRootBaseScale(current);
     current.shield = undefined;
+    extendShirtHem(model.root as unknown as Object3D);
     current.rig =
       createAvatarRig(model.root as unknown as Object3D, model.animations, (position) =>
         onFootstep?.({ clientId: current.id, position, gait: resolveGait(current) })

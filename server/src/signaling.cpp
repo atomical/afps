@@ -842,8 +842,14 @@ void SignalingStore::PruneLocked(Reaper &reaper) {
     bool handshake_complete = false;
     {
       std::scoped_lock lock(iter->second->mutex);
-      closed = iter->second->closed;
       handshake_complete = iter->second->handshake_complete;
+      if (handshake_complete && !iter->second->closed &&
+          steady_now - iter->second->last_message_at >= config_.silence_timeout) {
+        iter->second->closed = true;
+        LogAudit(FormatUtc(now), "connection_closed", iter->second->id, iter->second->session,
+                 "silent");
+      }
+      closed = iter->second->closed;
     }
     // The session only authorizes signaling. A player who finished the handshake stays connected
     // after the session expires.
@@ -981,6 +987,7 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
     if (connection->closed) {
       return;
     }
+    connection->last_message_at = std::chrono::steady_clock::now();
   }
 
   if (label == kReliableChannelLabel) {

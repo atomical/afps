@@ -177,10 +177,10 @@ export const playAbility = (
       fx.dash(position, yaw);
     }
     const chest = { x: position.x, y: position.y + 1, z: position.z };
-    audio.playPositional('fx:dash', chest, { group: 'sfx', volume: firstPerson ? 0.35 : 0.8 });
+    audio.playPositional('fx:dash', chest, { group: 'sfx', volume: firstPerson ? 0.3 : 1 });
   } else if (ability === AbilityKind.Shockwave) {
     fx.shockwave(position);
-    audio.playPositional('fx:shockwave', position, { group: 'sfx', volume: firstPerson ? 0.7 : 1 });
+    audio.playPositional('fx:shockwave', position, { group: 'sfx', volume: firstPerson ? 0.6 : 1 });
   }
 };
 
@@ -206,4 +206,4 @@ export const offsetFromView = (
 };
 
 /** Where a rope held in the left hand starts for the player looking through the camera. */
-export const FIRST_PERSON_ROPE_HAND = { right: -0.3, up: -0.32, forward: 0.55 };
+export const FIRST_PERSON_ROPE_HAND = { right: -0.32, up: -0.68, forward: 0.5 };

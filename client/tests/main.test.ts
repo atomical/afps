@@ -3197,6 +3197,19 @@ describe('main entry', () => {
         expect(dashes()).toBe(2);
       });
 
+      it('closes the connection when the page goes away', async () => {
+        // Pages of earlier tests still listen on this window, so call only the handler of this one.
+        const listen = vi.spyOn(window, 'addEventListener');
+        await connected();
+        const session = (await connectMock.mock.results[0]!.value) as { close: ReturnType<typeof vi.fn> };
+        expect(session.close).not.toHaveBeenCalled();
+        const handlers = listen.mock.calls.filter(([type]) => type === 'pagehide');
+        listen.mockRestore();
+        expect(handlers).toHaveLength(1);
+        (handlers[0]![1] as () => void)();
+        expect(session.close).toHaveBeenCalledTimes(1);
+      });
+
       it('forgets a player who left at once, even when an older snapshot arrives after', async () => {
         const t = await connected();
         const text = () => Array.from(document.querySelectorAll('.scoreboard-overlay')).at(-1)?.textContent ?? '';

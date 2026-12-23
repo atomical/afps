@@ -412,6 +412,29 @@ describe('remote avatars', { timeout: 30_000 }, () => {
     expect(avatar.manager.listRopes()).toEqual([]);
   });
 
+  it('hangs the shirt over the trousers, once for all players who share a model', async () => {
+    const avatar = await createHarness('beach');
+    avatar.manager.setProfile({ clientId: 'second', nickname: 'Two', characterId: 'beach' } as PlayerProfile);
+    avatar.manager.upsertSnapshot(snapshot({ clientId: 'second' }), 0);
+    await vi.waitFor(() => expect(avatar.manager.listAvatars()[1]?.modelUrl).toBeTruthy(), { timeout: 5000 });
+    const lowest = (root: THREE.Object3D, material: string, from: number) => {
+      let y = Infinity;
+      root.traverse((node: THREE.Object3D) => {
+        const mesh = node as THREE.SkinnedMesh;
+        if (mesh.isSkinnedMesh && (mesh.material as THREE.Material).name === material) {
+          const position = mesh.geometry.getAttribute('position');
+          for (let i = 0; i < position.count; i += 1) {
+            y = position.getY(i) > from ? Math.min(y, position.getY(i)) : y;
+          }
+        }
+      });
+      return y;
+    };
+    // The white waistband lies above 0.98 m; as shipped the shirt ends at 1.02 m.
+    expect(lowest(avatar.root(), 'LightBrown', 0)).toBeLessThan(0.98);
+    expect(lowest(avatar.root(), 'LightBrown', 0)).toBeGreaterThan(0.95);
+  });
+
   it('removes a player who left at once', async () => {
     const avatar = await createHarness('beach');
     avatar.manager.remove(PLAYER);

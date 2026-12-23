@@ -6,7 +6,7 @@ This document describes the current signaling and gameplay protocol. Signaling i
 
 ## Versioning & constants
 
-- Protocol version: `8`
+- Protocol version: `9`
 - DataChannel labels:
   - Reliable: `afps_reliable`
   - Unreliable: `afps_unreliable`
@@ -215,13 +215,18 @@ Snapshots include:
 - `serverTick`, `lastProcessedInputSeq`
 - `posX/posY/posZ`, `velX/velY/velZ`
 - `weaponSlot`, `dashCooldown`, `health`, `kills`, `deaths`
+- `playerFlags`: bit 6 (v9) means hanging from a grapple rope
+- `grappleXQ/YQ/ZQ` (v9): where that rope is attached, signed int16 at `0.01m`. Zero without a rope. Delta mask bit 17.
 
 Deltas include a `mask` describing which fields are present.
 
 ### GameEvent (server → client, unreliable)
 
 Examples:
-- `HitConfirmed` (`damage` is the health actually removed, after shields; not sent for damage to yourself)
+- `HitConfirmed` (`damage` is the health actually removed, after shields; not sent for damage to yourself; `shielded` since v9)
+- `ShotFired`: since v9 `clientShotSeq` is the number from the `FireWeaponRequest`, so the shooter can recognise a shot it has already shown. `-1` means unknown.
+- `DamageTaken` (v9, only to the player who was hurt)
+- `AbilityUsed` (v9)
 - `ShotTrace` (hitscan impact/tracer metadata)
 - `ProjectileSpawn`
 - `ProjectileRemove`
@@ -233,6 +238,8 @@ Event fields:
 - `PickupSpawned`: `pickupId`, `kind` (`Health`/`Weapon`), `posXQ`, `posYQ`, `posZQ`, `weaponSlot`, `amount`
 - `PickupTaken`: `pickupId`, optional `takerId`, `serverTick`
 - `ShotTrace`: `dirOct*`, `hitDistQ`, `hitKind`, `surfaceType`, `normalOct*`, `showTracer`, `hitPosXQ/YQ/ZQ`
+- `DamageTaken`: `damage` (health lost), `direction`, `shielded`. `direction` is one of 8 world compass sectors the damage came from: 0 is towards sim -y, and they count clockwise seen from above. `255` means no clear direction. The attacker and the exact angle are not sent.
+- `AbilityUsed`: `playerId`, `ability` (`Dash`/`Shockwave`), `posXQ/YQ/ZQ` at `0.01m` (the feet for a dash, the centre of the blast for a shockwave), `dirYawQ`
 - `KillFeed`: `killerId`, `victimId`, `cause` (`Unknown`/`Hitscan`/`Explosion`/`Shockwave`), `weaponSlot`. For a projectile, `weaponSlot` is the weapon that fired it, even if the killer has switched since; it has no meaning for a shockwave. `cause` and `weaponSlot` were appended, so messages from an older server read as `Unknown` and slot 0.
 
 Quantization notes:
@@ -247,6 +254,10 @@ Quantization notes:
 ### PlayerProfile (server → client, reliable)
 
 - `clientId`, `displayName`, `characterId`, `team`
+
+### PlayerLeft (server → client, reliable, v9)
+
+- `clientId`. Sent once to everyone else when a player disconnects. Snapshots of that player that arrive later are ignored.
 
 ---
 
