@@ -29,7 +29,7 @@ const setup = (enabled = true) => {
     setCatalog: vi.fn(),
     setNameplatesVisible: vi.fn()
   };
-  const overlay = { show: vi.fn(), hide: vi.fn() };
+  const overlay = { show: vi.fn(), hide: vi.fn(), setSkipKey: vi.fn() };
   const onViewChange = vi.fn();
   const killCam = createKillCam({
     stage: stage as unknown as ReplayStage,

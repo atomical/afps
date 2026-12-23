@@ -47,7 +47,7 @@ it('draws the shipped character exactly where each replayed tick puts it', { tim
     scene: scene as never,
     camera: camera as never,
     audio: { playPositional: () => true },
-    baseFov: 70,
+    getBaseFov: () => 70,
     resolveAdsFovMultiplier: () => 1,
     getFxSettings: () => ({ muzzleFlash: true, tracers: true }),
     liveObjects: []

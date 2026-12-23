@@ -38,7 +38,7 @@ vi.mock('../../src/players/remote_avatars', async (importOriginal) => {
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const setup = () => {
+const setup = (fov = 70) => {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 100);
   scene.add(camera);
@@ -51,7 +51,7 @@ const setup = () => {
     scene: scene as never,
     camera: camera as never,
     audio,
-    baseFov: 70,
+    getBaseFov: () => fov,
     resolveAdsFovMultiplier: () => 0.5,
     getFxSettings: () => fxSettings,
     liveObjects: [live as never]
@@ -215,6 +215,9 @@ describe('replay stage', () => {
     t.stage.start(clip);
     const view = t.stage.render(clip.startTick, 0, 1000);
     expect(view.fov).toBe(35);
+    const wide = setup(90);
+    wide.stage.start(clip);
+    expect(wide.stage.render(clip.startTick, 0, 1000).fov).toBe(45);
     expect(view.position.y).toBeCloseTo(resolveEyeHeight(SIM_CONFIG, resolveEyeHeight(SIM_CONFIG), true));
   });
 

@@ -4,6 +4,8 @@ This document lists implemented gameplay features in AFPS as of the current code
 
 ## Controls
 
+These are the defaults. Every key except `Escape` can be changed in settings.
+
 - Movement:
   - Forward/back/strafe: `WASD` (also arrow keys)
   - Jump: `Space`
@@ -13,11 +15,12 @@ This document lists implemented gameplay features in AFPS as of the current code
   - Dash: `E`
   - Grapple: `Q`
   - Shield: `F`
-  - Shockwave: `R`
+  - Shockwave: `V`
 - Combat:
   - Fire: left mouse
   - ADS: right mouse
-  - Weapon slots: `1` / `2`
+  - Reload: `R`
+  - Weapons 1 to 14: `1` to `9`, `0`, `-`, `=`, `[`, `]`
   - Cycle weapon: mouse wheel
 - UI:
   - Scoreboard (hold): `P`
@@ -26,7 +29,7 @@ This document lists implemented gameplay features in AFPS as of the current code
   - Skip kill cam: `X`
   - Debug overlay toggle + player coordinate log: `` ` `` (Backquote)
 
-Sources: `client/src/input/sampler.ts`, `client/src/ui/settings.ts`, `client/src/main.ts`
+Sources: `client/src/input/actions.ts`, `client/src/input/sampler.ts`, `client/src/ui/settings.ts`, `client/src/main.ts`
 
 ## Movement and Stance
 
@@ -116,6 +119,7 @@ Sources: `shared/sim/sim.h`, `server/src/tick.cpp`, `client/src/ui/hud.ts`, `cli
 - Hitscan uses dual-trace corner handling on server (eye intent + muzzle obstruction + near-muzzle grace retrace) to reduce false close-corner world blocks.
 - Weapon fire emits FX events used by clients for muzzle flash, tracer, impacts, decals, and casing ejection.
 - Shots from two different weapons are at least `0.1s` apart. A shot fired sooner after a switch is delayed until then, not lost. Firing one weapon is unaffected.
+- A reload starts with the reload key, or by itself when the magazine runs empty. It cannot be started twice, does nothing with a full magazine, and blocks firing that weapon until it ends.
 - Changing the loadout fills the magazine to its new size only before the first shot after spawning. Later, the larger magazine applies from the next reload.
 - ADS changes local input sensitivity and affects weapon behavior/pose.
 - Projectile explosions support large grenade impact visuals.
@@ -192,8 +196,7 @@ Sources: `server/src/map_world.cpp`, `server/src/tick.cpp`, `client/src/pickups/
   - Names the killer, the victim and the weapon
 - Settings:
   - Fixed-size, scrollable panel
-  - Tabs for `Audio`, `Keyboard` and `Gameplay`
-  - Keyboard section is read-only in this build
+  - Tabs for `Audio`, `Keyboard`, `Gameplay`, `Controls`, `Graphics` and `Loadout`: see `docs/SETTINGS_UI.md`
 
 Sources: `client/src/ui/hud.ts`, `client/src/ui/scoreboard.ts`, `client/src/ui/settings.ts`, `client/src/players/remote_avatars.ts`, `client/src/style.css`
 

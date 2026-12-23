@@ -1,5 +1,6 @@
 import type { AudioManager } from '../audio/manager';
 import type { CharacterCatalog } from '../characters/catalog';
+import { resolveViewmodelScale } from '../environment/viewmodel_fov';
 import { loadWeaponViewmodel } from '../environment/weapon_viewmodel';
 import type { PlayerProfile, StateSnapshot } from '../net/protocol';
 import { decodePitchQ, decodeYawQ } from '../net/quantization';
@@ -51,7 +52,7 @@ export interface ReplayStageOptions {
   scene: SceneLike;
   camera: CameraLike;
   audio: Pick<AudioManager, 'playPositional'>;
-  baseFov: number;
+  getBaseFov: () => number;
   resolveAdsFovMultiplier: (loadoutBits: number) => number;
   getFxSettings: () => { muzzleFlash: boolean; tracers: boolean };
   /** Live objects the replay must not show. */
@@ -66,24 +67,26 @@ export const createReplayStage = ({
   scene,
   camera,
   audio,
-  baseFov,
+  getBaseFov,
   resolveAdsFovMultiplier,
   getFxSettings,
   liveObjects
 }: ReplayStageOptions) => {
   const layer = new three.Object3D!() as SceneLike;
   const avatars = createRemoteAvatarManager({ three, scene: layer });
+  const viewmodelMount = new three.Object3D!();
   const viewmodels = new Map<string, Object3DLike | null>();
   let fx: ReplayFx | null = null;
   let clip: KillClip | null = null;
   let lastTick = 0;
   let eyeHeight = EYE_HEIGHT;
   let adsBlend = 0;
+  let viewmodelScale = 1;
   const view: ViewOverride = {
     position: { x: 0, y: 0, z: 0 },
     yaw: 0,
     pitch: 0,
-    fov: baseFov,
+    fov: getBaseFov(),
     viewmodel: null,
     hidden: liveObjects
   };
@@ -107,10 +110,12 @@ export const createReplayStage = ({
       return;
     }
     if (view.viewmodel) {
-      camera.remove?.(view.viewmodel);
+      viewmodelMount.remove?.(view.viewmodel);
+      camera.remove?.(viewmodelMount);
     }
     if (next) {
-      camera.add?.(next);
+      viewmodelMount.add?.(next);
+      camera.add?.(viewmodelMount);
     }
     view.viewmodel = next;
   };
@@ -129,7 +134,9 @@ export const createReplayStage = ({
       y: right.z * forward.x - right.x * forward.z,
       z: right.x * forward.y - right.y * forward.x
     };
-    const { right: r, up: u, forward: f } = KILLER_MUZZLE;
+    const { forward: f } = KILLER_MUZZLE;
+    const r = KILLER_MUZZLE.right * viewmodelScale;
+    const u = KILLER_MUZZLE.up * viewmodelScale;
     return {
       x: view.position.x + right.x * r + up.x * u + forward.x * f,
       y: view.position.y + right.y * r + up.y * u + forward.y * f,
@@ -232,7 +239,10 @@ export const createReplayStage = ({
     view.position.z = killer.posY;
     view.yaw = decodeYawQ(killer.viewYawQ);
     view.pitch = decodePitchQ(killer.viewPitchQ);
+    const baseFov = getBaseFov();
     view.fov = baseFov * (1 - adsBlend * (1 - resolveAdsFovMultiplier(killer.loadoutBits)));
+    viewmodelScale = resolveViewmodelScale(view.fov, baseFov);
+    viewmodelMount.scale?.set(viewmodelScale, viewmodelScale, 1);
     const weaponId = WEAPON_DEFS[killer.weaponSlot]?.id;
     if (weaponId) {
       requestViewmodel(weaponId);

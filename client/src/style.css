@@ -492,11 +492,13 @@ canvas {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
   opacity: 0;
   transform: translateY(8px);
-  transition: opacity 120ms ease, transform 120ms ease;
+  visibility: hidden;
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms;
 }
 
 .settings-overlay[data-visible='true'] .settings-panel {
   opacity: 1;
+  visibility: visible;
   transform: translateY(0);
   pointer-events: auto;
 }
@@ -519,15 +521,17 @@ canvas {
 .settings-tabs {
   margin-top: 10px;
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
-.settings-tab {
+.settings-tab,
+.settings-reset {
   border: 1px solid rgba(255, 255, 255, 0.22);
   background: rgba(19, 24, 36, 0.84);
   color: #d0ddef;
   border-radius: 8px;
-  padding: 6px 9px;
+  padding: 6px 7px;
   font-size: 11px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -615,6 +619,74 @@ canvas {
   letter-spacing: 0.04em;
   color: #8fd0ff;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+}
+
+.settings-keyboard-keys {
+  display: flex;
+  gap: 4px;
+}
+
+.settings-keyboard-row[data-unbound='true'] .settings-keyboard-action {
+  color: #ffc27a;
+}
+
+.settings-key {
+  min-width: 88px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(19, 24, 36, 0.84);
+  color: inherit;
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.settings-key[data-empty='true'] {
+  color: #8fa3b8;
+}
+
+.settings-keyboard-row[data-unbound='true'] .settings-key:first-child {
+  color: #ffc27a;
+}
+
+.settings-key[data-capturing='true'] {
+  border-color: #4cc3ff;
+  color: #ffffff;
+}
+
+.settings-panel :focus-visible {
+  outline: 2px solid #4cc3ff;
+  outline-offset: 1px;
+}
+
+.settings-note {
+  color: #a9bbce;
+  font-size: 12px;
+  line-height: 1.4;
+  min-height: 34px;
+  margin: 8px 0;
+}
+
+.settings-note[data-tone='warning'] {
+  color: #ffc27a;
+}
+
+.settings-reset {
+  margin-top: 10px;
+}
+
+.settings-section > .settings-audio-control,
+.settings-section > .settings-toggle {
+  margin-top: 10px;
+}
+
+.settings-toggle-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #a9bbce;
 }
 
 .settings-audio-list {

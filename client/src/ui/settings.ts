@@ -1,6 +1,14 @@
 import type { AudioSettings } from '../audio/settings';
 import { DEFAULT_AUDIO_SETTINGS, normalizeAudioSettings } from '../audio/settings';
+import { DEFAULT_BINDINGS, type InputBindings } from '../input/actions';
+import { DEFAULT_CONTROL_SETTINGS, type ControlSettings } from '../input/control_settings';
 import type { FxSettings } from '../rendering/fx_settings';
+import { DEFAULT_GRAPHICS_SETTINGS, type GraphicsSettings } from '../rendering/graphics_settings';
+import { createBindingsSection } from './settings_bindings';
+import { createControlsSection } from './settings_controls';
+import { createGraphicsSection } from './settings_graphics';
+import { createLoadoutSection } from './settings_loadout';
+import type { SettingsSection } from './settings_rows';
 
 export interface SettingsOverlay {
   element: HTMLDivElement;
@@ -26,6 +34,12 @@ export interface SettingsOptions {
   onLoadoutBitsChange?: (bits: number) => void;
   initialKillCamEnabled?: boolean;
   onKillCamEnabledChange?: (enabled: boolean) => void;
+  initialControls?: ControlSettings;
+  onControlsChange?: (settings: ControlSettings) => void;
+  initialGraphics?: GraphicsSettings;
+  onGraphicsChange?: (settings: GraphicsSettings) => void;
+  initialBindings?: InputBindings;
+  onBindingsChange?: (bindings: InputBindings) => void;
 }
 
 const AUDIO_RANGE = {
@@ -34,39 +48,23 @@ const AUDIO_RANGE = {
   step: 0.05
 };
 
-const KEYBOARD_ROWS: Array<{ action: string; keys: string }> = [
-  { action: 'Move Forward', keys: 'W / ArrowUp' },
-  { action: 'Move Backward', keys: 'S / ArrowDown' },
-  { action: 'Move Left', keys: 'A / ArrowLeft' },
-  { action: 'Move Right', keys: 'D / ArrowRight' },
-  { action: 'Jump', keys: 'Space' },
-  { action: 'Sprint', keys: 'ShiftLeft / ShiftRight' },
-  { action: 'Crouch', keys: 'C' },
-  { action: 'Dash', keys: 'E' },
-  { action: 'Grapple', keys: 'Q' },
-  { action: 'Shield', keys: 'F' },
-  { action: 'Shockwave', keys: 'R' },
-  { action: 'Weapon 1', keys: '1 / Numpad1' },
-  { action: 'Weapon 2', keys: '2 / Numpad2' },
-  { action: 'Cycle Weapons', keys: 'Mouse Wheel' },
-  { action: 'Fire', keys: 'Mouse Left' },
-  { action: 'Aim Down Sights', keys: 'Mouse Right' },
-  { action: 'Scoreboard', keys: 'Hold P' },
-  { action: 'Skip Kill Cam', keys: 'X' },
-  { action: 'Toggle Name Tags', keys: 'N' },
-  { action: 'Toggle Settings', keys: 'Escape' },
-  { action: 'Toggle Debug', keys: '` (Backquote)' }
-];
-
-type SettingsTab = 'audio' | 'keyboard' | 'gameplay';
-
 export const createSettingsOverlay = (
   doc: Document,
   {
     initialAudioSettings,
     onAudioSettingsChange,
     initialKillCamEnabled = true,
-    onKillCamEnabledChange
+    onKillCamEnabledChange,
+    initialSensitivity,
+    onSensitivityChange,
+    initialControls = DEFAULT_CONTROL_SETTINGS,
+    onControlsChange,
+    initialGraphics = DEFAULT_GRAPHICS_SETTINGS,
+    onGraphicsChange,
+    initialBindings = DEFAULT_BINDINGS,
+    onBindingsChange,
+    initialLoadoutBits = 0,
+    onLoadoutBitsChange
   }: SettingsOptions = {},
   containerId = 'app'
 ): SettingsOverlay => {
@@ -84,23 +82,6 @@ export const createSettingsOverlay = (
 
   const tabs = doc.createElement('div');
   tabs.className = 'settings-tabs';
-
-  const audioTabButton = doc.createElement('button');
-  audioTabButton.type = 'button';
-  audioTabButton.className = 'settings-tab';
-  audioTabButton.textContent = 'Audio';
-
-  const keyboardTabButton = doc.createElement('button');
-  keyboardTabButton.type = 'button';
-  keyboardTabButton.className = 'settings-tab';
-  keyboardTabButton.textContent = 'Keyboard';
-
-  const gameplayTabButton = doc.createElement('button');
-  gameplayTabButton.type = 'button';
-  gameplayTabButton.className = 'settings-tab';
-  gameplayTabButton.textContent = 'Gameplay';
-
-  tabs.append(audioTabButton, keyboardTabButton, gameplayTabButton);
 
   const content = doc.createElement('div');
   content.className = 'settings-content';
@@ -163,34 +144,6 @@ export const createSettingsOverlay = (
   appendAudioControl(musicRow.row, musicSlider);
   audioSection.append(audioTitle, audioList, muteRow);
 
-  const keyboardSection = doc.createElement('section');
-  keyboardSection.className = 'settings-section';
-  keyboardSection.dataset.tab = 'keyboard';
-
-  const keyboardTitle = doc.createElement('div');
-  keyboardTitle.className = 'settings-subtitle';
-  keyboardTitle.textContent = 'Keyboard (Read Only)';
-
-  const keyboardHint = doc.createElement('div');
-  keyboardHint.className = 'settings-hint';
-  keyboardHint.textContent = 'Controls are fixed in this build.';
-
-  const keyboardList = doc.createElement('div');
-  keyboardList.className = 'settings-keyboard-list';
-  for (const binding of KEYBOARD_ROWS) {
-    const row = doc.createElement('div');
-    row.className = 'settings-keyboard-row';
-    const action = doc.createElement('span');
-    action.className = 'settings-keyboard-action';
-    action.textContent = binding.action;
-    const keys = doc.createElement('span');
-    keys.className = 'settings-keyboard-keys';
-    keys.textContent = binding.keys;
-    row.append(action, keys);
-    keyboardList.append(row);
-  }
-  keyboardSection.append(keyboardTitle, keyboardHint, keyboardList);
-
   const gameplaySection = doc.createElement('section');
   gameplaySection.className = 'settings-section';
   gameplaySection.dataset.tab = 'gameplay';
@@ -210,26 +163,45 @@ export const createSettingsOverlay = (
   killCamRow.append(killCamToggle, killCamLabel);
   gameplaySection.append(gameplayTitle, killCamRow);
 
-  content.append(audioSection, keyboardSection, gameplaySection);
+  const bindings = createBindingsSection(doc, { bindings: initialBindings, onChange: onBindingsChange });
+  const controls = createControlsSection(doc, {
+    sensitivity: initialSensitivity,
+    onSensitivityChange,
+    settings: initialControls,
+    onChange: onControlsChange
+  });
+  const sections: SettingsSection[] = [
+    { id: 'audio', label: 'Audio', element: audioSection },
+    bindings,
+    { id: 'gameplay', label: 'Gameplay', element: gameplaySection },
+    controls,
+    createGraphicsSection(doc, { settings: initialGraphics, onChange: onGraphicsChange }),
+    createLoadoutSection(doc, { bits: initialLoadoutBits, onChange: onLoadoutBitsChange })
+  ];
+  const tabButtons = sections.map(({ id, label }) => {
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'settings-tab';
+    button.textContent = label;
+    button.addEventListener('click', () => setTab(id));
+    return button;
+  });
+  tabs.append(...tabButtons);
+  content.append(...sections.map(({ element }) => element));
   panel.append(title, tabs, content);
   overlay.append(panel);
   host.appendChild(overlay);
 
-  const setTab = (tab: SettingsTab) => {
-    audioTabButton.dataset.active = tab === 'audio' ? 'true' : 'false';
-    keyboardTabButton.dataset.active = tab === 'keyboard' ? 'true' : 'false';
-    audioSection.dataset.active = tab === 'audio' ? 'true' : 'false';
-    keyboardSection.dataset.active = tab === 'keyboard' ? 'true' : 'false';
-    gameplayTabButton.dataset.active = tab === 'gameplay' ? 'true' : 'false';
-    gameplaySection.dataset.active = tab === 'gameplay' ? 'true' : 'false';
-    audioSection.hidden = tab !== 'audio';
-    keyboardSection.hidden = tab !== 'keyboard';
-    gameplaySection.hidden = tab !== 'gameplay';
+  const setTab = (tab: string) => {
+    bindings.cancelCapture();
+    sections.forEach(({ id, element }, index) => {
+      const active = String(id === tab);
+      tabButtons[index]!.dataset.active = active;
+      tabButtons[index]!.setAttribute('aria-pressed', active);
+      element.dataset.active = active;
+      element.hidden = id !== tab;
+    });
   };
-
-  audioTabButton.addEventListener('click', () => setTab('audio'));
-  keyboardTabButton.addEventListener('click', () => setTab('keyboard'));
-  gameplayTabButton.addEventListener('click', () => setTab('gameplay'));
 
   let audioSettings = normalizeAudioSettings(initialAudioSettings ?? DEFAULT_AUDIO_SETTINGS);
   const formatAudioValue = (value: number) => `${Math.round(value * 100)}%`;
@@ -271,15 +243,21 @@ export const createSettingsOverlay = (
 
   const setVisible = (visible: boolean) => {
     overlay.dataset.visible = visible ? 'true' : 'false';
+    if (!visible) {
+      bindings.cancelCapture();
+      // A focused control would still react to Space and Enter while the player is in the game.
+      const focused = doc.activeElement as HTMLElement | null;
+      if (focused && overlay.contains(focused)) {
+        focused.blur();
+      }
+    }
   };
 
   const toggle = () => {
     setVisible(!isVisible());
   };
 
-  const setSensitivity = (_value: number) => {
-    // Sensitivity is intentionally no longer configurable from settings.
-  };
+  const { setSensitivity } = controls;
 
   const setMetricsVisible = (_visible: boolean) => {
     // Metrics visibility is intentionally no longer configurable from settings.

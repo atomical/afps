@@ -3,6 +3,9 @@ import * as flatbuffers from 'flatbuffers';
 import * as THREE from 'three';
 import { LOADOUT_BITS } from '../src/weapons/loadout';
 import { WEAPON_DEFS } from '../src/weapons/config';
+import { DEFAULT_BINDINGS, type InputBindings } from '../src/input/actions';
+import { DEFAULT_CONTROL_SETTINGS, type ControlSettings } from '../src/input/control_settings';
+import { DEFAULT_GRAPHICS_SETTINGS, type GraphicsSettings } from '../src/rendering/graphics_settings';
 import { decodeEnvelope, MessageType } from '../src/net/protocol';
 import { FireWeaponRequest } from '../src/net/fbs/afps/protocol/fire-weapon-request';
 
@@ -17,6 +20,7 @@ const sceneMock = {
   position: { x: 0, y: 0, z: 0, set: vi.fn() },
   rotation: { x: 0, y: 0, z: 0 }
 };
+const refreshViewportMock = vi.fn();
 let beforeRenderHook: ((deltaSeconds: number, nowMs: number) => void) | null = null;
 const appInstance = {
   ingestSnapshot: vi.fn(),
@@ -60,6 +64,8 @@ const appInstance = {
   applyLookDelta: vi.fn(),
   getLookAngles: vi.fn().mockReturnValue({ yaw: 0, pitch: 0 }),
   setLookSensitivity: vi.fn(),
+  setBaseFov: vi.fn(),
+  setOutlinesEnabled: vi.fn(),
   setLocalProxyVisible: vi.fn(),
   setOutlineTeam: vi.fn(),
   triggerOutlineFlash: vi.fn(),
@@ -78,6 +84,8 @@ const samplerInstance = {
   takeLook: vi.fn(() => ({ x: 0, y: 0 })),
   sample: vi.fn(),
   setBindings: vi.fn(),
+  setToggles: vi.fn(),
+  releaseToggles: vi.fn(),
   reset: vi.fn(),
   dispose: vi.fn()
 };
@@ -204,6 +212,9 @@ let settingsOptions:
       onLoadoutBitsChange?: (bits: number) => void;
       initialKillCamEnabled?: boolean;
       onKillCamEnabledChange?: (enabled: boolean) => void;
+      onControlsChange?: (settings: ControlSettings) => void;
+      onGraphicsChange?: (settings: GraphicsSettings) => void;
+      onBindingsChange?: (bindings: InputBindings) => void;
     }
   | undefined;
 vi.mock('../src/ui/settings', () => ({
@@ -312,7 +323,10 @@ describe('main entry', () => {
   });
 
   beforeEach(() => {
-    window.localStorage?.removeItem?.('afps.loadout.bits');
+    for (const key of ['loadout.bits', 'controls.settings', 'graphics.settings', 'input.bindings']) {
+      window.localStorage?.removeItem?.(`afps.${key}`);
+    }
+    refreshViewportMock.mockReset();
     startAppMock.mockReset();
     connectMock.mockReset();
     appInstance.ingestSnapshot.mockReset();
@@ -401,7 +415,8 @@ describe('main entry', () => {
     startAppMock.mockReturnValue({
       app: appInstance,
       stop: vi.fn(),
-      canvas: document.createElement('canvas')
+      canvas: document.createElement('canvas'),
+      refreshViewport: refreshViewportMock
     });
     envMock.getLookSensitivity.mockReturnValue(undefined);
     envMock.getWasmSimUrl.mockReturnValue(undefined);
@@ -2746,9 +2761,22 @@ describe('main entry', () => {
         expect(appInstance.setViewOverride).toHaveBeenLastCalledWith(null);
         run(KILL_TICK + 40, KILL_TICK + 120, 0);
         expect(appInstance.setViewOverride).toHaveBeenCalledTimes(2);
-        const { DEFAULT_BINDINGS } = await vi.importActual<typeof import('../src/input/sampler')>('../src/input/sampler');
-        expect(Object.values(DEFAULT_BINDINGS).flat()).not.toContain('KeyX');
+        const { skipKillCam, ...others } = DEFAULT_BINDINGS;
+        expect(skipKillCam).toEqual(['KeyX']);
+        expect(Object.values(others).flat()).not.toContain('KeyX');
         expect(sendCmd()).toMatchObject({ moveX: 0, moveY: 0 });
+      });
+
+      it('is skipped with the chosen key, which the overlay names', async () => {
+        const { run } = await startReplay();
+        expect(overlay().textContent).toContain('X to skip');
+        settingsOptions?.onBindingsChange?.({ ...DEFAULT_BINDINGS, skipKillCam: ['KeyG'] });
+        expect(overlay().textContent).toContain('G to skip');
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyX' }));
+        run(KILL_TICK + 40, KILL_TICK + 42, 0);
+        expect(appInstance.setViewOverride).not.toHaveBeenCalledWith(null);
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyG' }));
+        expect(appInstance.setViewOverride).toHaveBeenLastCalledWith(null);
       });
 
       it('keeps running with settings open and stops when turned off there', async () => {
@@ -3040,6 +3068,143 @@ describe('main entry', () => {
       expect(row).toBeTruthy();
       config.onSnapshot({ type: 'StateSnapshot', serverTick: 2, clientId: 'here', health: 100, posX: 0, posY: 0, posZ: 0, kills: 3 });
       expect(body.textContent).toContain('3');
+    });
+
+    it('applies and saves control settings while playing', async () => {
+      const { sendCmd } = await connectSession();
+      const args = createInputSamplerMock.mock.calls[0]![0] as Record<string, unknown>;
+      expect(args).toMatchObject({ toggles: { ads: false, crouch: false }, bindings: DEFAULT_BINDINGS });
+      expect(sendCmd({ lookDeltaX: 10, lookDeltaY: 10 })).toMatchObject({ lookDeltaX: 10, lookDeltaY: 10 });
+
+      const next = { ...DEFAULT_CONTROL_SETTINGS, adsSensitivity: 0.25, invertY: true, adsToggle: true };
+      settingsOptions?.onControlsChange?.(next);
+      expect(samplerInstance.setToggles).toHaveBeenLastCalledWith({ ads: true, crouch: false });
+      expect(JSON.parse(window.localStorage.getItem('afps.controls.settings')!)).toEqual(next);
+      expect(sendCmd({ lookDeltaX: 10, lookDeltaY: 10 })).toMatchObject({ lookDeltaX: 10, lookDeltaY: -10 });
+
+      sendCmd({ ads: true });
+      beforeRenderHook?.(100, 1000);
+      const aimed = sendCmd({ ads: true, lookDeltaX: 10, lookDeltaY: 10 });
+      expect(aimed.lookDeltaX).toBeCloseTo(2.5);
+      expect(aimed.lookDeltaY).toBeCloseTo(-2.5);
+    });
+
+    it('applies and saves graphics settings, and zooms from the chosen field of view', async () => {
+      const { sendCmd } = await connectSession();
+      expect(appInstance.setBaseFov).toHaveBeenLastCalledWith(70);
+      const next = { ...DEFAULT_GRAPHICS_SETTINGS, fov: 90, outlines: false };
+      settingsOptions?.onGraphicsChange?.(next);
+      expect(appInstance.setBaseFov).toHaveBeenLastCalledWith(90);
+      expect(appInstance.setOutlinesEnabled).toHaveBeenLastCalledWith(false);
+      expect(refreshViewportMock).not.toHaveBeenCalled();
+      expect(JSON.parse(window.localStorage.getItem('afps.graphics.settings')!)).toEqual(next);
+
+      const { resolvePixelRatio } = startAppMock.mock.calls[0]![0] as { resolvePixelRatio: (ratio: number) => number };
+      expect(resolvePixelRatio(3)).toBe(2);
+      settingsOptions?.onGraphicsChange?.({ ...next, resolutionScale: 0.5 });
+      expect(refreshViewportMock).toHaveBeenCalledTimes(1);
+      expect(resolvePixelRatio(3)).toBe(1);
+
+      const camera = appInstance.state.camera as { fov?: number; updateProjectionMatrix?: () => void };
+      camera.fov = 90;
+      camera.updateProjectionMatrix = vi.fn();
+      try {
+        sendCmd({ ads: true });
+        beforeRenderHook?.(100, 1000);
+        expect(camera.fov).toBeCloseTo(90 * 0.78);
+      } finally {
+        delete camera.fov;
+        delete camera.updateProjectionMatrix;
+      }
+    });
+
+    it('lowers the resolution by itself only when asked to', async () => {
+      await connectSession();
+      const drawSlowly = (from: number) => {
+        for (let i = 0; i < 60; i += 1) {
+          beforeRenderHook?.(0.04, from + i * 40);
+        }
+      };
+      drawSlowly(1000);
+      expect(refreshViewportMock).not.toHaveBeenCalled();
+      settingsOptions?.onGraphicsChange?.({ ...DEFAULT_GRAPHICS_SETTINGS, autoResolution: true });
+      refreshViewportMock.mockClear();
+      drawSlowly(5000);
+      expect(refreshViewportMock).toHaveBeenCalled();
+      const { resolvePixelRatio } = startAppMock.mock.calls[0]![0] as { resolvePixelRatio: (ratio: number) => number };
+      expect(resolvePixelRatio(1)).toBeLessThan(1);
+    });
+
+    it('uses the saved keys, and rebinds without rejoining', async () => {
+      const saved = { ...DEFAULT_BINDINGS, scoreboard: ['Tab'] };
+      window.localStorage.setItem('afps.input.bindings', JSON.stringify(saved));
+      await connectSession();
+      expect(createInputSamplerMock.mock.calls[0]![0]).toMatchObject({ bindings: saved });
+      const board = Array.from(document.querySelectorAll<HTMLElement>('.scoreboard-overlay')).at(-1)!;
+      const press = (type: string, code: string) => window.dispatchEvent(new KeyboardEvent(type, { code }));
+      press('keydown', 'KeyP');
+      expect(board.dataset.visible).toBe('false');
+      press('keydown', 'Tab');
+      expect(board.dataset.visible).toBe('true');
+      press('keyup', 'Tab');
+      expect(board.dataset.visible).toBe('false');
+
+      const next = { ...saved, scoreboard: ['Mouse3'] };
+      settingsOptions?.onBindingsChange?.(next);
+      expect(samplerInstance.setBindings).toHaveBeenLastCalledWith(next);
+      expect(JSON.parse(window.localStorage.getItem('afps.input.bindings')!)).toEqual(next);
+      window.dispatchEvent(new MouseEvent('mousedown', { button: 3 }));
+      expect(board.dataset.visible).toBe('false');
+      pointerLockMock.isLocked.mockReturnValue(true);
+      window.dispatchEvent(new MouseEvent('mousedown', { button: 3 }));
+      expect(board.dataset.visible).toBe('true');
+      window.dispatchEvent(new MouseEvent('mouseup', { button: 3 }));
+      expect(board.dataset.visible).toBe('false');
+    });
+
+    it('sends a reload only while alive, and ends toggled stances on death', async () => {
+      const { sendCmd, snapshot } = await connectSession();
+      snapshot('conn');
+      samplerInstance.releaseToggles.mockClear();
+      expect(sendCmd({ reload: true }).reload).toBe(true);
+      expect(samplerInstance.releaseToggles).not.toHaveBeenCalled();
+      snapshot('conn', 0);
+      expect(sendCmd({ reload: true }).reload).toBe(false);
+      expect(samplerInstance.releaseToggles).toHaveBeenCalled();
+    });
+
+    it('does not kick the camera for shots pulled during a reload', async () => {
+      const { config, sendCmd } = await connectSession();
+      const own = (playerFlags: number) =>
+        config.onSnapshot({
+          type: 'StateSnapshot',
+          serverTick: 1,
+          clientId: 'conn',
+          health: 100,
+          posX: 0,
+          posY: 0,
+          posZ: 0,
+          kills: 0,
+          weaponSlot: 0,
+          ammoInMag: 12,
+          playerFlags
+        });
+      const kick = () => {
+        let pitch = 0;
+        withCameraRotation({ x: 0, y: 0, z: 0 }, () => {
+          sendCmd({ fire: false });
+          sendCmd({ fire: true });
+          beforeRenderHook?.(0, 1000);
+          pitch = (appInstance.state.camera as unknown as { rotation: { x: number } }).rotation.x;
+        });
+        return pitch;
+      };
+      own(1 << 2);
+      expect(kick()).toBeCloseTo(0);
+      own(0);
+      const clock = vi.spyOn(window.performance, 'now').mockReturnValue(window.performance.now() + 5000);
+      expect(kick()).toBeGreaterThan(0);
+      clock.mockRestore();
     });
 
     it('starts without access to browser storage', async () => {

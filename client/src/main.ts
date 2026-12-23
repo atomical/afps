@@ -21,6 +21,9 @@ import type {
 } from './net/protocol';
 import { createStatusOverlay } from './ui/status';
 import { createInputSampler } from './input/sampler';
+import { formatBinding, mouseCode } from './input/actions';
+import { isBound, loadBindings, saveBindings } from './input/bindings';
+import { loadControlSettings, saveControlSettings } from './input/control_settings';
 import { loadSensitivity, saveSensitivity } from './input/sensitivity';
 import { createInputSender } from './net/input_sender';
 import { createShotSender } from './net/shot_sender';
@@ -66,6 +69,8 @@ import { resolveViewmodelTracer } from './environment/viewmodel_muzzle';
 import { createRetryPolicy, MAX_RETRY_ATTEMPTS } from './net/retry_policy';
 import { resolveStorage } from './profile/safe_storage';
 import { createConnectionActions } from './ui/connection_actions';
+import { createAutoResolution } from './rendering/auto_resolution';
+import { loadGraphicsSettings, resolvePixelRatio, saveGraphicsSettings } from './rendering/graphics_settings';
 import { createLoadoutSync, type LoadoutSync } from './weapons/loadout_sync';
 
 const three = {
@@ -86,11 +91,11 @@ const AUDIO_ASSETS = {
   uiClick: `${AUDIO_ROOT}ui_click.wav`
 };
 const ADS_BLEND_SPEED = 8;
-const ADS_SENSITIVITY_MULTIPLIER = 0.55;
 const ADS_FOV_MULTIPLIER = 0.78;
 const ADS_OPTIC_FOV_MULTIPLIER = 0.68;
 const RECOIL_RECOVERY_SPEED = 10;
 const RECOIL_RECOVERY_MIN = 4;
+const PLAYER_FLAG_RELOADING = 1 << 2;
 const MAX_VIEW_PITCH = Math.PI / 2 - 0.01;
 const PLAYER_STALE_MS = 8000;
 const SERVER_STALE_TIMEOUT_MS = 4000;
@@ -1028,6 +1033,10 @@ let fxSettings = { ...savedFxSettings, decals: true };
 if (savedFxSettings.decals !== fxSettings.decals) {
   saveFxSettings(fxSettings, localStorageRef);
 }
+let controls = loadControlSettings(localStorageRef);
+let bindings = loadBindings(localStorageRef);
+let graphics = loadGraphicsSettings(localStorageRef);
+const autoResolution = createAutoResolution();
 let localLoadoutBits = loadLoadoutBits(localStorageRef);
 const audio = createAudioManager({ settings: savedAudioSettings });
 void audio.preload({
@@ -1058,8 +1067,17 @@ if (shouldValidateWeapons) {
     throw new Error(message);
   }
 }
-const { app, canvas } = startApp({ three, document, window, lookSensitivity, loadEnvironment: true });
-const baseFov = app.state.camera?.fov ?? 70;
+const { app, canvas, refreshViewport } = startApp({
+  three,
+  document,
+  window,
+  lookSensitivity,
+  loadEnvironment: true,
+  resolvePixelRatio: (deviceRatio) =>
+    resolvePixelRatio(deviceRatio, graphics.resolutionScale * autoResolution.getFactor())
+});
+app.setBaseFov(graphics.fov);
+app.setOutlinesEnabled(graphics.outlines);
 const worldSurfaceProjector = createWorldSurfaceProjector(() => {
   const scene = app.state.scene as THREE.Scene;
   const camera = (app.state.camera as unknown as THREE.Camera | null) ?? null;
@@ -1096,18 +1114,20 @@ remoteAvatars.setAimDebugEnabled(fxSettings.aimDebug);
 remoteAvatars.setNameplatesVisible(nameplatesVisible);
 const pickupManager = createPickupManager({ three, scene: app.state.scene });
 const killCamEnabled = loadKillCamEnabled(localStorageRef);
+const killCamOverlay = createKillCamOverlay(document);
+killCamOverlay.setSkipKey(formatBinding(bindings.skipKillCam));
 const killCam = createKillCam({
   stage: createReplayStage({
     three,
     scene: app.state.scene,
     camera: app.state.camera,
     audio,
-    baseFov,
+    getBaseFov: () => graphics.fov,
     resolveAdsFovMultiplier: (bits) => resolveAdsFovMultiplier(bits),
     getFxSettings: () => fxSettings,
     liveObjects: [liveAvatarLayer as unknown as SceneLike]
   }),
-  overlay: createKillCamOverlay(document),
+  overlay: killCamOverlay,
   enabled: killCamEnabled,
   resolvePlayerName: (id) => resolvePlayerDisplayName(id),
   onViewChange: (view) => app.setViewOverride(view)
@@ -1289,15 +1309,17 @@ const updateLocalAvatar = (nowMs: number) => {
 };
 // Turn the camera with the mouse on every frame; inputs only go out on ticks.
 let lookSinceInput = { x: 0, y: 0 };
-const resolveLookScale = () => 1 - adsBlend * (1 - ADS_SENSITIVITY_MULTIPLIER);
+const scaleLook = (x: number, y: number) => {
+  const scale = 1 - adsBlend * (1 - controls.adsSensitivity);
+  return { x: x * scale, y: y * scale * (controls.invertY ? -1 : 1) };
+};
 app.setBeforePose(() => {
   const look = sampler?.takeLook();
   // During a replay the player cannot see where they are turning, so they keep the view they died with.
   if (!look || reconnecting || killCam.isActive() || (look.x === 0 && look.y === 0)) {
     return;
   }
-  const scale = resolveLookScale();
-  const scaled = { x: look.x * scale, y: look.y * scale };
+  const scaled = scaleLook(look.x, look.y);
   if (shouldApplyLook()) {
     app.applyLookDelta(scaled.x, scaled.y);
   }
@@ -1306,6 +1328,9 @@ app.setBeforePose(() => {
 app.setBeforeRender((deltaSeconds, nowMs) => {
   if (reconnecting) {
     return;
+  }
+  if (graphics.autoResolution && activeSession && autoResolution.sample(deltaSeconds * 1000, nowMs)) {
+    refreshViewport();
   }
   updateLocalAvatar(nowMs);
   for (const drawn of remoteTimeline.sample(nowMs)) {
@@ -1339,7 +1364,7 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
     cameraRef.rotation.x -= viewAngles.pitch - baseAngles.pitch;
   }
   if (cameraRef && typeof cameraRef.fov === 'number') {
-    const targetFov = baseFov * (1 - adsBlend * (1 - resolveAdsFovMultiplier(localLoadoutBits)));
+    const targetFov = graphics.fov * (1 - adsBlend * (1 - resolveAdsFovMultiplier(localLoadoutBits)));
     if (Math.abs(cameraRef.fov - targetFov) > 0.01) {
       cameraRef.fov = targetFov;
       cameraRef.updateProjectionMatrix();
@@ -1527,6 +1552,32 @@ const settings = createSettingsOverlay(document, {
   onKillCamEnabledChange: (next) => {
     saveKillCamEnabled(next, localStorageRef);
     killCam.setEnabled(next, window.performance.now());
+  },
+  initialControls: controls,
+  onControlsChange: (next) => {
+    controls = next;
+    saveControlSettings(next, localStorageRef);
+    sampler?.setToggles({ ads: next.adsToggle, crouch: next.crouchToggle });
+  },
+  initialGraphics: graphics,
+  onGraphicsChange: (next) => {
+    const isResolutionChange =
+      next.resolutionScale !== graphics.resolutionScale || next.autoResolution !== graphics.autoResolution;
+    graphics = next;
+    saveGraphicsSettings(next, localStorageRef);
+    app.setBaseFov(next.fov);
+    app.setOutlinesEnabled(next.outlines);
+    if (isResolutionChange) {
+      autoResolution.reset();
+      refreshViewport();
+    }
+  },
+  initialBindings: bindings,
+  onBindingsChange: (next) => {
+    bindings = next;
+    saveBindings(next, localStorageRef);
+    sampler?.setBindings(next);
+    killCamOverlay.setSkipKey(formatBinding(next.skipKillCam));
   },
   onSensitivityChange: (value) => {
     app.setLookSensitivity(value);
@@ -1719,11 +1770,8 @@ const isTextEntryTarget = (target: EventTarget | null) => {
   );
 };
 
-window.addEventListener('keydown', (event) => {
-  if (isTextEntryTarget(event.target)) {
-    return;
-  }
-  if (event.code === 'KeyP') {
+const handleActionPress = (event: { code: string; repeat: boolean }) => {
+  if (isBound(bindings, 'scoreboard', event.code)) {
     if (!event.repeat) {
       scoreboardVisible = true;
       refreshScoreboard();
@@ -1731,13 +1779,13 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (event.code === 'KeyX') {
+  if (isBound(bindings, 'skipKillCam', event.code)) {
     if (!event.repeat) {
       killCam.skip(window.performance.now());
     }
     return;
   }
-  if (event.code === 'KeyN') {
+  if (isBound(bindings, 'nameTags', event.code)) {
     if (!event.repeat) {
       nameplatesVisible = !nameplatesVisible;
       remoteAvatars.setNameplatesVisible(nameplatesVisible);
@@ -1751,20 +1799,33 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (event.code === 'Backquote') {
+  if (isBound(bindings, 'debugOverlay', event.code)) {
     if (!event.repeat) {
       setDebugOverlaysVisible(!debugOverlaysVisible);
     }
   }
-});
-
-window.addEventListener('keyup', (event) => {
-  if (event.code !== 'KeyP') {
+};
+const handleActionRelease = (code: string) => {
+  if (!isBound(bindings, 'scoreboard', code)) {
     return;
   }
   scoreboardVisible = false;
   scoreboard.setVisible(false);
+};
+
+window.addEventListener('keydown', (event) => {
+  if (!isTextEntryTarget(event.target)) {
+    handleActionPress(event);
+  }
 });
+window.addEventListener('keyup', (event) => handleActionRelease(event.code));
+window.addEventListener('mousedown', (event) => {
+  // Clicks belong to the menus until the game has the mouse.
+  if (!settingsVisible && pointerLock.isLocked()) {
+    handleActionPress({ code: mouseCode(event.button), repeat: false });
+  }
+});
+window.addEventListener('mouseup', (event) => handleActionRelease(mouseCode(event.button)));
 
 window.addEventListener('blur', () => {
   if (!scoreboardVisible) {
@@ -3002,7 +3063,9 @@ const debugFxLog = (...args: unknown[]) => {
           weaponSlots: WEAPON_DEFS.length,
           isMouseActive: () => !settingsVisible && shouldApplyLook(),
           isKeyboardActive: () => !settingsVisible,
-          initialWeaponSlot: currentWeaponSlot
+          initialWeaponSlot: currentWeaponSlot,
+          bindings,
+          toggles: { ads: controls.adsToggle, crouch: controls.crouchToggle }
         });
         const lastFireTimes = new Map<number, number>();
         let clientShotSeq = 0;
@@ -3035,6 +3098,7 @@ const debugFxLog = (...args: unknown[]) => {
               cmd.grapple = false;
               cmd.shield = false;
               cmd.shockwave = false;
+              cmd.reload = false;
               return;
             }
             shotSender.resend();
@@ -3053,18 +3117,17 @@ const debugFxLog = (...args: unknown[]) => {
               cmd.grapple = false;
               cmd.shield = false;
               cmd.shockwave = false;
+              cmd.reload = false;
+              // A new life starts standing and with the gun down.
+              sampler?.releaseToggles();
             }
             if (killCam.isActive()) {
               // The player cannot see where they are turning, so keep the view they died with.
               cmd.lookDeltaX = 0;
               cmd.lookDeltaY = 0;
             }
-            const lookX = cmd.lookDeltaX;
-            const lookY = cmd.lookDeltaY;
             adsTarget = cmd.ads ? 1 : 0;
-            const adsSensitivity = resolveLookScale();
-            const scaledLookX = lookX * adsSensitivity;
-            const scaledLookY = lookY * adsSensitivity;
+            const { x: scaledLookX, y: scaledLookY } = scaleLook(cmd.lookDeltaX, cmd.lookDeltaY);
             cmd.lookDeltaX = scaledLookX + lookSinceInput.x;
             cmd.lookDeltaY = scaledLookY + lookSinceInput.y;
             lookSinceInput = { x: 0, y: 0 };
@@ -3131,10 +3194,11 @@ const debugFxLog = (...args: unknown[]) => {
                     renderTick: remoteTimeline.getRenderTick() ?? -1,
                     inputSeq: cmd.inputSeq - 1
                   });
-                  // The server keeps the magazine at zero until a reload finishes, so this covers both.
                   const own = localConnectionId ? lastSnapshots.get(localConnectionId) : undefined;
-                  const magazineEmpty = own?.weaponSlot === currentWeaponSlot && own.ammoInMag <= 0;
-                  if (!magazineEmpty) {
+                  const cannotFire =
+                    own?.weaponSlot === currentWeaponSlot &&
+                    (own.ammoInMag <= 0 || (own.playerFlags & PLAYER_FLAG_RELOADING) !== 0);
+                  if (!cannotFire) {
                     const kick = resolveRecoilKick(weapon, localLoadoutBits, adsBlend, clientShotSeq);
                     // Look pitch is positive downward, so an upward kick is negative.
                     recoilPitch = Math.max(recoilPitch - kick.pitch, -0.6);
