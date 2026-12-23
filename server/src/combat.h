@@ -95,6 +95,7 @@ struct ProjectileState {
   double radius = 0.0;
   double damage = 0.0;
   double explosion_radius = 0.0;
+  int weapon_slot = 0;
 };
 
 struct ProjectileImpact {

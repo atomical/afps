@@ -345,6 +345,8 @@ TEST_CASE("BuildGameEventBatch emits kill feed fields") {
   KillFeedFx feed;
   feed.killer_id = "killer-1";
   feed.victim_id = "victim-2";
+  feed.cause = KillCause::Explosion;
+  feed.weapon_slot = 12;
   batch.events.push_back(feed);
 
   const auto payload = BuildGameEventBatch(batch, 6, 2);
@@ -366,6 +368,8 @@ TEST_CASE("BuildGameEventBatch emits kill feed fields") {
   REQUIRE(payload_feed);
   CHECK(payload_feed->killer_id()->str() == "killer-1");
   CHECK(payload_feed->victim_id()->str() == "victim-2");
+  CHECK(payload_feed->cause() == afps::protocol::KillCause::Explosion);
+  CHECK(payload_feed->weapon_slot() == 12);
 }
 
 TEST_CASE("BuildStateSnapshot emits expected fields") {
