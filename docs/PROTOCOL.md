@@ -6,7 +6,7 @@ This document describes the current signaling and gameplay protocol. Signaling i
 
 ## Versioning & constants
 
-- Protocol version: `8`
+- Protocol version: `9`
 - DataChannel labels:
   - Reliable: `afps_reliable`
   - Unreliable: `afps_unreliable`
@@ -161,6 +161,7 @@ Fields (see schema):
 - `sessionToken`
 - `connectionId`
 - `build`
+- `resumeNonce` (optional): the `connectionNonce` of this client's previous connection, to get its score in the running match back. It works once; an unknown value is ignored.
 
 Validation rules:
 - `protocolVersion` must match server expectations.
@@ -247,6 +248,21 @@ Quantization notes:
 ### PlayerProfile (server → client, reliable)
 
 - `clientId`, `displayName`, `characterId`, `team`
+
+### MatchState (server → client, reliable)
+
+Sent to everyone when the match changes phase, and to each player who joins. Nothing about it is sent on the unreliable channel. Clients work out every countdown from `phaseEndTick` and the server tick they are drawing.
+
+- `phase`: `Endless`, `Waiting`, `Warmup`, `Live`, `Results`
+- `serverTick`: when this was sent
+- `phaseEndTick`: when the phase ends, `-1` if it has no end
+- `resetTick`: the coming reset (end of warm-up or results), or else the last one. At that tick scores, projectiles, pickups, weapons and abilities are cleared and everyone respawns.
+- `killLimit`, `timeLimitSeconds`: `0` for no limit
+- `shortHanded`: a live match has too few players and ends at `phaseEndTick` unless someone joins
+- `endReason`: `None`, `KillLimit`, `TimeLimit`, `PlayersLeft`
+- `standings`: during `Results` only, in order: `clientId`, `nickname`, `place` (shared on a tie), `kills`, `deaths`. At most the first 24 plus the receiving player.
+
+Scores during a match come from `kills` and `deaths` in the snapshots.
 
 ---
 

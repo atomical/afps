@@ -116,6 +116,14 @@ The server rejects non-monotonic sequences and logs abuse events.
 
 ---
 
+## Match resets
+
+- The server clears the match and respawns everyone in one tick (`server/src/tick.cpp`, state machine in `server/src/match.h`). It announces that tick when the warm-up or the results begin, so clients know it before it is drawn.
+- Snapshots at and after the reset are keyframes. Pose history restarts, and a shot aimed at a tick before the reset is dropped.
+- The client clears predicted ability state with the first snapshot from the reset on. Other players jump to their new place, however close it is. Projectiles and weapon cooldowns are dropped when the reset is drawn.
+
+---
+
 ## Latency metrics
 
 - Client sends `Ping` every second with `clientTimeMs`.

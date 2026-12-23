@@ -169,6 +169,8 @@ Set a deterministic procedural map seed:
 ./build/afps_server --http --auth-token devtoken --map-seed 1337
 ```
 
+The server plays free-for-all matches: first to 20 kills or 5 minutes, with a 10 s warm-up and 12 s of results, once two players are there. Change that with `--match-kill-limit`, `--match-time-limit`, `--match-warmup` and `--match-results` (`0` removes a limit), or use `--match-mode endless` to play without matches.
+
 `--snapshot-keyframe-interval` controls how often full `StateSnapshot` keyframes are sent (0 = always full).
 
 To run HTTPS locally (optional):
