@@ -1343,6 +1343,16 @@ TEST_CASE("Fire cooldown keeps spammed requests at the weapon's rate") {
   CHECK(accepted <= static_cast<int>(ticks * dt / weapon_cooldown) + 2);
 }
 
+TEST_CASE("CanStartReload needs a used magazine and no reload in progress") {
+  CHECK(afps::combat::CanStartReload(29, 30, 0.0, 0.95));
+  CHECK(afps::combat::CanStartReload(0, 30, 0.0, 0.95));
+  CHECK_FALSE(afps::combat::CanStartReload(30, 30, 0.0, 0.95));
+  CHECK_FALSE(afps::combat::CanStartReload(10, 30, 0.4, 0.95));
+  CHECK_FALSE(afps::combat::CanStartReload(10, 30, 0.0, 0.0));
+  // The extended magazine leaves room above a normal full one.
+  CHECK(afps::combat::CanStartReload(30, 38, 0.0, 0.95));
+}
+
 TEST_CASE("ApplyAmmoPickup ends a reload when it fills the magazine") {
   int ammo = 0;
   double reload_timer = 0.8;

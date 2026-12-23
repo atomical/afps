@@ -31,6 +31,7 @@ public:
         InputCmd filler = input;
         filler.input_seq = seq;
         filler.jump = filler.dash = filler.grapple = filler.shield = filler.shockwave = false;
+        filler.reload = false;
         filler.debug_decal_report_present = false;
         inputs_.push_back(filler);
       }

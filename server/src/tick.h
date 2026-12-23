@@ -76,6 +76,7 @@ private:
     bool fired_since_spawn = false;
     afps::combat::WeaponSwitchLockout switch_lockout;
     std::optional<DelayedShot> delayed_shot;
+    int reload_slot = -1; // slot the player asked to reload, until this tick has handled it
   };
 
   struct PickupState {

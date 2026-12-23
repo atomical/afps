@@ -1180,6 +1180,7 @@ void TickLoop::Step() {
     state.fired_since_spawn = false;
     state.switch_lockout = {};
     state.delayed_shot.reset();
+    state.reload_slot = -1;
     // shot_seq keeps counting across respawns: clients drop repeated shooter/shot_seq pairs.
   };
 
@@ -1218,6 +1219,11 @@ void TickLoop::Step() {
   for (auto &entry : input_queues_) {
     if (const auto next = entry.second.Next(server_tick_)) {
       last_input_seq_[entry.first] = next->input_seq;
+      // Only a new press counts: the last input repeats while none is waiting, and keys are held.
+      const auto weapon_iter = weapon_states_.find(entry.first);
+      if (next->reload && !last_inputs_[entry.first].reload && weapon_iter != weapon_states_.end()) {
+        weapon_iter->second.reload_slot = next->weapon_slot;
+      }
       last_inputs_[entry.first] = *next;
     }
   }
@@ -2001,6 +2007,36 @@ void TickLoop::Step() {
       reload.weapon_slot = static_cast<uint8_t>(active_slot);
       emit_fx_all(reload);
     }
+  }
+
+  // After the shots, so one fired just before the reload key still leaves the magazine.
+  for (auto &[connection_id, state] : weapon_states_) {
+    if (state.reload_slot < 0) {
+      continue;
+    }
+    const int slot = resolve_active_slot(state.reload_slot);
+    if (state.delayed_shot && resolve_active_slot(state.delayed_shot->request.weapon_slot) == slot) {
+      continue;
+    }
+    state.reload_slot = -1;
+    const auto combat_iter = combat_states_.find(connection_id);
+    const auto *weapon = afps::weapons::ResolveWeaponSlot(weapon_config_, slot);
+    if (combat_iter == combat_states_.end() || !combat_iter->second.alive || !weapon ||
+        static_cast<size_t>(slot) >= state.slots.size()) {
+      continue;
+    }
+    auto &slot_state = state.slots[static_cast<size_t>(slot)];
+    const uint32_t loadout_bits = resolve_loadout_bits(connection_id);
+    const double reload_seconds = resolve_reload_seconds(weapon, loadout_bits);
+    if (!afps::combat::CanStartReload(slot_state.ammo_in_mag, resolve_max_ammo(weapon, loadout_bits),
+                                      slot_state.reload_timer, reload_seconds)) {
+      continue;
+    }
+    slot_state.reload_timer = reload_seconds;
+    ReloadFx reload;
+    reload.shooter_id = connection_id;
+    reload.weapon_slot = static_cast<uint8_t>(slot);
+    emit_fx_all(reload);
   }
 
   if (!projectiles_.empty()) {

@@ -18,6 +18,7 @@ describe('input cmd', () => {
       grapple: true,
       shield: true,
       shockwave: true,
+      reload: true,
       weaponSlot: 1
     };
 
@@ -41,7 +42,8 @@ describe('input cmd', () => {
       dash: true,
       grapple: true,
       shield: true,
-      shockwave: true
+      shockwave: true,
+      reload: true
     });
   });
 
@@ -60,6 +62,7 @@ describe('input cmd', () => {
       grapple: false,
       shield: false,
       shockwave: false,
+      reload: false,
       weaponSlot: 2
     });
 
@@ -82,6 +85,7 @@ describe('input cmd', () => {
       grapple: false,
       shield: false,
       shockwave: false,
+      reload: false,
       weaponSlot: Number.NaN
     });
 

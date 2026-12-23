@@ -32,7 +32,7 @@ import { VentFx } from './fbs/afps/protocol/vent-fx';
 import { MessageType } from './fbs/afps/protocol/message-type';
 import type { InputCmd } from './input_cmd';
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 export const SNAPSHOT_MASK_POS_X = 1 << 0;
 export const SNAPSHOT_MASK_POS_Y = 1 << 1;
 export const SNAPSHOT_MASK_POS_Z = 1 << 2;
@@ -456,7 +456,8 @@ const toInputCmdT = (cmd: InputCmd, recent: InputCmdT[] = []) => {
     report?.traceHitNormalX ?? 0,
     report?.traceHitNormalY ?? 0,
     report?.traceHitNormalZ ?? 0,
-    recent
+    recent,
+    cmd.reload
   );
 };
 

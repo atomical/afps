@@ -44,6 +44,7 @@ export interface InputCmd {
   grapple: boolean;
   shield: boolean;
   shockwave: boolean;
+  reload: boolean;
   debugDecalReport?: DecalDebugReport;
 }
 
@@ -75,5 +76,6 @@ export const buildInputCmd = (inputSeq: number, sample: InputSample): InputCmd =
   dash: Boolean(sample.dash),
   grapple: Boolean(sample.grapple),
   shield: Boolean(sample.shield),
-  shockwave: Boolean(sample.shockwave)
+  shockwave: Boolean(sample.shockwave),
+  reload: Boolean(sample.reload)
 });

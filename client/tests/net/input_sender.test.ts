@@ -87,6 +87,25 @@ describe('input sender', () => {
     expect(first.recentLength()).toBe(0);
   });
 
+  it('sends a reload in its own input and in the repeats of that input only', () => {
+    const channel = new FakeDataChannel('afps_unreliable');
+    channel.readyState = 'open';
+    let count = 0;
+    const sender = createInputSender({
+      channel,
+      sampler: { ...createSampler(), sample: () => ({ ...createSampler().sample(), reload: (count += 1) === 2 }) },
+      nextMessageSeq: () => 1,
+      getServerSeqAck: () => 0
+    });
+    for (let i = 0; i < 3; i += 1) sender.sendOnce();
+    const [second, third] = [1, 2].map((i) =>
+      InputCmd.getRootAsInputCmd(new flatbuffers.ByteBuffer(decodeEnvelope(channel.sent[i] as Uint8Array)!.payload))
+    );
+    expect(second!.reload()).toBe(true);
+    expect(third!.reload()).toBe(false);
+    expect([0, 1].map((i) => third!.recent(i)?.reload())).toEqual([false, true]);
+  });
+
   it('warns when channel is not open', () => {
     const channel = new FakeDataChannel('afps_unreliable');
     channel.readyState = 'connecting';

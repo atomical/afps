@@ -439,6 +439,10 @@ int MagazineAfterLoadoutChange(int ammo_in_mag, int next_max, bool fired_since_s
   return fired_since_spawn ? std::min(ammo_in_mag, capacity) : capacity;
 }
 
+bool CanStartReload(int ammo_in_mag, int max_ammo, double reload_timer, double reload_seconds) {
+  return reload_timer <= 0.0 && reload_seconds > 0.0 && ammo_in_mag < max_ammo;
+}
+
 void ApplyAmmoPickup(int &ammo_in_mag, double &reload_timer, int amount, int max_ammo) {
   if (max_ammo <= 0) {
     return;

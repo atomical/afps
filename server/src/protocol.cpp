@@ -171,6 +171,7 @@ InputCmd MergeTickInputs(const std::vector<InputCmd> &inputs) {
     merged.grapple = merged.grapple || input.grapple;
     merged.shield = merged.shield || input.shield;
     merged.shockwave = merged.shockwave || input.shockwave;
+    merged.reload = merged.reload || input.reload;
   }
   return merged;
 }
@@ -227,6 +228,7 @@ bool ReadInputCmd(const afps::protocol::InputCmd *cmd, InputCmd &out, std::strin
   out.shield = cmd->shield();
   out.shockwave = cmd->shockwave();
   out.crouch = cmd->crouch();
+  out.reload = cmd->reload();
   out.debug_decal_report_present = cmd->debug_decal_report_present();
   out.debug_decal_server_tick = cmd->debug_decal_server_tick();
   out.debug_decal_shot_seq = cmd->debug_decal_shot_seq();

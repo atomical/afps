@@ -499,6 +499,7 @@ TEST_CASE("MergeTickInputs keeps presses from earlier inputs in the tick") {
   pressed.move_x = -1.0;
   pressed.jump = true;
   pressed.dash = true;
+  pressed.reload = true;
   pressed.sprint = true;
   InputCmd newest;
   newest.input_seq = 2;
@@ -509,6 +510,7 @@ TEST_CASE("MergeTickInputs keeps presses from earlier inputs in the tick") {
   CHECK(merged.move_x == doctest::Approx(1.0));
   CHECK(merged.jump);
   CHECK(merged.dash);
+  CHECK(merged.reload);
   CHECK_FALSE(merged.sprint);
   CHECK_FALSE(merged.shield);
   CHECK(MergeTickInputs({}).input_seq == 0);
@@ -522,6 +524,7 @@ std::vector<uint8_t> BuildInputPayload(int seq, const std::vector<int> &recent_s
     afps::protocol::InputCmdBuilder entry(builder);
     entry.add_input_seq(recent_seq);
     entry.add_move_x(0.5);
+    entry.add_reload(recent_seq == 7);
     recent.push_back(entry.Finish());
   }
   const auto recent_offset = builder.CreateVector(recent);
@@ -556,6 +559,9 @@ TEST_CASE("ParseInputCmdPayload reads repeated inputs") {
   REQUIRE(recent.size() == 3);
   CHECK(recent[0].input_seq == 6);
   CHECK(recent[2].move_x == doctest::Approx(0.5));
+  CHECK_FALSE(cmd.reload);
+  CHECK_FALSE(recent[0].reload);
+  CHECK(recent[1].reload);
 
   recent.clear();
   CHECK_FALSE(ParseInputCmdPayload(BuildInputPayload(9, {8, 7}), cmd, error, &recent));
@@ -583,6 +589,7 @@ TEST_CASE("InputQueue stands in for lost inputs without repeating presses") {
   queue.Push(MakeInputCmd(1), 1);
   InputCmd later = MakeInputCmd(3, 1.0);
   later.jump = true;
+  later.reload = true;
   queue.Push(later, 3);
   CHECK(queue.Next(3)->input_seq == 1);
   const auto filler = queue.Next(4);
@@ -590,7 +597,10 @@ TEST_CASE("InputQueue stands in for lost inputs without repeating presses") {
   CHECK(filler->input_seq == 2);
   CHECK(filler->move_x == doctest::Approx(1.0));
   CHECK_FALSE(filler->jump);
-  CHECK(queue.Next(5)->jump);
+  CHECK_FALSE(filler->reload);
+  const auto pressed = queue.Next(5);
+  CHECK(pressed->jump);
+  CHECK(pressed->reload);
 }
 
 TEST_CASE("InputQueue catches up after a stall and keeps presses") {

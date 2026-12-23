@@ -6,7 +6,7 @@ This document describes the current signaling and gameplay protocol. Signaling i
 
 ## Versioning & constants
 
-- Protocol version: `8`
+- Protocol version: `9`
 - DataChannel labels:
   - Reliable: `afps_reliable`
   - Unreliable: `afps_unreliable`
@@ -199,6 +199,7 @@ Fields include:
 - `viewYaw`, `viewPitch`
 - `weaponSlot`, `jump`, `fire`, `sprint`, `dash`, `grapple`, `shield`, `shockwave`
 - `recent` (v8): up to 8 earlier `InputCmd`s, oldest first, with strictly increasing `inputSeq` below this one. The client repeats its last 3 inputs so a lost message costs nothing. The server skips any it already has.
+- `reload` (v9): asks to reload `weaponSlot`. The client sets it in one input per key press. The server acts only when it changes to true between simulated inputs, and ignores it for a full magazine, during a reload or while dead. It answers with `ReloadFx` and the reloading player flag.
 
 ### FireWeaponRequest / SetLoadoutRequest (client → server, unreliable)
 

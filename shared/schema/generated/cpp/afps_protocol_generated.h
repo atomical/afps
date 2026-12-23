@@ -2652,6 +2652,7 @@ struct InputCmdT : public ::flatbuffers::NativeTable {
   double debug_trace_hit_normal_y = 0.0;
   double debug_trace_hit_normal_z = 0.0;
   std::vector<std::unique_ptr<afps::protocol::InputCmdT>> recent{};
+  bool reload = false;
   InputCmdT() = default;
   InputCmdT(const InputCmdT &o);
   InputCmdT(InputCmdT&&) FLATBUFFERS_NOEXCEPT = default;
@@ -2702,7 +2703,8 @@ struct InputCmd FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_DEBUG_TRACE_HIT_NORMAL_X = 78,
     VT_DEBUG_TRACE_HIT_NORMAL_Y = 80,
     VT_DEBUG_TRACE_HIT_NORMAL_Z = 82,
-    VT_RECENT = 84
+    VT_RECENT = 84,
+    VT_RELOAD = 86
   };
   int32_t input_seq() const {
     return GetField<int32_t>(VT_INPUT_SEQ, 0);
@@ -2827,6 +2829,9 @@ struct InputCmd FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::InputCmd>> *recent() const {
     return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::InputCmd>> *>(VT_RECENT);
   }
+  bool reload() const {
+    return GetField<uint8_t>(VT_RELOAD, 0) != 0;
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -2873,6 +2878,7 @@ struct InputCmd FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyOffset(verifier, VT_RECENT) &&
            verifier.VerifyVector(recent()) &&
            verifier.VerifyVectorOfTables(recent()) &&
+           VerifyField<uint8_t>(verifier, VT_RELOAD, 1) &&
            verifier.EndTable();
   }
   InputCmdT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -3007,6 +3013,9 @@ struct InputCmdBuilder {
   void add_recent(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::InputCmd>>> recent) {
     fbb_.AddOffset(InputCmd::VT_RECENT, recent);
   }
+  void add_reload(bool reload) {
+    fbb_.AddElement<uint8_t>(InputCmd::VT_RELOAD, static_cast<uint8_t>(reload), 0);
+  }
   explicit InputCmdBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -3060,7 +3069,8 @@ inline ::flatbuffers::Offset<InputCmd> CreateInputCmd(
     double debug_trace_hit_normal_x = 0.0,
     double debug_trace_hit_normal_y = 0.0,
     double debug_trace_hit_normal_z = 0.0,
-    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::InputCmd>>> recent = 0) {
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::InputCmd>>> recent = 0,
+    bool reload = false) {
   InputCmdBuilder builder_(_fbb);
   builder_.add_debug_trace_hit_normal_z(debug_trace_hit_normal_z);
   builder_.add_debug_trace_hit_normal_y(debug_trace_hit_normal_y);
@@ -3086,6 +3096,7 @@ inline ::flatbuffers::Offset<InputCmd> CreateInputCmd(
   builder_.add_debug_decal_server_tick(debug_decal_server_tick);
   builder_.add_weapon_slot(weapon_slot);
   builder_.add_input_seq(input_seq);
+  builder_.add_reload(reload);
   builder_.add_debug_decal_in_frustum(debug_decal_in_frustum);
   builder_.add_debug_decal_spawned(debug_decal_spawned);
   builder_.add_debug_decal_used_impact_projection(debug_decal_used_impact_projection);
@@ -3148,7 +3159,8 @@ inline ::flatbuffers::Offset<InputCmd> CreateInputCmdDirect(
     double debug_trace_hit_normal_x = 0.0,
     double debug_trace_hit_normal_y = 0.0,
     double debug_trace_hit_normal_z = 0.0,
-    const std::vector<::flatbuffers::Offset<afps::protocol::InputCmd>> *recent = nullptr) {
+    const std::vector<::flatbuffers::Offset<afps::protocol::InputCmd>> *recent = nullptr,
+    bool reload = false) {
   auto recent__ = recent ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::InputCmd>>(*recent) : 0;
   return afps::protocol::CreateInputCmd(
       _fbb,
@@ -3192,7 +3204,8 @@ inline ::flatbuffers::Offset<InputCmd> CreateInputCmdDirect(
       debug_trace_hit_normal_x,
       debug_trace_hit_normal_y,
       debug_trace_hit_normal_z,
-      recent__);
+      recent__,
+      reload);
 }
 
 ::flatbuffers::Offset<InputCmd> CreateInputCmd(::flatbuffers::FlatBufferBuilder &_fbb, const InputCmdT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -5309,7 +5322,8 @@ inline InputCmdT::InputCmdT(const InputCmdT &o)
         debug_trace_hit_position_z(o.debug_trace_hit_position_z),
         debug_trace_hit_normal_x(o.debug_trace_hit_normal_x),
         debug_trace_hit_normal_y(o.debug_trace_hit_normal_y),
-        debug_trace_hit_normal_z(o.debug_trace_hit_normal_z) {
+        debug_trace_hit_normal_z(o.debug_trace_hit_normal_z),
+        reload(o.reload) {
   recent.reserve(o.recent.size());
   for (const auto &recent_ : o.recent) { recent.emplace_back((recent_) ? new afps::protocol::InputCmdT(*recent_) : nullptr); }
 }
@@ -5356,6 +5370,7 @@ inline InputCmdT &InputCmdT::operator=(InputCmdT o) FLATBUFFERS_NOEXCEPT {
   std::swap(debug_trace_hit_normal_y, o.debug_trace_hit_normal_y);
   std::swap(debug_trace_hit_normal_z, o.debug_trace_hit_normal_z);
   std::swap(recent, o.recent);
+  std::swap(reload, o.reload);
   return *this;
 }
 
@@ -5409,6 +5424,7 @@ inline void InputCmd::UnPackTo(InputCmdT *_o, const ::flatbuffers::resolver_func
   { auto _e = debug_trace_hit_normal_y(); _o->debug_trace_hit_normal_y = _e; }
   { auto _e = debug_trace_hit_normal_z(); _o->debug_trace_hit_normal_z = _e; }
   { auto _e = recent(); if (_e) { _o->recent.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->recent[_i]) { _e->Get(_i)->UnPackTo(_o->recent[_i].get(), _resolver); } else { _o->recent[_i] = std::unique_ptr<afps::protocol::InputCmdT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->recent.resize(0); } }
+  { auto _e = reload(); _o->reload = _e; }
 }
 
 inline ::flatbuffers::Offset<InputCmd> CreateInputCmd(::flatbuffers::FlatBufferBuilder &_fbb, const InputCmdT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -5460,6 +5476,7 @@ inline ::flatbuffers::Offset<InputCmd> InputCmd::Pack(::flatbuffers::FlatBufferB
   auto _debug_trace_hit_normal_y = _o->debug_trace_hit_normal_y;
   auto _debug_trace_hit_normal_z = _o->debug_trace_hit_normal_z;
   auto _recent = _o->recent.size() ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::InputCmd>> (_o->recent.size(), [](size_t i, _VectorArgs *__va) { return CreateInputCmd(*__va->__fbb, __va->__o->recent[i].get(), __va->__rehasher); }, &_va ) : 0;
+  auto _reload = _o->reload;
   return afps::protocol::CreateInputCmd(
       _fbb,
       _input_seq,
@@ -5502,7 +5519,8 @@ inline ::flatbuffers::Offset<InputCmd> InputCmd::Pack(::flatbuffers::FlatBufferB
       _debug_trace_hit_normal_x,
       _debug_trace_hit_normal_y,
       _debug_trace_hit_normal_z,
-      _recent);
+      _recent,
+      _reload);
 }
 
 inline FireWeaponRequestT *FireWeaponRequest::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
