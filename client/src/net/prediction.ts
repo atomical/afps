@@ -923,7 +923,7 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
             nextZ = Math.max(0, collider.minZ - height);
             bumped = true;
           }
-        } else if (collider.maxZ <= prevZ + VERTICAL_CONTACT_EPSILON && nextZ <= collider.maxZ) {
+        } else if (collider.maxZ <= prevZ + VERTICAL_CONTACT_EPSILON && nextZ <= collider.maxZ + VERTICAL_CONTACT_EPSILON) {
           nextZ = collider.maxZ;
           landed = true;
         }
@@ -1377,6 +1377,7 @@ export class ClientPrediction {
   private history: InputCmd[] = [];
   private lastInputSeq = 0;
   private active = false;
+  private lastSnapshotTick = Number.NEGATIVE_INFINITY;
   private alive = true;
   private abilitySlotSeqs: number[] = [];
   private sim: PredictionSim;
@@ -1402,6 +1403,7 @@ export class ClientPrediction {
     this.history = [];
     this.lastInputSeq = 0;
     this.active = false;
+    this.lastSnapshotTick = Number.NEGATIVE_INFINITY;
     this.alive = true;
     this.abilitySlotSeqs = [];
     this.sim.reset();
@@ -1464,6 +1466,11 @@ export class ClientPrediction {
   }
 
   reconcile(snapshot: StateSnapshot) {
+    if (snapshot.serverTick < this.lastSnapshotTick) {
+      // Arrived out of order: the inputs needed to replay from it are already gone.
+      return 0;
+    }
+    this.lastSnapshotTick = snapshot.serverTick;
     const predictionError = Math.hypot(
       this.state.x - snapshot.posX,
       this.state.y - snapshot.posY,

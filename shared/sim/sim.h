@@ -1035,7 +1035,8 @@ inline bool AdvanceVertical(PlayerState &state, const SimConfig &config, double 
           next_z = std::max(0.0, collider.min_z - height);
           bumped = true;
         }
-      } else if (collider.max_z <= prev_z + kVerticalContactEpsilon && next_z <= collider.max_z) {
+      } else if (collider.max_z <= prev_z + kVerticalContactEpsilon &&
+                 next_z <= collider.max_z + kVerticalContactEpsilon) {
         next_z = collider.max_z;
         landed = true;
       }

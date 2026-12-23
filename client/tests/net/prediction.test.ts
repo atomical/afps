@@ -2002,6 +2002,29 @@ describe('ClientPrediction', () => {
     expect(sim.getState().velZ).toBeGreaterThan(0);
   });
 
+  it('lands on the tick that ends exactly at a collider top', () => {
+    const sim = createJsPredictionSim();
+    sim.setColliders?.([box(1, [-2, 2], [-2, 2], [0, 2])]);
+    const velZ = -3;
+    // Rounding leaves the end of this step a hair above the roof.
+    sim.setState(0, 0, 2 - (velZ - SIM_CONFIG.gravity / 60) / 60 + 1e-9, 0, 0, velZ, 0);
+    sim.step(idle, 1 / 60);
+    expect(sim.getState().z).toBe(2);
+    expect(sim.getState().velZ).toBe(0);
+  });
+
+  it('ignores snapshots that arrive out of order', () => {
+    const prediction = new ClientPrediction();
+    const at = (serverTick: number, posX: number) =>
+      ({ serverTick, posX, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, dashCooldown: 0, health: 100, playerFlags: 0, lastProcessedInputSeq: 0 }) as StateSnapshot;
+    prediction.reconcile(at(30, 4));
+    prediction.reconcile(at(27, 1));
+    expect(prediction.getState().x).toBe(4);
+    prediction.startSession();
+    prediction.reconcile(at(3, 2));
+    expect(prediction.getState().x).toBe(2);
+  });
+
   it('stops jumps at collider undersides', () => {
     const sim = createJsPredictionSim();
     sim.setColliders?.([box(1, [-2, 2], [-2, 2], [2, 3])]);

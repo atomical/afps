@@ -781,6 +781,20 @@ TEST_CASE("Shared sim lands on, jumps from and walks off collider tops") {
   CHECK(state.grounded);
 }
 
+TEST_CASE("Shared sim lands on the tick that ends exactly at a collider top") {
+  const double top = 2.0;
+  const auto world = MakeWorld({{1, -2.0, -2.0, 0.0, 2.0, 2.0, top, 1, 0}});
+  const auto &config = afps::sim::kDefaultSimConfig;
+  afps::sim::PlayerState state{};
+  state.grounded = false;
+  state.vel_z = -3.0;
+  // Rounding leaves the end of this step a hair above the roof.
+  state.z = top - (state.vel_z - config.gravity * kStepDt) * kStepDt + 1e-9;
+  afps::sim::StepPlayer(state, Walk(0.0, 0.0), config, kStepDt, &world);
+  CHECK(state.grounded);
+  CHECK(state.z == top);
+}
+
 TEST_CASE("Shared sim does not tunnel through a thin platform at high fall speed") {
   const auto world = MakeWorld({{1, -2.0, -2.0, 2.0, 2.0, 2.0, 2.1, 1, 0}});
   afps::sim::PlayerState state{0.0, 0.0, 10.0};
