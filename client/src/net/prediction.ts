@@ -25,6 +25,12 @@ export interface PredictionSim {
     shieldCooldown: number;
     shieldActive: boolean;
     shockwaveCooldown: number;
+    /** Only the TypeScript simulation reports its rope. */
+    grappleActive?: boolean;
+    grappleCooldown?: number;
+    grappleAnchorX?: number;
+    grappleAnchorY?: number;
+    grappleAnchorZ?: number;
   };
   setState: (
     x: number,
@@ -1281,6 +1287,8 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     crouched: state.crouched,
     eyeHeight: resolveEyeHeight(currentConfig, 1.6, state.crouched),
     grappleActive: state.grappleActive,
+    grappleAnchorX: state.grappleAnchorX,
+    grappleAnchorY: state.grappleAnchorY,
     grappleAnchorZ: state.grappleAnchorZ,
     grappleLength: state.grappleLength,
     grappleCooldown: state.grappleCooldown,
@@ -1437,6 +1445,17 @@ export class ClientPrediction {
       shieldTimer: next.shieldTimer,
       shieldActive: next.shieldActive
     };
+  }
+
+  /** Where the predicted rope is attached in sim axes, null without one, undefined if the simulation cannot tell. */
+  getGrappleAnchor(): { x: number; y: number; z: number } | null | undefined {
+    const next = this.sim.getState();
+    if (next.grappleActive === undefined) {
+      return undefined;
+    }
+    return next.grappleActive
+      ? { x: next.grappleAnchorX ?? 0, y: next.grappleAnchorY ?? 0, z: next.grappleAnchorZ ?? 0 }
+      : null;
   }
 
   setSim(sim: PredictionSim) {

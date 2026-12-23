@@ -30,6 +30,7 @@ import {
   SNAPSHOT_MASK_HEALTH,
   SNAPSHOT_MASK_KILLS,
   SNAPSHOT_MASK_LOADOUT_BITS,
+  SNAPSHOT_MASK_GRAPPLE,
   SNAPSHOT_MASK_PLAYER_FLAGS,
   SNAPSHOT_MASK_POS_X,
   SNAPSHOT_MASK_POS_Y,
@@ -44,6 +45,9 @@ import {
 } from '../../src/net/protocol';
 import { ClientHello } from '../../src/net/fbs/afps/protocol/client-hello';
 import { Error as ErrorMessage } from '../../src/net/fbs/afps/protocol/error';
+import { AbilityKind } from '../../src/net/fbs/afps/protocol/ability-kind';
+import { AbilityUsedFxT } from '../../src/net/fbs/afps/protocol/ability-used-fx';
+import { DamageTakenFxT } from '../../src/net/fbs/afps/protocol/damage-taken-fx';
 import { FireWeaponRequest } from '../../src/net/fbs/afps/protocol/fire-weapon-request';
 import { FxEvent } from '../../src/net/fbs/afps/protocol/fx-event';
 import { GameEventT } from '../../src/net/fbs/afps/protocol/game-event';
@@ -93,6 +97,9 @@ const buildSnapshotPayload = (
     playerFlags: number;
     weaponHeatQ: number;
     loadoutBits: number;
+    grappleXQ: number;
+    grappleYQ: number;
+    grappleZQ: number;
   }> = {}
 ) => {
   const builder = new flatbuffers.Builder(256);
@@ -118,7 +125,10 @@ const buildSnapshotPayload = (
     overrides.viewPitchQ ?? -321,
     overrides.playerFlags ?? 7,
     overrides.weaponHeatQ ?? 900,
-    overrides.loadoutBits ?? 0
+    overrides.loadoutBits ?? 0,
+    overrides.grappleXQ ?? 0,
+    overrides.grappleYQ ?? 0,
+    overrides.grappleZQ ?? 0
   );
   builder.finish(offset);
   return builder.asUint8Array();
@@ -148,6 +158,9 @@ const buildDeltaPayload = (
     playerFlags: number;
     weaponHeatQ: number;
     loadoutBits: number;
+    grappleXQ: number;
+    grappleYQ: number;
+    grappleZQ: number;
   }>
 ) => {
   const builder = new flatbuffers.Builder(256);
@@ -175,7 +188,10 @@ const buildDeltaPayload = (
     overrides?.viewPitchQ ?? 0,
     overrides?.playerFlags ?? 0,
     overrides?.weaponHeatQ ?? 0,
-    overrides?.loadoutBits ?? 0
+    overrides?.loadoutBits ?? 0,
+    overrides?.grappleXQ ?? 0,
+    overrides?.grappleYQ ?? 0,
+    overrides?.grappleZQ ?? 0
   );
   builder.finish(offset);
   return builder.asUint8Array();
@@ -200,13 +216,15 @@ const buildGameEventPayload = () => {
     FxEvent.ProjectileImpactFx,
     FxEvent.ProjectileRemoveFx,
     FxEvent.PickupSpawnedFx,
-    FxEvent.PickupTakenFx
+    FxEvent.PickupTakenFx,
+    FxEvent.DamageTakenFx,
+    FxEvent.AbilityUsedFx
   ];
 
   const events = [
     new ShotFiredFxT('ignored', 0, 0, false),
     new ShotFiredFxT('ignored', 0, 0, false),
-    new ShotFiredFxT('shooter-1', 1, 42, false),
+    new ShotFiredFxT('shooter-1', 1, 42, false, 17),
     new ShotTraceFxT(
       'shooter-1',
       1,
@@ -227,14 +245,16 @@ const buildGameEventPayload = () => {
     new NearMissFxT('shooter-2', 7, 200),
     new OverheatFxT('shooter-3', 0, 999),
     new VentFxT('shooter-3', 0),
-    new HitConfirmedFxT('target-1', 5.5, true),
+    new HitConfirmedFxT('target-1', 5.5, true, true),
     new KillFeedFxT('shooter-1', 'target-1', KillCause.Explosion, 12),
     new ProjectileSpawnFxT('shooter-4', 0, 9, 33, 1, 2, 3, 4, 5, 6, 50),
     new ProjectileImpactFxT(33, true, '', 10, 11, 12, -123, 456, SurfaceType.Stone),
     new ProjectileImpactFxT(34, false, 'target-2', 20, 21, 22, 222, -333, SurfaceType.Dirt),
     new ProjectileRemoveFxT(33),
     new PickupSpawnedFxT(99, PickupKind.Health, 160, -80, 12, 0, 25),
-    new PickupTakenFxT(99, 'client-3', 123)
+    new PickupTakenFxT(99, 'client-3', 123),
+    new DamageTakenFxT(7.5, 3, true),
+    new AbilityUsedFxT('client-3', AbilityKind.Dash, 1, -2, 3, 400)
   ];
 
   const payload = new GameEventT(123, types, events as never).pack(builder);
@@ -361,7 +381,10 @@ describe('protocol helpers', () => {
       viewPitchQ: -555,
       playerFlags: 3,
       weaponHeatQ: 250,
-      loadoutBits: 123
+      loadoutBits: 123,
+      grappleXQ: -1200,
+      grappleYQ: 340,
+      grappleZQ: 560
     });
     const envelope = encodeEnvelope(MessageType.StateSnapshot, payload, 3, 0);
 
@@ -386,6 +409,9 @@ describe('protocol helpers', () => {
       playerFlags: 3,
       weaponHeatQ: 250,
       loadoutBits: 123,
+      grappleXQ: -1200,
+      grappleYQ: 340,
+      grappleZQ: 560,
       clientId: 'client-1'
     });
   });
@@ -450,7 +476,8 @@ describe('protocol helpers', () => {
       SNAPSHOT_MASK_VIEW_PITCH_Q |
       SNAPSHOT_MASK_PLAYER_FLAGS |
       SNAPSHOT_MASK_WEAPON_HEAT_Q |
-      SNAPSHOT_MASK_LOADOUT_BITS;
+      SNAPSHOT_MASK_LOADOUT_BITS |
+      SNAPSHOT_MASK_GRAPPLE;
 
     const payload = buildDeltaPayload({
       serverTick: 50,
@@ -474,7 +501,10 @@ describe('protocol helpers', () => {
       viewPitchQ: -888,
       playerFlags: 5,
       weaponHeatQ: 123,
-      loadoutBits: 9
+      loadoutBits: 9,
+      grappleXQ: 11,
+      grappleYQ: -12,
+      grappleZQ: 13
     });
 
     const parsed = parseStateSnapshotDeltaPayload(payload);
@@ -501,6 +531,9 @@ describe('protocol helpers', () => {
       playerFlags: 5,
       weaponHeatQ: 123,
       loadoutBits: 9,
+      grappleXQ: 11,
+      grappleYQ: -12,
+      grappleZQ: 13,
       clientId: 'client-1'
     });
   });
@@ -536,7 +569,8 @@ describe('protocol helpers', () => {
           shooterId: 'shooter-1',
           weaponSlot: 1,
           shotSeq: 42,
-          dryFire: false
+          dryFire: false,
+          clientShotSeq: 17
         },
         {
           type: 'ShotTraceFx',
@@ -559,7 +593,7 @@ describe('protocol helpers', () => {
         { type: 'NearMissFx', shooterId: 'shooter-2', shotSeq: 7, strength: 200 },
         { type: 'OverheatFx', shooterId: 'shooter-3', weaponSlot: 0, heatQ: 999 },
         { type: 'VentFx', shooterId: 'shooter-3', weaponSlot: 0 },
-        { type: 'HitConfirmedFx', targetId: 'target-1', damage: 5.5, killed: true },
+        { type: 'HitConfirmedFx', targetId: 'target-1', damage: 5.5, killed: true, shielded: true },
         { type: 'KillFeedFx', killerId: 'shooter-1', victimId: 'target-1', cause: KillCause.Explosion, weaponSlot: 12 },
         {
           type: 'ProjectileSpawnFx',
@@ -615,6 +649,16 @@ describe('protocol helpers', () => {
           pickupId: 99,
           takerId: 'client-3',
           serverTick: 123
+        },
+        { type: 'DamageTakenFx', damage: 7.5, direction: 3, shielded: true },
+        {
+          type: 'AbilityUsedFx',
+          playerId: 'client-3',
+          ability: AbilityKind.Dash,
+          posXQ: 1,
+          posYQ: -2,
+          posZQ: 3,
+          dirYawQ: 400
         }
       ]
     });

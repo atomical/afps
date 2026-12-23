@@ -1187,6 +1187,7 @@ TEST_CASE("SignalingStore keeps joined players connected after the session expir
   rtc::InitLogger(rtc::LogLevel::None);
   SignalingConfig config;
   config.session_ttl = std::chrono::seconds(6);
+  config.silence_timeout = std::chrono::minutes(1);
   SignalingStore store(config);
   JoinedClient client(store);
   REQUIRE(client.joined());
@@ -1304,6 +1305,7 @@ TEST_CASE("SignalingStore drops connections that do not finish the handshake in 
   rtc::InitLogger(rtc::LogLevel::None);
   SignalingConfig config;
   config.handshake_timeout = std::chrono::seconds(4);
+  config.silence_timeout = std::chrono::minutes(1);
   SignalingStore store(config);
   JoinedClient client(store);
   REQUIRE(client.joined());
@@ -1317,6 +1319,28 @@ TEST_CASE("SignalingStore drops connections that do not finish the handshake in 
   }, std::chrono::seconds(10)));
   CHECK(client.IsReady());
   CHECK(store.HasSession(session.token));
+}
+
+TEST_CASE("SignalingStore removes a joined player who has gone silent") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingConfig config;
+  config.silence_timeout = std::chrono::milliseconds(1500);
+  SignalingStore store(config);
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+  // Anything at all counts, so a player who only stands and watches stays.
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
+  int seq = 1;
+  while (std::chrono::steady_clock::now() < until) {
+    ++seq;
+    client.Send(BuildPingBinary(seq, seq));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  REQUIRE(client.IsReady());
+
+  const auto silent_from = std::chrono::steady_clock::now();
+  CHECK(WaitUntil([&] { return !client.IsReady(); }, std::chrono::seconds(8)));
+  CHECK(std::chrono::steady_clock::now() - silent_from > std::chrono::milliseconds(1000));
 }
 
 TEST_CASE("Default input limit leaves room for sustained fire with repeated shots") {

@@ -3,6 +3,7 @@ import {
   decodeEnvelope,
   parseGameEventPayload,
   parseMatchStatePayload,
+  parsePlayerLeftPayload,
   parsePlayerProfilePayload,
   parsePongPayload,
   parseServerHelloPayload,
@@ -48,6 +49,7 @@ interface WebRtcConnectOptions {
   onGameEvent?: (event: GameEventBatch) => void;
   onPlayerProfile?: (profile: PlayerProfile) => void;
   onMatchState?: (state: MatchState) => void;
+  onPlayerLeft?: (clientId: string) => void;
 }
 
 const RELIABLE_LABEL = 'afps_reliable';
@@ -160,7 +162,8 @@ export const createWebRtcConnector = ({
   onPong,
   onGameEvent,
   onPlayerProfile,
-  onMatchState
+  onMatchState,
+  onPlayerLeft
 }: WebRtcConnectOptions) => {
   const connect = async (): Promise<WebRtcSession> => {
     const session = await signaling.createSession();
@@ -223,6 +226,13 @@ export const createWebRtcConnector = ({
         const profile = parsePlayerProfilePayload(envelope.payload);
         if (profile) {
           onPlayerProfile?.(profile);
+        }
+        return;
+      }
+      if (envelope.header.msgType === MessageType.PlayerLeft) {
+        const clientId = parsePlayerLeftPayload(envelope.payload);
+        if (clientId) {
+          onPlayerLeft?.(clientId);
         }
         return;
       }

@@ -18,5 +18,6 @@ export enum MessageType {
   Disconnect = 13,
   FireWeaponRequest = 14,
   SetLoadoutRequest = 15,
-  MatchState = 16
+  MatchState = 16,
+  PlayerLeft = 17
 }

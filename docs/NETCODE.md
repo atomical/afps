@@ -57,7 +57,8 @@ The server rejects non-monotonic sequences and logs abuse events.
 - Rewind is capped at 250 ms in total. If the ack is 0 or older than the recorded snapshots, targets are not rewound.
 - Only targets are rewound. Projectiles, explosions, and shockwaves use current positions.
 - A shot waits until the server has simulated the input it was fired after (`inputSeq`), for at most 10 ticks. It leaves from the point on the shooter's own last three ticks of movement closest to the camera position in the request, so it never starts anywhere the shooter was not.
-- Waiting does not change what a shot hits. The target tick, 250 ms limit included, is settled when the request arrives. A hitscan shot held for a weapon switch also keeps the shooter position it had when the hold began. Projectiles always start from the shooter's current position.
+- Waiting does not change what a shot hits. The target tick, 250 ms limit included, is settled when the request arrives. A hitscan shot held for a weapon switch also keeps the shooter position it had when the hold began. A held projectile also starts from where the shooter was when they fired.
+- Spread is drawn from a random key the server makes at startup and never sends (`server/src/spread.h`), so a client cannot work out where a shot will go.
 - Shield state and facing are checked at the current tick.
 - Dead players have no pose history, so they do not block shots, and a rewind never reaches back past a respawn.
 
@@ -124,6 +125,23 @@ The server rejects non-monotonic sequences and logs abuse events.
 
 ---
 
+## Own effects without waiting
+
+- The client shows its own muzzle flash, tracer, sound and casing when it sends a shot (`client/src/weapons/shot_prediction.ts`). When the server's `ShotFired` for that `clientShotSeq` arrives, it is not shown again. Impacts, decals, hit markers and dry-fire clicks always come from the server.
+- A shot is only predicted when the server is expected to accept it: alive, not reloading, not overheated, ammo left after shots still in flight, outside the cooldown and outside the 0.1 s lockout after firing another weapon. Any other shot is shown when the server reports it.
+- Dash and shockwave effects of the player start when the prediction uses them. The server's copy is ignored.
+- `DamageTaken` is shown on arrival instead of on the playback clock.
+
+---
+
+## Leaving
+
+- A page that is closed, reloaded or left closes its connection at once. The server then sends `PlayerLeft` to everyone else.
+- A joined player who sends nothing for 5 seconds, after a crash or lost network, is disconnected (`silence_timeout` in `server/src/signaling.h`). Clients send at least one ping per second.
+- Clients still drop a player they have heard nothing about for 8 seconds.
+
+---
+
 ## Latency metrics
 
 - Client sends `Ping` every second with `clientTimeMs`.
@@ -149,4 +167,4 @@ The server rejects non-monotonic sequences and logs abuse events.
 
 ## Known gaps
 
-- Grapple rope state is not replicated yet (client predicts rope locally).
+- A predicted tracer points straight ahead, because only the server knows the spread. The impact shows where the shot really went.

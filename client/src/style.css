@@ -237,10 +237,68 @@ canvas {
   transform: translate(-50%, -50%) scale(1);
 }
 
+.hud-hitmarker.is-shielded::before,
+.hud-hitmarker.is-shielded::after {
+  background: rgba(96, 196, 255, 0.95);
+  box-shadow: 0 0 8px rgba(76, 195, 255, 0.8);
+}
+
+/* A kill is bigger, has a gap in the middle and stays longer than a hit. */
+.hud-hitmarker.is-kill {
+  width: 34px;
+  height: 34px;
+}
+
 .hud-hitmarker.is-kill::before,
 .hud-hitmarker.is-kill::after {
-  background: rgba(255, 107, 107, 0.95);
-  box-shadow: 0 0 8px rgba(255, 107, 107, 0.5);
+  width: 34px;
+  height: 4px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 82, 82, 1) 0 34%,
+    transparent 34% 66%,
+    rgba(255, 82, 82, 1) 66% 100%
+  );
+  box-shadow: none;
+}
+
+.damage-feedback,
+.damage-low-health {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.damage-low-health {
+  opacity: 0;
+  background: radial-gradient(ellipse at center, transparent 58%, rgba(140, 12, 20, 0.6) 100%);
+  transition: opacity 400ms ease;
+}
+
+.damage-indicator {
+  --mark: rgba(255, 70, 60, 0.9);
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(46vh, 60vw);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  border-radius: 50%;
+  /* As wide as the direction is known: one eighth of a turn. */
+  background: conic-gradient(from -22.5deg, transparent, var(--mark) 9deg 36deg, transparent 45deg);
+  -webkit-mask: radial-gradient(closest-side, transparent 86%, #000 88%);
+  mask: radial-gradient(closest-side, transparent 86%, #000 88%);
+}
+
+.damage-indicator.is-around {
+  background: var(--mark);
+}
+
+.damage-indicator.is-shielded {
+  --mark: rgba(96, 196, 255, 0.9);
+  -webkit-mask: radial-gradient(closest-side, transparent 92%, #000 94%);
+  mask: radial-gradient(closest-side, transparent 92%, #000 94%);
 }
 
 .hud-healthbar {

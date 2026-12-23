@@ -16,6 +16,7 @@ import {
   SNAPSHOT_MASK_PLAYER_FLAGS,
   SNAPSHOT_MASK_WEAPON_HEAT_Q,
   SNAPSHOT_MASK_LOADOUT_BITS,
+  SNAPSHOT_MASK_GRAPPLE,
   type SnapshotMessage,
   type StateSnapshot,
   type StateSnapshotDelta
@@ -97,6 +98,9 @@ export class SnapshotDecoder {
         mask & SNAPSHOT_MASK_WEAPON_HEAT_Q ? (message.weaponHeatQ ?? base.weaponHeatQ) : base.weaponHeatQ,
       loadoutBits:
         mask & SNAPSHOT_MASK_LOADOUT_BITS ? (message.loadoutBits ?? base.loadoutBits) : base.loadoutBits,
+      grappleXQ: mask & SNAPSHOT_MASK_GRAPPLE ? (message.grappleXQ ?? base.grappleXQ) : base.grappleXQ,
+      grappleYQ: mask & SNAPSHOT_MASK_GRAPPLE ? (message.grappleYQ ?? base.grappleYQ) : base.grappleYQ,
+      grappleZQ: mask & SNAPSHOT_MASK_GRAPPLE ? (message.grappleZQ ?? base.grappleZQ) : base.grappleZQ,
       clientId: message.clientId ?? base.clientId
     };
     if (partial) {

@@ -60,6 +60,7 @@ bool TickAccumulator::initialized() const {
 }
 
 #ifdef AFPS_ENABLE_WEBRTC
+#include "damage_direction.h"
 #include "protocol.h"
 #include "weapon_config.h"
 #include "world_hit.h"
@@ -106,6 +107,8 @@ constexpr uint8_t kPlayerFlagReloading = 1 << 2;
 constexpr uint8_t kPlayerFlagShieldActive = 1 << 3;
 constexpr uint8_t kPlayerFlagOverheated = 1 << 4;
 constexpr uint8_t kPlayerFlagCrouched = 1 << 5;
+constexpr uint8_t kPlayerFlagGrappling = 1 << 6;
+constexpr double kGrapplePositionStepMeters = 0.01;
 
 constexpr uint32_t kLoadoutSuppressor = 1u << 0;
 constexpr uint32_t kLoadoutCompensator = 1u << 1;
@@ -161,27 +164,6 @@ int16_t QuantizePitch(double pitch_rad) {
   const double clamped = std::max(-max_pitch, std::min(max_pitch, pitch_rad));
   const double q = clamped / max_pitch;
   return static_cast<int16_t>(std::llround(std::max(-1.0, std::min(1.0, q)) * 32767.0));
-}
-
-uint32_t HashString(const std::string &value) {
-  uint32_t hash = 2166136261u;
-  for (char ch : value) {
-    hash ^= static_cast<uint8_t>(ch);
-    hash *= 16777619u;
-  }
-  return hash;
-}
-
-uint32_t XorShift32(uint32_t &state) {
-  state ^= state << 13;
-  state ^= state >> 17;
-  state ^= state << 5;
-  return state;
-}
-
-double Random01(uint32_t &state) {
-  const uint32_t next = XorShift32(state);
-  return static_cast<double>(next) / 4294967296.0;
 }
 
 struct OctEncoded16 {
@@ -604,7 +586,8 @@ afps::combat::ViewAngles ViewFromDirection(const afps::combat::Vec3 &dir) {
   return afps::combat::SanitizeViewAngles(yaw, pitch);
 }
 
-afps::combat::Vec3 ApplySpread(const afps::combat::Vec3 &dir, double spread_deg, uint32_t seed) {
+afps::combat::Vec3 ApplySpread(const afps::combat::Vec3 &dir, double spread_deg,
+                               const afps::spread::Sample &sample) {
   const afps::combat::Vec3 forward = Normalize(dir);
   if (!std::isfinite(spread_deg) || spread_deg <= 0.0) {
     return forward;
@@ -612,15 +595,12 @@ afps::combat::Vec3 ApplySpread(const afps::combat::Vec3 &dir, double spread_deg,
   double spread_rad = spread_deg * (kPi / 180.0);
   spread_rad = std::max(0.0, std::min(spread_rad, kPi * 0.5));
   const double cos_max = std::cos(spread_rad);
-  uint32_t state = seed == 0 ? 1u : seed;
-  const double u = Random01(state);
-  const double v = Random01(state);
   // Bias shots modestly toward the cone center so close-range fire does not
   // feel excessively wild while preserving the configured max spread angle.
-  const double radial = std::pow(u, 1.85);
+  const double radial = std::pow(sample.radius, 1.85);
   const double cos_theta = 1.0 - radial * (1.0 - cos_max);
   const double sin_theta = std::sqrt(std::max(0.0, 1.0 - cos_theta * cos_theta));
-  const double phi = 2.0 * kPi * v;
+  const double phi = 2.0 * kPi * sample.angle;
   afps::combat::Vec3 up{0.0, 0.0, 1.0};
   afps::combat::Vec3 right = Cross(up, forward);
   if (Dot(right, right) < 1e-6) {
@@ -846,6 +826,17 @@ void TickLoop::Step() {
   };
   KeepDepartedScores(active_set);
   prune(identities_);
+  // Every player simulated last tick is in players_, so those missing now have left.
+  for (const auto &entry : players_) {
+    if (active_set.find(entry.first) != active_set.end()) {
+      continue;
+    }
+    for (const auto &recipient_id : active_ids) {
+      store_.SendReliable(recipient_id,
+                          BuildPlayerLeft(entry.first, store_.NextServerMessageSeq(recipient_id),
+                                          store_.LastClientMessageSeq(recipient_id)));
+    }
+  }
   prune(input_queues_);
   prune(last_inputs_);
   prune(players_);
@@ -901,16 +892,41 @@ void TickLoop::Step() {
       iter->second.push_back(event);
     }
   };
-  auto emit_hit_confirmed = [&](const std::string &attacker_id, const std::string &target_id,
-                                const afps::combat::DamageResult &dealt) {
-    if (attacker_id == target_id || !match_.CanDamage()) {
+  auto emit_damage = [&](const std::string &attacker_id, const std::string &target_id,
+                                const afps::combat::DamageResult &dealt, bool shielded,
+                                const afps::combat::Vec3 &source) {
+    if (!match_.CanDamage()) {
+      return;
+    }
+    const auto target_state = players_.find(target_id);
+    if (dealt.applied > 0.0 && target_state != players_.end()) {
+      DamageTakenFx taken;
+      taken.damage = dealt.applied;
+      taken.direction = afps::combat::DamageDirection(target_state->second.x,
+                                                      target_state->second.y, source);
+      taken.shielded = shielded;
+      emit_fx_to(target_id, taken);
+    }
+    if (attacker_id == target_id) {
       return; // splash damage to yourself is not a hit
     }
     HitConfirmedFx hit;
     hit.target_id = target_id;
     hit.damage = dealt.applied;
     hit.killed = dealt.killed;
+    hit.shielded = shielded;
     emit_fx_to(attacker_id, hit);
+  };
+  auto emit_ability = [&](const std::string &player_id, AbilityKind ability,
+                          const afps::combat::Vec3 &position, double yaw) {
+    AbilityUsedFx used;
+    used.player_id = player_id;
+    used.ability = ability;
+    used.pos_x_q = QuantizeI16(position.x, kProjectilePositionStepMeters);
+    used.pos_y_q = QuantizeI16(position.y, kProjectilePositionStepMeters);
+    used.pos_z_q = QuantizeI16(position.z, kProjectilePositionStepMeters);
+    used.dir_yaw_q = QuantizeYaw(yaw);
+    emit_fx_all(used);
   };
   auto emit_reliable_decal_to = [&](const std::string &connection_id, const FxEventData &event) {
     auto iter = reliable_decal_events.find(connection_id);
@@ -1232,12 +1248,19 @@ void TickLoop::Step() {
       const auto sim_input = afps::sim::MakeInput(
           input.move_x, input.move_y, input.sprint, input.jump, input.dash, input.grapple,
           input.shield, input.shockwave, input.view_yaw, input.view_pitch, input.crouch);
+      const afps::sim::PlayerState before = state;
       afps::sim::StepPlayer(state, sim_input, sim_config_, dt, &collision_world_);
+      if (state.dash_cooldown > before.dash_cooldown) {
+        emit_ability(connection_id, AbilityKind::Dash, {state.x, state.y, state.z},
+                     std::atan2(state.vel_x - before.vel_x, before.vel_y - state.vel_y));
+      }
       if (state.shockwave_triggered) {
         const double shockwave_height =
             afps::sim::ResolveCollisionPlayerHeight(sim_config_, &state);
         shockwave_events.push_back(
             {connection_id, {state.x, state.y, state.z + (shockwave_height * 0.5)}});
+        emit_ability(connection_id, AbilityKind::Shockwave, shockwave_events.back().origin,
+                     input.view_yaw);
       }
     } else {
       state.vel_x = 0.0;
@@ -1447,7 +1470,8 @@ void TickLoop::Step() {
           dealt = afps::combat::DealDamage(target_combat_iter->second, attacker, hit.damage,
                                            shield_active && shield_facing,
                                            sim_config_.shield_damage_multiplier);
-          emit_hit_confirmed(event.connection_id, hit.target_id, dealt);
+          emit_damage(event.connection_id, hit.target_id, dealt,
+                             shield_active && shield_facing, event.origin);
         }
         if (dealt.killed) {
           emit_kill_feed_all(event.connection_id, hit.target_id, KillCause::Shockwave, 0);
@@ -1565,10 +1589,9 @@ void TickLoop::Step() {
     const auto dir = afps::combat::ViewDirection(view);
     const double spread_deg =
         resolve_spread_deg(weapon, slot_state, input, state_iter->second, loadout_bits);
-    const uint32_t spread_seed = HashString(event.connection_id) ^
-                                 (static_cast<uint32_t>(shot_seq) * 0x9e3779b9u) ^
-                                 (static_cast<uint32_t>(active_slot + 1) * 0x85ebca6bu);
-    const auto shot_dir = ApplySpread(dir, spread_deg, spread_seed);
+    const auto shot_dir = ApplySpread(
+        dir, spread_deg,
+        afps::spread::SampleFor(spread_key_, event.connection_id, shot_seq, active_slot));
     const auto shot_view = ViewFromDirection(shot_dir);
     OctEncoded16 dir_oct = EncodeOct16(shot_dir.x, shot_dir.y, shot_dir.z);
     // The cooldown runs from when the shot was requested, so a delayed shot does not also delay the
@@ -1582,6 +1605,7 @@ void TickLoop::Step() {
       fired.weapon_slot = static_cast<uint8_t>(active_slot);
       fired.shot_seq = shot_seq;
       fired.dry_fire = true;
+      fired.client_shot_seq = event.request.client_shot_seq;
       emit_fx_all(fired);
 
       const double reload_seconds = resolve_reload_seconds(weapon, loadout_bits);
@@ -1603,6 +1627,7 @@ void TickLoop::Step() {
     fired.weapon_slot = static_cast<uint8_t>(active_slot);
     fired.shot_seq = shot_seq;
     fired.dry_fire = false;
+    fired.client_shot_seq = event.request.client_shot_seq;
     emit_fx_all(fired);
 
     const bool energy_weapon = IsEnergyWeapon(weapon);
@@ -1624,11 +1649,10 @@ void TickLoop::Step() {
     }
 
     const double estimated_tick = event.rewind_tick;
+    const double shooter_tick = resolve_shooter_tick(event);
+    afps::sim::PlayerState shooter_pose = state_iter->second;
+    pose_histories_[event.connection_id].SampleAt(shooter_tick, shooter_pose);
     if (weapon->kind == afps::weapons::WeaponKind::kHitscan) {
-      const auto &shooter_history = pose_histories_[event.connection_id];
-      const double shooter_tick = resolve_shooter_tick(event);
-      afps::sim::PlayerState shooter_pose = state_iter->second;
-      shooter_history.SampleAt(shooter_tick, shooter_pose);
       const double shooter_eye_height =
           afps::sim::ResolveEyeHeight(sim_config_, shooter_pose.crouched);
       const afps::combat::Vec3 origin{shooter_pose.x, shooter_pose.y,
@@ -1799,7 +1823,8 @@ void TickLoop::Step() {
         if (shield_active && shield_facing) {
           surface_type = SurfaceType::Energy;
         }
-        emit_hit_confirmed(event.connection_id, hit_target, dealt);
+        emit_damage(event.connection_id, hit_target, dealt, shield_active && shield_facing,
+                           muzzle);
       }
 
       if (max_range > 0.0) {
@@ -1886,9 +1911,9 @@ void TickLoop::Step() {
       }
     } else if (weapon->kind == afps::weapons::WeaponKind::kProjectile) {
       const double shooter_eye_height =
-          afps::sim::ResolveEyeHeight(sim_config_, state_iter->second.crouched);
-      const afps::combat::Vec3 origin{state_iter->second.x, state_iter->second.y,
-                                      state_iter->second.z + shooter_eye_height};
+          afps::sim::ResolveEyeHeight(sim_config_, shooter_pose.crouched);
+      const afps::combat::Vec3 origin{shooter_pose.x, shooter_pose.y,
+                                      shooter_pose.z + shooter_eye_height};
       const afps::combat::Vec3 muzzle = Add(origin, Mul(shot_dir, 0.2));
       if (weapon->projectile_speed > 0.0 && std::isfinite(weapon->projectile_speed)) {
         afps::combat::ProjectileState projectile;
@@ -2069,7 +2094,8 @@ void TickLoop::Step() {
           const auto dealt = afps::combat::DealDamage(
               target_iter->second, attacker, hit.damage, shield_active && shield_facing,
               sim_config_.shield_damage_multiplier);
-          emit_hit_confirmed(projectile.owner_id, hit.target_id, dealt);
+          emit_damage(projectile.owner_id, hit.target_id, dealt,
+                             shield_active && shield_facing, impact.position);
           if (dealt.killed) {
             emit_kill_feed_all(projectile.owner_id, hit.target_id, KillCause::Explosion,
                                projectile.weapon_slot);
@@ -2179,7 +2205,7 @@ void TickLoop::Step() {
           // clients still receive impact/decal placement data.
           if constexpr (std::is_same_v<T, NearMissFx>)
             return 0;
-          if constexpr (std::is_same_v<T, PickupSpawnedFx>)
+          if constexpr (std::is_same_v<T, PickupSpawnedFx> || std::is_same_v<T, AbilityUsedFx>)
             return 1;
           if constexpr (std::is_same_v<T, PickupTakenFx>)
             return 2;
@@ -2199,7 +2225,7 @@ void TickLoop::Step() {
             return 9;
           if constexpr (std::is_same_v<T, ProjectileImpactFx>)
             return 10;
-          if constexpr (std::is_same_v<T, HitConfirmedFx>)
+          if constexpr (std::is_same_v<T, HitConfirmedFx> || std::is_same_v<T, DamageTakenFx>)
             return 11;
           if constexpr (std::is_same_v<T, KillFeedFx>)
             return 12;
@@ -2350,6 +2376,15 @@ void TickLoop::Step() {
       if (state_iter != players_.end() && state_iter->second.crouched) {
         flags |= kPlayerFlagCrouched;
       }
+      if (state_iter != players_.end() && state_iter->second.grapple_active) {
+        flags |= kPlayerFlagGrappling;
+        snapshot.grapple_x_q =
+            QuantizeI16(state_iter->second.grapple_anchor_x, kGrapplePositionStepMeters);
+        snapshot.grapple_y_q =
+            QuantizeI16(state_iter->second.grapple_anchor_y, kGrapplePositionStepMeters);
+        snapshot.grapple_z_q =
+            QuantizeI16(state_iter->second.grapple_anchor_z, kGrapplePositionStepMeters);
+      }
       snapshot.player_flags = flags;
       auto loadout_iter = loadout_bits_.find(connection_id);
       snapshot.loadout_bits = (loadout_iter == loadout_bits_.end()) ? 0 : loadout_iter->second;
@@ -2448,6 +2483,14 @@ void TickLoop::Step() {
       if (snapshot.loadout_bits != baseline.loadout_bits) {
         delta.mask |= kSnapshotMaskLoadoutBits;
         delta.loadout_bits = snapshot.loadout_bits;
+      }
+      if (snapshot.grapple_x_q != baseline.grapple_x_q ||
+          snapshot.grapple_y_q != baseline.grapple_y_q ||
+          snapshot.grapple_z_q != baseline.grapple_z_q) {
+        delta.mask |= kSnapshotMaskGrapple;
+        delta.grapple_x_q = snapshot.grapple_x_q;
+        delta.grapple_y_q = snapshot.grapple_y_q;
+        delta.grapple_z_q = snapshot.grapple_z_q;
       }
 
       for (const auto &recipient_id : active_ids) {

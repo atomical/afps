@@ -2,6 +2,8 @@
 
 /* eslint-disable @typescript-eslint/no-unused-vars, @typescript-eslint/no-explicit-any, @typescript-eslint/no-non-null-assertion */
 
+import { AbilityUsedFx, AbilityUsedFxT } from '../../afps/protocol/ability-used-fx.js';
+import { DamageTakenFx, DamageTakenFxT } from '../../afps/protocol/damage-taken-fx.js';
 import { HitConfirmedFx, HitConfirmedFxT } from '../../afps/protocol/hit-confirmed-fx.js';
 import { KillFeedFx, KillFeedFxT } from '../../afps/protocol/kill-feed-fx.js';
 import { NearMissFx, NearMissFxT } from '../../afps/protocol/near-miss-fx.js';
@@ -31,13 +33,15 @@ export enum FxEvent {
   ProjectileImpactFx = 10,
   ProjectileRemoveFx = 11,
   PickupSpawnedFx = 12,
-  PickupTakenFx = 13
+  PickupTakenFx = 13,
+  DamageTakenFx = 14,
+  AbilityUsedFx = 15
 }
 
 export function unionToFxEvent(
   type: FxEvent,
-  accessor: (obj:HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx) => HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx|null
-): HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx|null {
+  accessor: (obj:AbilityUsedFx|DamageTakenFx|HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx) => AbilityUsedFx|DamageTakenFx|HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx|null
+): AbilityUsedFx|DamageTakenFx|HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx|null {
   switch(FxEvent[type]) {
     case 'NONE': return null; 
     case 'ShotFiredFx': return accessor(new ShotFiredFx())! as ShotFiredFx;
@@ -53,15 +57,17 @@ export function unionToFxEvent(
     case 'ProjectileRemoveFx': return accessor(new ProjectileRemoveFx())! as ProjectileRemoveFx;
     case 'PickupSpawnedFx': return accessor(new PickupSpawnedFx())! as PickupSpawnedFx;
     case 'PickupTakenFx': return accessor(new PickupTakenFx())! as PickupTakenFx;
+    case 'DamageTakenFx': return accessor(new DamageTakenFx())! as DamageTakenFx;
+    case 'AbilityUsedFx': return accessor(new AbilityUsedFx())! as AbilityUsedFx;
     default: return null;
   }
 }
 
 export function unionListToFxEvent(
   type: FxEvent, 
-  accessor: (index: number, obj:HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx) => HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx|null, 
+  accessor: (index: number, obj:AbilityUsedFx|DamageTakenFx|HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx) => AbilityUsedFx|DamageTakenFx|HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx|null, 
   index: number
-): HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx|null {
+): AbilityUsedFx|DamageTakenFx|HitConfirmedFx|KillFeedFx|NearMissFx|OverheatFx|PickupSpawnedFx|PickupTakenFx|ProjectileImpactFx|ProjectileRemoveFx|ProjectileSpawnFx|ReloadFx|ShotFiredFx|ShotTraceFx|VentFx|null {
   switch(FxEvent[type]) {
     case 'NONE': return null; 
     case 'ShotFiredFx': return accessor(index, new ShotFiredFx())! as ShotFiredFx;
@@ -77,6 +83,8 @@ export function unionListToFxEvent(
     case 'ProjectileRemoveFx': return accessor(index, new ProjectileRemoveFx())! as ProjectileRemoveFx;
     case 'PickupSpawnedFx': return accessor(index, new PickupSpawnedFx())! as PickupSpawnedFx;
     case 'PickupTakenFx': return accessor(index, new PickupTakenFx())! as PickupTakenFx;
+    case 'DamageTakenFx': return accessor(index, new DamageTakenFx())! as DamageTakenFx;
+    case 'AbilityUsedFx': return accessor(index, new AbilityUsedFx())! as AbilityUsedFx;
     default: return null;
   }
 }

@@ -7,15 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCharacterCatalog } from '../../src/characters/catalog';
 import type { PlayerProfile } from '../../src/net/protocol';
 import { decodePitchQ, decodeYawQ } from '../../src/net/quantization';
-import { createRemoteAvatarManager } from '../../src/players/remote_avatars';
+import { createRemoteAvatarManager, type AvatarFootstep } from '../../src/players/remote_avatars';
 import type { NetworkSnapshot, SceneLike, ThreeLike } from '../../src/types';
 import { WEAPON_SLOTS } from '../../src/weapons/config';
 
 // These tests run the avatar manager against the shipped character and weapon GLBs,
 // because the behaviour depends on real bone names, hierarchies and clips.
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'public');
+const FLAG_SPRINT = 1 << 1;
 const FLAG_SHIELD = 1 << 3;
 const FLAG_CROUCHED = 1 << 5;
+const FLAG_GRAPPLING = 1 << 6;
 const PLAYER = 'remote-player';
 const FRAME = 1 / 60;
 
@@ -47,9 +49,11 @@ const snapshot = (overrides: Partial<NetworkSnapshot> = {}): NetworkSnapshot =>
 
 const createHarness = async (characterId: string, threeOverrides: Record<string, unknown> = {}) => {
   const scene = new THREE.Scene();
+  const steps: AvatarFootstep[] = [];
   const manager = createRemoteAvatarManager({
     three: { ...THREE, Sprite: undefined, ...threeOverrides } as unknown as ThreeLike,
-    scene: scene as unknown as SceneLike
+    scene: scene as unknown as SceneLike,
+    onFootstep: (step) => steps.push(step)
   });
   manager.setCatalog(await loadCharacterCatalog());
   manager.setProfile({ clientId: PLAYER, nickname: 'Remote', characterId } as PlayerProfile);
@@ -85,7 +89,7 @@ const createHarness = async (characterId: string, threeOverrides: Record<string,
     timeout: 5000
   });
   await equip(0);
-  return { scene, manager, root, bone, weapon, weaponMeshCount, run, equip };
+  return { scene, manager, steps, root, bone, weapon, weaponMeshCount, run, equip };
 };
 
 // These load the shipped GLBs, which can exceed the 5 s default on a busy machine.
@@ -300,6 +304,142 @@ describe('remote avatars', { timeout: 30_000 }, () => {
     avatar.run(120);
     expect(bounds().min.y).toBeCloseTo(standing.min.y, 1);
     expect(avatar.bone('FootL').position.distanceTo(standingFoot)).toBeLessThan(0.02);
+  });
+
+  /** Walks forward and reports the legs (skin below knee height) relative to the player's own centre. */
+  const measureLegs = (avatar: Awaited<ReturnType<typeof createHarness>>, speed: number, playerFlags = 0) => {
+    let seconds = 0;
+    let reach = 0;
+    let lowest = Infinity;
+    let knee = Infinity;
+    const point = new THREE.Vector3();
+    for (let i = 0; i < 150; i += 1) {
+      seconds += FRAME;
+      const posY = -speed * seconds;
+      avatar.run(1, { velY: -speed, posY, playerFlags });
+      if (i < 60 || i % 2 === 1) {
+        continue;
+      }
+      for (const side of ['L', 'R']) {
+        knee = Math.min(knee, avatar.bone(`LowerLeg${side}`).getWorldPosition(point).y);
+      }
+      avatar.root().traverse((node) => {
+        const mesh = node as THREE.SkinnedMesh;
+        if (!mesh.isSkinnedMesh || !mesh.visible) {
+          return;
+        }
+        for (let v = 0; v < mesh.geometry.attributes.position!.count; v += 7) {
+          mesh.getVertexPosition(v, point).applyMatrix4(mesh.matrixWorld);
+          lowest = Math.min(lowest, point.y);
+          if (point.y < 0.5) {
+            reach = Math.max(reach, Math.hypot(point.x, point.z - posY));
+          }
+        }
+      });
+    }
+    return { reach, lowest, knee };
+  };
+
+  // The server's hit cylinder is 0.5 m wide. A lifted shoe tip may leave it briefly, a whole shin may not.
+  it.each([
+    ['walking', 5, 0],
+    ['sprinting', 7.5, FLAG_SPRINT],
+    ['crouched', 2.5, FLAG_CROUCHED]
+  ])('keeps the legs close to the hit cylinder while %s', async (_name, speed, flags) => {
+    const legs = measureLegs(await createHarness('beach'), speed, flags);
+    expect(legs.reach).toBeGreaterThan(0.4);
+    expect(legs.reach).toBeLessThan(0.62);
+  });
+
+  it('keeps the trailing knee and shoe above the ground in a crouch walk', async () => {
+    const legs = measureLegs(await createHarness('adventurer'), 2.5, FLAG_CROUCHED);
+    expect(legs.knee).toBeGreaterThan(0.12);
+    expect(legs.lowest).toBeGreaterThan(-0.03);
+  });
+
+  it('reports a footstep where and when each foot comes down', async () => {
+    const avatar = await createHarness('beach');
+    avatar.run(60);
+    avatar.steps.length = 0;
+    const travel = (speed: number, playerFlags: number) => {
+      const before = avatar.steps.length;
+      for (let i = 0; i < 120; i += 1) {
+        const posY = -speed * (i + 1) * FRAME;
+        avatar.run(1, { velY: -speed, posY, playerFlags });
+        for (const step of avatar.steps.slice(before)) {
+          expect(step.position.y).toBeCloseTo(0, 5);
+        }
+      }
+      return avatar.steps.slice(before);
+    };
+    const walked = travel(5, 0);
+    expect(walked.length).toBeGreaterThanOrEqual(5);
+    expect(walked.length).toBeLessThanOrEqual(16);
+    expect(walked.every((step) => step.clientId === PLAYER && step.gait === 'walk')).toBe(true);
+    // The last step was made right under the player, not where they started.
+    expect(Math.abs(walked.at(-1)!.position.z + 10)).toBeLessThan(2);
+    expect(travel(7.5, FLAG_SPRINT).slice(1).every((step) => step.gait === 'sprint')).toBe(true);
+    expect(travel(2.5, FLAG_CROUCHED).slice(1).every((step) => step.gait === 'crouch')).toBe(true);
+    avatar.run(30);
+    const standing = avatar.steps.length;
+    avatar.run(120);
+    expect(avatar.steps.length).toBe(standing);
+    // Holding the sprint key without the speed for it is still a walk.
+    expect(travel(5, FLAG_SPRINT).slice(1).every((step) => step.gait === 'walk')).toBe(true);
+    avatar.run(20, { posZ: 2, velZ: 4 });
+    const airborne = avatar.steps.length;
+    avatar.run(60, { posZ: 2, velZ: 4, velY: -5 });
+    expect(avatar.steps.length).toBe(airborne);
+  });
+
+  it('holds the grapple rope in the left hand, pointing at its anchor', async () => {
+    const avatar = await createHarness('beach');
+    avatar.run(60);
+    expect(avatar.manager.listRopes()).toEqual([]);
+    const flags = { playerFlags: FLAG_GRAPPLING, grappleXQ: 300, grappleYQ: -900, grappleZQ: 700, posZ: 1, velZ: 3 };
+    avatar.run(60, flags);
+    const [rope] = avatar.manager.listRopes();
+    expect(rope!.anchor).toEqual({ x: 3, y: 7, z: -9 });
+    const hand = avatar.bone('WristL').getWorldPosition(new THREE.Vector3());
+    expect(hand.distanceTo(rope!.hand as THREE.Vector3)).toBeLessThan(1e-6);
+    const shoulder = avatar.bone('UpperArmL').getWorldPosition(new THREE.Vector3());
+    const arm = hand.clone().sub(shoulder).normalize();
+    const toAnchor = new THREE.Vector3(3, 7, -9).sub(shoulder).normalize();
+    expect(arm.angleTo(toAnchor)).toBeLessThan(0.15);
+    avatar.run(1, { ...flags, health: 0 });
+    expect(avatar.manager.listRopes()).toEqual([]);
+    avatar.run(1);
+    expect(avatar.manager.listRopes()).toEqual([]);
+  });
+
+  it('hangs the shirt over the trousers, once for all players who share a model', async () => {
+    const avatar = await createHarness('beach');
+    avatar.manager.setProfile({ clientId: 'second', nickname: 'Two', characterId: 'beach' } as PlayerProfile);
+    avatar.manager.upsertSnapshot(snapshot({ clientId: 'second' }), 0);
+    await vi.waitFor(() => expect(avatar.manager.listAvatars()[1]?.modelUrl).toBeTruthy(), { timeout: 5000 });
+    const lowest = (root: THREE.Object3D, material: string, from: number) => {
+      let y = Infinity;
+      root.traverse((node: THREE.Object3D) => {
+        const mesh = node as THREE.SkinnedMesh;
+        if (mesh.isSkinnedMesh && (mesh.material as THREE.Material).name === material) {
+          const position = mesh.geometry.getAttribute('position');
+          for (let i = 0; i < position.count; i += 1) {
+            y = position.getY(i) > from ? Math.min(y, position.getY(i)) : y;
+          }
+        }
+      });
+      return y;
+    };
+    // The white waistband lies above 0.98 m; as shipped the shirt ends at 1.02 m.
+    expect(lowest(avatar.root(), 'LightBrown', 0)).toBeLessThan(0.98);
+    expect(lowest(avatar.root(), 'LightBrown', 0)).toBeGreaterThan(0.95);
+  });
+
+  it('removes a player who left at once', async () => {
+    const avatar = await createHarness('beach');
+    avatar.manager.remove(PLAYER);
+    expect(avatar.manager.listAvatars()).toEqual([]);
+    expect(avatar.scene.children).toHaveLength(0);
   });
 
   it('does not compound the finger grip across weapon switches', async () => {

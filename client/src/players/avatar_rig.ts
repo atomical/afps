@@ -26,6 +26,8 @@ export type AvatarMotion = {
   overheat: number;
   recoilPitch: number;
   recoilYaw: number;
+  /** World point the player is hanging from by a grapple rope, held in the left hand. */
+  grapple?: { x: number; y: number; z: number } | null;
 };
 
 export type AvatarRig = {
@@ -33,6 +35,7 @@ export type AvatarRig = {
   /** Places the weapon in the right hand. The weapon must be a child of `hand`. */
   setWeapon: (weapon: Object3D | null, hold: WeaponHold, scale: number) => void;
   readonly hand: Object3D;
+  readonly leftHand: Object3D;
 };
 
 const BONES = [
@@ -68,6 +71,13 @@ const MAX_LANDING_DIP = 0.2;
 // A foot this close to its lowest point is planted and must not move over the ground.
 const PLANT_HEIGHT = 0.02;
 const MAX_PLANT_DRIFT = 0.2;
+// The run clips kick the free foot up to 0.76 m behind the player, well outside the 0.5 m that can
+// be hit. A lifted foot is drawn in to this distance, and starts to be from the first one on.
+const FREE_FOOT_REACH = 0.42;
+const FREE_FOOT_EASE = 0.28;
+const FREE_FOOT_HEIGHT = 0.1;
+// Clearance the knee needs for the leg around it to stay above the ground.
+const MIN_KNEE_HEIGHT = 0.13;
 
 const PALM_FORWARD = 0.07;
 const PALM_SIDE = 0.025;
@@ -140,7 +150,12 @@ const findClip = (clips: AnimationClip[], names: string[]) => {
 };
 
 /** Returns null when the model does not have the skeleton or clips this needs. */
-export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRig | null => {
+export const createAvatarRig = (
+  container: Object3D,
+  clips: unknown[],
+  /** Called whenever a foot comes down while the player walks, with its place in the world. */
+  onFootPlant?: (point: { x: number; y: number; z: number }) => void
+): AvatarRig | null => {
   const bones = {} as Record<BoneName, Object3D>;
   for (const name of BONES) {
     const bone = container.getObjectByName?.(name);
@@ -218,6 +233,7 @@ export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRi
   const torsoBind = relativeBind(bones.Torso);
   const abdomenBind = relativeBind(bones.Abdomen);
   const headBind = relativeBind(bones.Head);
+  const footBind = { L: relativeBind(bones.FootL), R: relativeBind(bones.FootR) };
 
   // The foot bones hang off the root, so the end of the shin has to be found from the bind pose.
   const ankleOffsets = {} as Record<Side, Vector3>;
@@ -241,7 +257,8 @@ export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRi
     lower: Object3D,
     endOffset: Vector3,
     target: Vector3,
-    pole: Vector3
+    pole: Vector3,
+    minJointY = -Infinity
   ) => {
     const start = worldPos(upper);
     const joint = worldPos(lower);
@@ -257,10 +274,18 @@ export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRi
     direction.normalize();
     const along = (upperLength ** 2 - lowerLength ** 2 + distance ** 2) / (2 * distance);
     const bend = pole.clone().addScaledVector(direction, -pole.dot(direction)).normalize();
-    const nextJoint = start
-      .clone()
-      .addScaledVector(direction, along)
-      .addScaledVector(bend, Math.sqrt(Math.max(0, upperLength ** 2 - along ** 2)));
+    const nextJoint = start.clone().addScaledVector(direction, along);
+    const bendLength = Math.sqrt(Math.max(0, upperLength ** 2 - along ** 2));
+    // The joint can turn about the line from start to end, so turn it up as far as it has to be.
+    const up = AXIS_Y.clone().addScaledVector(direction, -direction.y);
+    const neededUp = (minJointY - nextJoint.y) / Math.max(1e-6, bendLength * up.length());
+    up.normalize();
+    if (bend.dot(up) < neededUp) {
+      const side = bend.clone().addScaledVector(up, -bend.dot(up)).normalize();
+      const cosine = Math.min(1, neededUp);
+      bend.copy(up).multiplyScalar(cosine).addScaledVector(side, Math.sqrt(1 - cosine * cosine));
+    }
+    nextJoint.addScaledVector(bend, bendLength);
     const reached = start.clone().addScaledVector(direction, distance);
     const swing = new Quaternion();
     rotateWorld(
@@ -312,6 +337,8 @@ export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRi
   let leanForward = 0;
   let leanRight = 0;
   let reloadTime = 0;
+  let roping = 0;
+  const ropeDirection = new Vector3(0, 1, 0);
 
   let handScale = 1;
   for (let node: Object3D | null = bones.WristR; node; node = node.parent) {
@@ -375,6 +402,7 @@ export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRi
         moveBlend < 0.05 ? target : wrapAngle(moveAngle + wrapAngle(target - moveAngle) * (1 - Math.exp(-18 * dt)));
     }
     moveBlend = approach(moveBlend, clamp(speed / FULL_STRIDE_SPEED, 0, 1), 16, dt);
+    roping = approach(roping, motion.alive && motion.grapple ? 1 : 0, 20, dt);
     crouch = approach(crouch, motion.alive && motion.crouched ? 1 : 0, 14, dt);
     air = approach(air, airborne ? 1 : 0, airborne ? 14 : 22, dt);
     airShape = approach(airShape, clamp((velocity.z + 2) / 7, 0, 1), 10, dt);
@@ -518,11 +546,23 @@ export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRi
         plant.drift.setLength(MAX_PLANT_DRIFT);
       }
       world.add(plant.drift);
+      if (planted && !plant.point) {
+        onFootPlant?.({ x: world.x, y: ground.y, z: world.z });
+      }
       plant.point = planted ? (plant.point ?? world.clone()) : null;
       if (plant.point && plant.drift.length() >= MAX_PLANT_DRIFT) {
         plant.point.copy(world);
       }
       local.copy(world.sub(ground).applyQuaternion(legFacing.clone().invert()));
+      const lifted = clamp((local.y - footFloor - PLANT_HEIGHT) / FREE_FOOT_HEIGHT, 0, 1) * moveBlend * living;
+      const reachOut = Math.hypot(local.x, local.z);
+      if (lifted > 0 && reachOut > FREE_FOOT_EASE) {
+        const room = FREE_FOOT_REACH - FREE_FOOT_EASE;
+        const drawnIn = FREE_FOOT_EASE + room * Math.tanh((reachOut - FREE_FOOT_EASE) / room);
+        const scale = lerp(1, drawnIn / reachOut, lifted);
+        local.x *= scale;
+        local.z *= scale;
+      }
       const flight = air * living;
       const airTarget =
         side === 'L'
@@ -531,9 +571,11 @@ export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRi
       local.lerp(airTarget, flight * 0.85);
       toeDown += flight * (side === 'L' ? lerp(0.35, 0.9, airShape) : 0.35);
       const pitch = new Quaternion().setFromAxisAngle(AXIS_X.clone().applyQuaternion(legFacing), toeDown);
+      // The low feet of a crouched walk have no room for the steep toes of a run.
+      const flat = legFacing.clone().multiply(footBind[side]);
       feet[side] = {
         position: local.applyQuaternion(legFacing).add(ground),
-        rotation: pitch.multiply(worldQuat(foot))
+        rotation: pitch.multiply(worldQuat(foot).slerp(flat, 0.7 * crouch * moveBlend * living))
       };
     });
     setWorldPos(bones.Body, hips);
@@ -549,7 +591,8 @@ export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRi
         bones[`LowerLeg${side}`],
         ankleOffsets[side],
         position,
-        pole
+        pole,
+        ground.y + MIN_KNEE_HEIGHT
       );
       setWorldPos(foot, reached);
       setWorldQuat(foot, rotation);
@@ -666,8 +709,19 @@ export const createAvatarRig = (container: Object3D, clips: unknown[]): AvatarRi
       const swap = 0.5 - 0.5 * Math.cos(reloadTime * Math.PI * 2 * 1.1);
       support.lerp(belt, swap * motion.reload);
     }
+    if (motion.grapple) {
+      ropeDirection.set(motion.grapple.x, motion.grapple.y, motion.grapple.z).sub(shoulderL).normalize();
+    }
+    if (roping > 0.01) {
+      // Let go of the weapon and hold the rope, arm stretched towards where it is attached.
+      support.lerp(shoulderL.clone().addScaledVector(ropeDirection, reach * 0.9), roping);
+      const fingers = AXIS_Y.clone().applyQuaternion(leftRotation);
+      leftRotation.premultiply(
+        new Quaternion().slerp(new Quaternion().setFromUnitVectors(fingers, ropeDirection), roping)
+      );
+    }
     drive('L', support, leftRotation, new Vector3(0.45, -1, 0).applyQuaternion(facing));
   };
 
-  return { update, setWeapon, hand: bones.WristR };
+  return { update, setWeapon, hand: bones.WristR, leftHand: bones.WristL };
 };

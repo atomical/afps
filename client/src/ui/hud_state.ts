@@ -19,7 +19,7 @@ export type HudAction =
   | { type: 'weapon'; slot?: number; name?: string }
   | { type: 'weaponCooldown'; value?: number }
   | { type: 'abilityCooldowns'; value?: AbilityCooldowns }
-  | { type: 'hitmarker'; killed?: boolean };
+  | { type: 'hitmarker'; killed?: boolean; shielded?: boolean };
 
 export const DEFAULT_HUD_STATE: HudState = {
   lockState: 'unlocked',
@@ -70,7 +70,7 @@ export const createHudStore = (hud: HudOverlay, initialState?: HudState) => {
 
   const dispatch = (action: HudAction) => {
     if (action.type === 'hitmarker') {
-      hud.triggerHitmarker(action.killed);
+      hud.triggerHitmarker(action.killed, action.shielded);
       return;
     }
     state = reduceHudState(state, action);

@@ -4,6 +4,8 @@
 
 import * as flatbuffers from 'flatbuffers';
 
+import { AbilityUsedFx, AbilityUsedFxT } from '../../afps/protocol/ability-used-fx.js';
+import { DamageTakenFx, DamageTakenFxT } from '../../afps/protocol/damage-taken-fx.js';
 import { FxEvent, unionToFxEvent, unionListToFxEvent } from '../../afps/protocol/fx-event.js';
 import { HitConfirmedFx, HitConfirmedFxT } from '../../afps/protocol/hit-confirmed-fx.js';
 import { KillFeedFx, KillFeedFxT } from '../../afps/protocol/kill-feed-fx.js';
@@ -126,7 +128,7 @@ unpack(): GameEventT {
     this.serverTick(),
     this.bb!.createScalarList<FxEvent>(this.eventsType.bind(this), this.eventsTypeLength()),
     (() => {
-    const ret: (HitConfirmedFxT|KillFeedFxT|NearMissFxT|OverheatFxT|PickupSpawnedFxT|PickupTakenFxT|ProjectileImpactFxT|ProjectileRemoveFxT|ProjectileSpawnFxT|ReloadFxT|ShotFiredFxT|ShotTraceFxT|VentFxT)[] = [];
+    const ret: (AbilityUsedFxT|DamageTakenFxT|HitConfirmedFxT|KillFeedFxT|NearMissFxT|OverheatFxT|PickupSpawnedFxT|PickupTakenFxT|ProjectileImpactFxT|ProjectileRemoveFxT|ProjectileSpawnFxT|ReloadFxT|ShotFiredFxT|ShotTraceFxT|VentFxT)[] = [];
     for(let targetEnumIndex = 0; targetEnumIndex < this.eventsTypeLength(); ++targetEnumIndex) {
       const targetEnum = this.eventsType(targetEnumIndex);
       if(targetEnum === null || FxEvent[targetEnum!] === 'NONE') { continue; }
@@ -145,7 +147,7 @@ unpackTo(_o: GameEventT): void {
   _o.serverTick = this.serverTick();
   _o.eventsType = this.bb!.createScalarList<FxEvent>(this.eventsType.bind(this), this.eventsTypeLength());
   _o.events = (() => {
-    const ret: (HitConfirmedFxT|KillFeedFxT|NearMissFxT|OverheatFxT|PickupSpawnedFxT|PickupTakenFxT|ProjectileImpactFxT|ProjectileRemoveFxT|ProjectileSpawnFxT|ReloadFxT|ShotFiredFxT|ShotTraceFxT|VentFxT)[] = [];
+    const ret: (AbilityUsedFxT|DamageTakenFxT|HitConfirmedFxT|KillFeedFxT|NearMissFxT|OverheatFxT|PickupSpawnedFxT|PickupTakenFxT|ProjectileImpactFxT|ProjectileRemoveFxT|ProjectileSpawnFxT|ReloadFxT|ShotFiredFxT|ShotTraceFxT|VentFxT)[] = [];
     for(let targetEnumIndex = 0; targetEnumIndex < this.eventsTypeLength(); ++targetEnumIndex) {
       const targetEnum = this.eventsType(targetEnumIndex);
       if(targetEnum === null || FxEvent[targetEnum!] === 'NONE') { continue; }
@@ -163,7 +165,7 @@ export class GameEventT implements flatbuffers.IGeneratedObject {
 constructor(
   public serverTick: number = 0,
   public eventsType: (FxEvent)[] = [],
-  public events: (HitConfirmedFxT|KillFeedFxT|NearMissFxT|OverheatFxT|PickupSpawnedFxT|PickupTakenFxT|ProjectileImpactFxT|ProjectileRemoveFxT|ProjectileSpawnFxT|ReloadFxT|ShotFiredFxT|ShotTraceFxT|VentFxT)[] = []
+  public events: (AbilityUsedFxT|DamageTakenFxT|HitConfirmedFxT|KillFeedFxT|NearMissFxT|OverheatFxT|PickupSpawnedFxT|PickupTakenFxT|ProjectileImpactFxT|ProjectileRemoveFxT|ProjectileSpawnFxT|ReloadFxT|ShotFiredFxT|ShotTraceFxT|VentFxT)[] = []
 ){}
 
 

@@ -18,6 +18,7 @@ import {
   SNAPSHOT_MASK_PLAYER_FLAGS,
   SNAPSHOT_MASK_WEAPON_HEAT_Q,
   SNAPSHOT_MASK_LOADOUT_BITS,
+  SNAPSHOT_MASK_GRAPPLE,
   type StateSnapshot,
   type StateSnapshotDelta
 } from '../../src/net/protocol';
@@ -305,12 +306,16 @@ describe('SnapshotDecoder', () => {
         SNAPSHOT_MASK_VIEW_PITCH_Q |
         SNAPSHOT_MASK_PLAYER_FLAGS |
         SNAPSHOT_MASK_WEAPON_HEAT_Q |
-        SNAPSHOT_MASK_LOADOUT_BITS,
+        SNAPSHOT_MASK_LOADOUT_BITS |
+        SNAPSHOT_MASK_GRAPPLE,
       viewYawQ: 123,
       viewPitchQ: -456,
       playerFlags: 7,
       weaponHeatQ: 321,
       loadoutBits: 9,
+      grappleXQ: 100,
+      grappleYQ: -200,
+      grappleZQ: 300,
       clientId: 'client-1'
     };
 
@@ -335,6 +340,9 @@ describe('SnapshotDecoder', () => {
       playerFlags: 7,
       weaponHeatQ: 321,
       loadoutBits: 9,
+      grappleXQ: 100,
+      grappleYQ: -200,
+      grappleZQ: 300,
       clientId: 'client-1'
     });
   });
@@ -347,7 +355,10 @@ describe('SnapshotDecoder', () => {
       viewPitchQ: -20,
       playerFlags: 3,
       weaponHeatQ: 7,
-      loadoutBits: 5
+      loadoutBits: 5,
+      grappleXQ: 7,
+      grappleYQ: 8,
+      grappleZQ: 9
     };
     decoder.apply(baseWithView);
 
@@ -385,6 +396,9 @@ describe('SnapshotDecoder', () => {
       playerFlags: 3,
       weaponHeatQ: 7,
       loadoutBits: 5,
+      grappleXQ: 7,
+      grappleYQ: 8,
+      grappleZQ: 9,
       clientId: 'client-1'
     });
   });

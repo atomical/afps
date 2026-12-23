@@ -15,6 +15,7 @@ import type { PlayerProfile } from '../net/protocol';
 import { decodePitchQ, decodeYawQ } from '../net/quantization';
 import { SIM_CONFIG, resolveCrouchHeight, resolvePlayerHeight } from '../sim/config';
 import { resolveWeaponModelSpec as resolveWeaponVisualSpec } from '../weapons/model_catalog';
+import { extendShirtHem } from './shirt_hem';
 import { createAvatarRig, type AvatarRig } from './avatar_rig';
 import { resolveGripPose, resolveGripProfile } from './hand_grip';
 
@@ -67,6 +68,8 @@ type RemoteAvatar = {
   shieldBlend?: number;
   handGripBones?: HandGripBoneBinding[];
   loadoutBits?: number;
+  /** Where the grapple rope is attached, or null without one. */
+  grapple?: { x: number; y: number; z: number } | null;
   adsBlend?: number;
   sprintBlend?: number;
   reloadBlend?: number;
@@ -105,6 +108,18 @@ type HandGripBoneBinding = {
   triggerDelta?: QuaternionTuple;
 };
 
+export interface AvatarFootstep {
+  clientId: string;
+  position: { x: number; y: number; z: number };
+  gait: 'walk' | 'sprint' | 'crouch';
+}
+
+export interface AvatarRope {
+  clientId: string;
+  hand: { x: number; y: number; z: number };
+  anchor: { x: number; y: number; z: number };
+}
+
 export interface RemoteAvatarManager {
   upsertSnapshot: (snapshot: NetworkSnapshot, nowMs?: number) => void;
   setLocalClientId: (clientId: string | null) => void;
@@ -117,6 +132,10 @@ export interface RemoteAvatarManager {
   setAimDebugEnabled: (enabled: boolean) => void;
   update: (deltaSeconds: number) => void;
   prune: (nowMs?: number) => void;
+  /** Takes a player who left out of the scene. */
+  remove: (clientId: string) => void;
+  /** Grapple ropes as they should be drawn, from the hands as posed by the last update. */
+  listRopes: () => AvatarRope[];
   listAvatars: () => Array<{
     id: string;
     position?: { x: number; y: number; z: number };
@@ -151,6 +170,9 @@ const PLAYER_FLAG_RELOAD = 1 << 2;
 const PLAYER_FLAG_SHIELD = 1 << 3;
 const PLAYER_FLAG_OVERHEAT = 1 << 4;
 const PLAYER_FLAG_CROUCHED = 1 << 5;
+const PLAYER_FLAG_GRAPPLING = 1 << 6;
+const GRAPPLE_STEP_METERS = 0.01;
+const ROPE_HAND_OFFSET_Y = 1.1;
 const ADS_BLEND_SPEED = 12;
 const SPRINT_BLEND_SPEED = 10;
 const RELOAD_BLEND_SPEED = 8;
@@ -227,10 +249,12 @@ const weaponScaleForSlot = (slot: number) => {
 
 export const createRemoteAvatarManager = ({
   three,
-  scene
+  scene,
+  onFootstep
 }: {
   three: ThreeLike;
   scene: SceneLike;
+  onFootstep?: (step: AvatarFootstep) => void;
 }): RemoteAvatarManager => {
   const avatars = new Map<string, RemoteAvatar>();
   const profiles = new Map<string, PlayerProfile>();
@@ -1336,6 +1360,16 @@ export const createRemoteAvatarManager = ({
     }
   };
 
+  const resolveGait = (avatar: RemoteAvatar): AvatarFootstep['gait'] => {
+    const flags = avatar.playerFlags ?? 0;
+    if (flags & PLAYER_FLAG_CROUCHED) {
+      return 'crouch';
+    }
+    // The flag only says the key is held; the speed says whether it had an effect.
+    const speed = Math.hypot(avatar.velocity?.x ?? 0, avatar.velocity?.y ?? 0);
+    return flags & PLAYER_FLAG_SPRINT && speed > SIM_CONFIG.moveSpeed * 1.1 ? 'sprint' : 'walk';
+  };
+
   const applyRiggedModel = (
     current: RemoteAvatar,
     model: { root: Object3DLike; animations: unknown[] },
@@ -1362,7 +1396,11 @@ export const createRemoteAvatarManager = ({
     current.groundOffsetY = computeGroundOffset(model.root);
     ensureRootBaseScale(current);
     current.shield = undefined;
-    current.rig = createAvatarRig(model.root as unknown as Object3D, model.animations) ?? undefined;
+    extendShirtHem(model.root as unknown as Object3D);
+    current.rig =
+      createAvatarRig(model.root as unknown as Object3D, model.animations, (position) =>
+        onFootstep?.({ clientId: current.id, position, gait: resolveGait(current) })
+      ) ?? undefined;
     updateHandGripBindings(current);
     equipRigWeapon(current);
     if (!current.rig) {
@@ -1414,6 +1452,15 @@ export const createRemoteAvatarManager = ({
       avatar.crouchBlend = (snapshot.playerFlags & PLAYER_FLAG_CROUCHED) !== 0 ? 1 : 0;
     }
     avatar.loadoutBits = snapshot.loadoutBits;
+    // Sim axes are z-up.
+    avatar.grapple =
+      snapshot.playerFlags & PLAYER_FLAG_GRAPPLING
+        ? {
+            x: (snapshot.grappleXQ ?? 0) * GRAPPLE_STEP_METERS,
+            y: (snapshot.grappleZQ ?? 0) * GRAPPLE_STEP_METERS,
+            z: (snapshot.grappleYQ ?? 0) * GRAPPLE_STEP_METERS
+          }
+        : null;
     updateWeapon(avatar, slot);
     applyAvatarRootPosition(avatar);
     applyDeathPose(avatar);
@@ -1770,7 +1817,8 @@ export const createRemoteAvatarManager = ({
         reload: avatar.reloadBlend ?? 0,
         overheat: avatar.overheatBlend ?? 0,
         recoilPitch: avatar.recoilPitch ?? 0,
-        recoilYaw: avatar.recoilYaw ?? 0
+        recoilYaw: avatar.recoilYaw ?? 0,
+        grapple: avatar.grapple
       });
       applyHandGripPose(avatar);
     }
@@ -1816,14 +1864,43 @@ export const createRemoteAvatarManager = ({
     }
   };
 
+  const remove = (clientId: string) => {
+    const avatar = avatars.get(clientId);
+    if (avatar) {
+      removeAvatar(avatar);
+    }
+    avatars.delete(clientId);
+    profiles.delete(clientId);
+  };
+
+  const listRopes = () => {
+    const ropes: AvatarRope[] = [];
+    for (const avatar of avatars.values()) {
+      if (!avatar.grapple || avatar.id === localClientId || (avatar.health ?? 100) <= DEAD_HEALTH_EPSILON) {
+        continue;
+      }
+      const hand = avatar.rig?.leftHand;
+      let point = {
+        x: avatar.simPosX ?? 0,
+        y: (avatar.simPosZ ?? 0) + ROPE_HAND_OFFSET_Y,
+        z: avatar.simPosY ?? 0
+      };
+      if (hand) {
+        hand.updateWorldMatrix(true, false);
+        const [x, y, z] = hand.matrixWorld.elements.slice(12, 15) as [number, number, number];
+        point = { x, y, z };
+      }
+      ropes.push({ clientId: avatar.id, hand: point, anchor: avatar.grapple });
+    }
+    return ropes;
+  };
+
   const prune = (nowMs = performance.now()) => {
     for (const [id, avatar] of avatars.entries()) {
       if (nowMs - avatar.lastSeenMs <= STALE_MS) {
         continue;
       }
-      removeAvatar(avatar);
-      avatars.delete(id);
-      profiles.delete(id);
+      remove(id);
     }
   };
 
@@ -1890,6 +1967,8 @@ export const createRemoteAvatarManager = ({
     setAimDebugEnabled,
     update,
     prune,
+    remove,
+    listRopes,
     listAvatars,
     getDebugInfo,
     dispose

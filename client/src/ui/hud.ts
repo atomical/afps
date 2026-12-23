@@ -1,3 +1,6 @@
+const HIT_MARKER_MS = 120;
+const KILL_MARKER_MS = 450;
+
 export type HudLockState = 'locked' | 'unlocked' | 'unsupported' | 'reconnecting';
 
 export interface HudOverlay {
@@ -15,7 +18,7 @@ export interface HudOverlay {
     shieldTimer?: number;
     shieldActive?: boolean;
   }) => void;
-  triggerHitmarker: (killed?: boolean) => void;
+  triggerHitmarker: (killed?: boolean, shielded?: boolean) => void;
   dispose: () => void;
 }
 
@@ -202,16 +205,20 @@ export const createHudOverlay = (doc: Document, containerId = 'app'): HudOverlay
   };
 
   let hitmarkerTimeout = 0;
-  const triggerHitmarker = (killed?: boolean) => {
+  const triggerHitmarker = (killed?: boolean, shielded?: boolean) => {
+    if (hitmarker.classList.contains('is-kill') && !killed) {
+      return; // a stray later hit must not cut a kill short
+    }
     if (hitmarkerTimeout) {
       win.clearTimeout(hitmarkerTimeout);
     }
     hitmarker.classList.add('is-active');
     hitmarker.classList.toggle('is-kill', Boolean(killed));
+    hitmarker.classList.toggle('is-shielded', Boolean(shielded) && !killed);
     hitmarkerTimeout = win.setTimeout(() => {
-      hitmarker.classList.remove('is-active', 'is-kill');
+      hitmarker.classList.remove('is-active', 'is-kill', 'is-shielded');
       hitmarkerTimeout = 0;
-    }, 120);
+    }, killed ? KILL_MARKER_MS : HIT_MARKER_MS);
   };
 
   const dispose = () => {

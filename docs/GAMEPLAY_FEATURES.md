@@ -137,6 +137,18 @@ Sources: `server/src/tick.cpp`, `client/src/main.ts`, `client/src/app.ts`, `docs
 
 Sources: `server/src/combat.cpp`, `server/src/tick.cpp`, `client/src/ui/hud.ts`, `client/src/ui/scoreboard.ts`
 
+## Combat Feedback
+
+- Taking damage shows a red mark on the side it came from, in steps of 45 degrees. It turns with the view and fades in 1.2 seconds. Damage reduced by a shield shows a blue mark and a ringing sound instead.
+- At 30 health or less the screen edge darkens red and a heartbeat plays once. It can play again after health has been above 45.
+- A kill has its own two-note sound and a larger marker that stays for 0.45 seconds. A hit on a shield has a blue marker.
+- Other players' footsteps come from their feet as they touch the ground: a walk carries 18 m, a sprint 28 m and a crouch walk 6 m. At most 8 play at once, and a step is dropped when 4 louder ones are playing.
+- Near misses are heard from the side the shot passes, towards the shooter.
+- Grapple ropes, dashes and shockwaves are visible to everyone. The shockwave bubble grows to the real blast radius.
+- The kill cam replays ropes, dashes, shockwaves and footsteps. It does not replay damage marks, hurt sounds, the low-health warning or hit and kill confirmations.
+
+Sources: `client/src/ui/damage_feedback.ts`, `client/src/audio/footsteps.ts`, `client/src/audio/near_miss.ts`, `client/src/audio/feedback_sfx.ts`, `client/src/players/ability_fx.ts`, `server/src/damage_direction.h`
+
 ## Kill Cam
 
 - 0.5 seconds after a death, the client replays about the last 2 seconds before the kill, and 0.5 seconds after it, through the killer's eyes. It ends at the respawn, which keeps its normal 3 second timing.

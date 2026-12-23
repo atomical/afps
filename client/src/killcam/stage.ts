@@ -1,9 +1,18 @@
+import { createFootsteps } from '../audio/footsteps';
 import type { AudioManager } from '../audio/manager';
 import type { CharacterCatalog } from '../characters/catalog';
 import { resolveViewmodelScale } from '../environment/viewmodel_fov';
 import { loadWeaponViewmodel } from '../environment/weapon_viewmodel';
 import type { PlayerProfile, StateSnapshot } from '../net/protocol';
 import { decodePitchQ, decodeYawQ } from '../net/quantization';
+import {
+  FIRST_PERSON_ROPE_HAND,
+  createAbilityFx,
+  offsetFromView,
+  playAbility,
+  type AbilityFx,
+  type Rope
+} from '../players/ability_fx';
 import { createRemoteAvatarManager } from '../players/remote_avatars';
 import { SIM_CONFIG, resolveEyeHeight } from '../sim/config';
 import type { CameraLike, Object3DLike, SceneLike, ThreeLike, ViewOverride } from '../types';
@@ -21,6 +30,7 @@ import { createReplayFx, type ReplayFx } from './replay_fx';
 
 const PLAYER_FLAG_ADS = 1 << 0;
 const PLAYER_FLAG_CROUCHED = 1 << 5;
+const PLAYER_FLAG_GRAPPLING = 1 << 6;
 const EYE_HEIGHT = resolveEyeHeight(SIM_CONFIG);
 const CROUCH_EYE_HEIGHT = resolveEyeHeight(SIM_CONFIG, EYE_HEIGHT, true);
 const CROUCH_BLEND_SPEED = 14;
@@ -73,10 +83,10 @@ export const createReplayStage = ({
   liveObjects
 }: ReplayStageOptions) => {
   const layer = new three.Object3D!() as SceneLike;
-  const avatars = createRemoteAvatarManager({ three, scene: layer });
   const viewmodelMount = new three.Object3D!();
   const viewmodels = new Map<string, Object3DLike | null>();
   let fx: ReplayFx | null = null;
+  let abilityFx: AbilityFx | null = null;
   let clip: KillClip | null = null;
   let lastTick = 0;
   let eyeHeight = EYE_HEIGHT;
@@ -90,6 +100,17 @@ export const createReplayStage = ({
     viewmodel: null,
     hidden: liveObjects
   };
+  let renderedAtMs = 0;
+  // The killer has no body here, so theirs are the only steps missing.
+  const footsteps = createFootsteps({
+    play: (key, position, options) => audio.playPositional(key, position, options),
+    getListener: () => view.position
+  });
+  const avatars = createRemoteAvatarManager({
+    three,
+    scene: layer,
+    onFootstep: (step) => footsteps.step(step, renderedAtMs)
+  });
 
   const park = (snapshot: StateSnapshot, nowMs: number) => {
     avatars.upsertSnapshot({ ...snapshot, serverTick: 0, posZ: PARKED_HEIGHT, health: 100 }, nowMs);
@@ -126,22 +147,26 @@ export const createReplayStage = ({
     z: pose.posY
   });
 
-  const killerMuzzle = (): Vec3 => {
-    const forward = viewDirection(view.yaw, view.pitch);
-    const right = { x: Math.cos(view.yaw), y: 0, z: Math.sin(view.yaw) };
-    const up = {
-      x: right.y * forward.z - right.z * forward.y,
-      y: right.z * forward.x - right.x * forward.z,
-      z: right.x * forward.y - right.y * forward.x
-    };
-    const { forward: f } = KILLER_MUZZLE;
-    const r = KILLER_MUZZLE.right * viewmodelScale;
-    const u = KILLER_MUZZLE.up * viewmodelScale;
-    return {
-      x: view.position.x + right.x * r + up.x * u + forward.x * f,
-      y: view.position.y + right.y * r + up.y * u + forward.y * f,
-      z: view.position.z + right.z * r + up.z * u + forward.z * f
-    };
+  const killerMuzzle = (): Vec3 =>
+    offsetFromView(view.position, view.yaw, view.pitch, {
+      right: KILLER_MUZZLE.right * viewmodelScale,
+      up: KILLER_MUZZLE.up * viewmodelScale,
+      forward: KILLER_MUZZLE.forward
+    });
+
+  const drawRopes = (killer: StateSnapshot) => {
+    const ropes: Rope[] = avatars.listRopes();
+    if ((killer.playerFlags & PLAYER_FLAG_GRAPPLING) !== 0) {
+      ropes.push({
+        hand: offsetFromView(view.position, view.yaw, view.pitch, FIRST_PERSON_ROPE_HAND),
+        anchor: toThree({
+          x: (killer.grappleXQ ?? 0) * 0.01,
+          y: (killer.grappleYQ ?? 0) * 0.01,
+          z: (killer.grappleZQ ?? 0) * 0.01
+        })
+      });
+    }
+    abilityFx?.setRopes(ropes);
   };
 
   const playShot = (current: KillClip, shot: ReplayShot) => {
@@ -192,6 +217,12 @@ export const createReplayStage = ({
     for (const shot of current.shots) {
       if (shot.tick > from && shot.tick <= tick) {
         playShot(current, shot);
+      }
+    }
+    for (const use of current.abilities) {
+      if (abilityFx && use.tick > from && use.tick <= tick) {
+        const isKiller = use.playerId === current.kill.killerId;
+        playAbility(abilityFx, audio, { ...use, position: toThree(use.position) }, isKiller);
       }
     }
     for (const impact of current.impacts) {
@@ -259,10 +290,13 @@ export const createReplayStage = ({
     }
     // While the last frame is held, bodies stand still but flashes and tracers still burn out.
     const isHeld = tick === lastTick;
+    renderedAtMs = nowMs;
     fx?.update(deltaSeconds);
+    abilityFx?.update(deltaSeconds);
     playFx(current, tick);
     lastTick = tick;
     avatars.update(isHeld ? 0 : deltaSeconds);
+    drawRopes(killer);
     return view;
   };
 
@@ -275,6 +309,7 @@ export const createReplayStage = ({
     }
     clip = null;
     fx?.clear();
+    abilityFx?.clear();
     showViewmodel(null);
     scene.remove?.(layer);
   };
@@ -290,6 +325,7 @@ export const createReplayStage = ({
     start: (next: KillClip) => {
       clip = next;
       fx ??= createReplayFx(three, layer);
+      abilityFx ??= createAbilityFx(three, layer);
       lastTick = next.startTick;
       scene.add(layer);
     },

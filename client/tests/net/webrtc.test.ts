@@ -20,6 +20,7 @@ import { HitConfirmedFxT } from '../../src/net/fbs/afps/protocol/hit-confirmed-f
 import { MatchStandingT } from '../../src/net/fbs/afps/protocol/match-standing';
 import { MatchStateT } from '../../src/net/fbs/afps/protocol/match-state';
 import { Ping } from '../../src/net/fbs/afps/protocol/ping';
+import { PlayerLeftT } from '../../src/net/fbs/afps/protocol/player-left';
 import { PlayerProfile } from '../../src/net/fbs/afps/protocol/player-profile';
 import { Pong } from '../../src/net/fbs/afps/protocol/pong';
 import { ReloadFxT } from '../../src/net/fbs/afps/protocol/reload-fx';
@@ -125,7 +126,10 @@ const buildStateSnapshot = (snapshot: {
     snapshot.viewPitchQ ?? 0,
     snapshot.playerFlags ?? 0,
     snapshot.weaponHeatQ ?? 0,
-    snapshot.loadoutBits ?? 0
+    snapshot.loadoutBits ?? 0,
+    0,
+    0,
+    0
   );
   builder.finish(offset);
   return encodeEnvelope(MessageType.StateSnapshot, builder.asUint8Array(), msgSeq, 0);
@@ -180,7 +184,10 @@ const buildStateSnapshotDelta = (delta: {
     delta.viewPitchQ ?? 0,
     delta.playerFlags ?? 0,
     delta.weaponHeatQ ?? 0,
-    delta.loadoutBits ?? 0
+    delta.loadoutBits ?? 0,
+    0,
+    0,
+    0
   );
   builder.finish(offset);
   return encodeEnvelope(MessageType.StateSnapshotDelta, builder.asUint8Array(), msgSeq, 0);
@@ -553,7 +560,10 @@ describe('webrtc connector', () => {
       viewPitchQ: 0,
       playerFlags: 0,
       weaponHeatQ: 0,
-      loadoutBits: 0
+      loadoutBits: 0,
+      grappleXQ: 0,
+      grappleYQ: 0,
+      grappleZQ: 0
     };
     unreliable.emitMessage(buildStateSnapshot(snapshot));
 
@@ -591,6 +601,9 @@ describe('webrtc connector', () => {
       playerFlags: 0,
       weaponHeatQ: 0,
       loadoutBits: 0,
+      grappleXQ: 0,
+      grappleYQ: 0,
+      grappleZQ: 0,
       clientId: undefined
     });
     session.close();
@@ -635,11 +648,12 @@ describe('webrtc connector', () => {
     session.close();
   });
 
-  it('forwards player profiles from reliable channel', async () => {
+  it('forwards player profiles and leavers from reliable channel', async () => {
     vi.useFakeTimers();
     const signaling = new FakeSignalingClient();
     const rtcFactory = new FakePeerConnectionFactory();
     const onPlayerProfile = vi.fn();
+    const onPlayerLeft = vi.fn();
     const connector = createWebRtcConnector({
       signaling,
       rtcFactory,
@@ -647,7 +661,8 @@ describe('webrtc connector', () => {
       pollIntervalMs: 100,
       connectTimeoutMs: 1000,
       timers: createTimers(),
-      onPlayerProfile
+      onPlayerProfile,
+      onPlayerLeft
     });
 
     const connectPromise = connector.connect();
@@ -672,6 +687,12 @@ describe('webrtc connector', () => {
       nickname: 'Ada',
       characterId: 'casual-a'
     });
+
+    const left = new flatbuffers.Builder(64);
+    left.finish(new PlayerLeftT('client-1').pack(left));
+    expect(onPlayerLeft).not.toHaveBeenCalled();
+    reliable.emitMessage(encodeEnvelope(MessageType.PlayerLeft, left.asUint8Array(), 3, 0));
+    expect(onPlayerLeft).toHaveBeenCalledWith('client-1');
     vi.useRealTimers();
   });
 
@@ -981,7 +1002,10 @@ describe('webrtc connector', () => {
       viewPitchQ: 0,
       playerFlags: 0,
       weaponHeatQ: 0,
-      loadoutBits: 0
+      loadoutBits: 0,
+      grappleXQ: 0,
+      grappleYQ: 0,
+      grappleZQ: 0
     };
     unreliable.emitMessage(buildStateSnapshot(snapshot));
     expect(onSnapshot).toHaveBeenCalledWith(snapshot);
@@ -1024,7 +1048,7 @@ describe('webrtc connector', () => {
     expect(onGameEvent).toHaveBeenCalledWith({
       type: 'GameEventBatch',
       serverTick: 0,
-      events: [{ type: 'HitConfirmedFx', targetId: 'target', damage: 5.5, killed: true }]
+      events: [{ type: 'HitConfirmedFx', targetId: 'target', damage: 5.5, killed: true, shielded: false }]
     });
     session.close();
     vi.useRealTimers();
@@ -1064,7 +1088,7 @@ describe('webrtc connector', () => {
     expect(onGameEvent).toHaveBeenCalledWith({
       type: 'GameEventBatch',
       serverTick: 0,
-      events: [{ type: 'HitConfirmedFx', targetId: 'target', damage: 5.5, killed: true }]
+      events: [{ type: 'HitConfirmedFx', targetId: 'target', damage: 5.5, killed: true, shielded: false }]
     });
     session.close();
     vi.useRealTimers();
@@ -1105,7 +1129,7 @@ describe('webrtc connector', () => {
       type: 'GameEventBatch',
       serverTick: 0,
       events: [
-        { type: 'ShotFiredFx', shooterId: 'shooter', weaponSlot: 0, shotSeq: 10, dryFire: false },
+        { type: 'ShotFiredFx', shooterId: 'shooter', weaponSlot: 0, shotSeq: 10, dryFire: false, clientShotSeq: -1 },
         { type: 'ReloadFx', shooterId: 'shooter', weaponSlot: 0 }
       ]
     });

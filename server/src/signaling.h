@@ -90,6 +90,9 @@ struct SignalingConfig {
   // how long each may take.
   int max_pending_connections = 4;
   std::chrono::seconds handshake_timeout = std::chrono::seconds(30);
+  // A joined player who sends nothing for this long is gone. Clients send at least one message per
+  // second, even from a background tab, and give up on a silent server after 4 s themselves.
+  std::chrono::milliseconds silence_timeout = std::chrono::seconds(5);
 };
 
 template <typename T>
@@ -148,6 +151,7 @@ private:
           rate_limit_drops(config.rate_limit_drop_decay_per_second) {}
 
     std::chrono::steady_clock::time_point created_at = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point last_message_at = created_at;
     std::string id;
     std::string session;
     std::shared_ptr<RtcEchoPeer> peer;

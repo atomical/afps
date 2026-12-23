@@ -32,6 +32,6 @@ describe('hud state reducers', () => {
 
     expect(hud.setSensitivity).toHaveBeenCalledWith(0.003);
     expect(hud.setWeapon).toHaveBeenCalledWith(1, 'Launcher');
-    expect(hud.triggerHitmarker).toHaveBeenCalledWith(true);
+    expect(hud.triggerHitmarker).toHaveBeenCalledWith(true, undefined);
   });
 });

@@ -46,8 +46,13 @@ dryFire():boolean {
   return offset ? !!this.bb!.readInt8(this.bb_pos + offset) : false;
 }
 
+clientShotSeq():number {
+  const offset = this.bb!.__offset(this.bb_pos, 12);
+  return offset ? this.bb!.readInt32(this.bb_pos + offset) : -1;
+}
+
 static startShotFiredFx(builder:flatbuffers.Builder) {
-  builder.startObject(4);
+  builder.startObject(5);
 }
 
 static addShooterId(builder:flatbuffers.Builder, shooterIdOffset:flatbuffers.Offset) {
@@ -66,17 +71,22 @@ static addDryFire(builder:flatbuffers.Builder, dryFire:boolean) {
   builder.addFieldInt8(3, +dryFire, +false);
 }
 
+static addClientShotSeq(builder:flatbuffers.Builder, clientShotSeq:number) {
+  builder.addFieldInt32(4, clientShotSeq, -1);
+}
+
 static endShotFiredFx(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createShotFiredFx(builder:flatbuffers.Builder, shooterIdOffset:flatbuffers.Offset, weaponSlot:number, shotSeq:number, dryFire:boolean):flatbuffers.Offset {
+static createShotFiredFx(builder:flatbuffers.Builder, shooterIdOffset:flatbuffers.Offset, weaponSlot:number, shotSeq:number, dryFire:boolean, clientShotSeq:number):flatbuffers.Offset {
   ShotFiredFx.startShotFiredFx(builder);
   ShotFiredFx.addShooterId(builder, shooterIdOffset);
   ShotFiredFx.addWeaponSlot(builder, weaponSlot);
   ShotFiredFx.addShotSeq(builder, shotSeq);
   ShotFiredFx.addDryFire(builder, dryFire);
+  ShotFiredFx.addClientShotSeq(builder, clientShotSeq);
   return ShotFiredFx.endShotFiredFx(builder);
 }
 
@@ -85,7 +95,8 @@ unpack(): ShotFiredFxT {
     this.shooterId(),
     this.weaponSlot(),
     this.shotSeq(),
-    this.dryFire()
+    this.dryFire(),
+    this.clientShotSeq()
   );
 }
 
@@ -95,6 +106,7 @@ unpackTo(_o: ShotFiredFxT): void {
   _o.weaponSlot = this.weaponSlot();
   _o.shotSeq = this.shotSeq();
   _o.dryFire = this.dryFire();
+  _o.clientShotSeq = this.clientShotSeq();
 }
 }
 
@@ -103,7 +115,8 @@ constructor(
   public shooterId: string|Uint8Array|null = null,
   public weaponSlot: number = 0,
   public shotSeq: number = 0,
-  public dryFire: boolean = false
+  public dryFire: boolean = false,
+  public clientShotSeq: number = -1
 ){}
 
 
@@ -114,7 +127,8 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
     shooterId,
     this.weaponSlot,
     this.shotSeq,
-    this.dryFire
+    this.dryFire,
+    this.clientShotSeq
   );
 }
 }

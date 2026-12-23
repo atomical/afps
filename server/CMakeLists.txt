@@ -128,6 +128,7 @@ set(AFPS_SERVER_TEST_SOURCES
   tests/test_shared_sim.cpp
   tests/test_snapshot_bandwidth.cpp
   tests/test_spawn_points.cpp
+  tests/test_spread.cpp
   tests/test_tick.cpp
   tests/test_world_collision_mesh.cpp
   tests/test_world_hit.cpp

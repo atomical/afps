@@ -47,7 +47,7 @@ void WriteU32(uint8_t *data, uint32_t value) {
 
 bool IsValidMessageType(uint16_t value) {
   return value >= static_cast<uint16_t>(MessageType::ClientHello) &&
-         value <= static_cast<uint16_t>(MessageType::MatchState);
+         value <= static_cast<uint16_t>(MessageType::PlayerLeft);
 }
 
 template <typename T>
@@ -428,7 +428,8 @@ std::vector<uint8_t> BuildGameEventBatch(const GameEventBatch &event, uint32_t m
                 shooter_id,
                 typed.weapon_slot,
                 typed.shot_seq,
-                typed.dry_fire);
+                typed.dry_fire,
+                typed.client_shot_seq);
             types.push_back(afps::protocol::FxEvent::ShotFiredFx);
             payloads.push_back(offset.Union());
             return;
@@ -527,7 +528,8 @@ std::vector<uint8_t> BuildGameEventBatch(const GameEventBatch &event, uint32_t m
                 builder,
                 target_id,
                 typed.damage,
-                typed.killed);
+                typed.killed,
+                typed.shielded);
             types.push_back(afps::protocol::FxEvent::HitConfirmedFx);
             payloads.push_back(offset.Union());
             return;
@@ -626,6 +628,27 @@ std::vector<uint8_t> BuildGameEventBatch(const GameEventBatch &event, uint32_t m
             payloads.push_back(offset.Union());
             return;
           }
+
+          if constexpr (std::is_same_v<T, DamageTakenFx>) {
+            const auto offset = afps::protocol::CreateDamageTakenFx(builder, typed.damage, typed.direction,
+                                                                    typed.shielded);
+            types.push_back(afps::protocol::FxEvent::DamageTakenFx);
+            payloads.push_back(offset.Union());
+            return;
+          }
+
+          if constexpr (std::is_same_v<T, AbilityUsedFx>) {
+            if (typed.player_id.empty()) {
+              return;
+            }
+            const auto player_id = builder.CreateString(typed.player_id);
+            const auto offset = afps::protocol::CreateAbilityUsedFx(
+                builder, player_id, static_cast<afps::protocol::AbilityKind>(typed.ability), typed.pos_x_q,
+                typed.pos_y_q, typed.pos_z_q, typed.dir_yaw_q);
+            types.push_back(afps::protocol::FxEvent::AbilityUsedFx);
+            payloads.push_back(offset.Union());
+            return;
+          }
         },
         entry);
   }
@@ -666,7 +689,10 @@ std::vector<uint8_t> BuildStateSnapshot(const StateSnapshot &snapshot, uint32_t 
       snapshot.view_pitch_q,
       snapshot.player_flags,
       snapshot.weapon_heat_q,
-      snapshot.loadout_bits);
+      snapshot.loadout_bits,
+      snapshot.grapple_x_q,
+      snapshot.grapple_y_q,
+      snapshot.grapple_z_q);
   builder.Finish(offset);
   return EncodeEnvelope(MessageType::StateSnapshot, builder.GetBufferPointer(), builder.GetSize(), msg_seq,
                         server_seq_ack);
@@ -699,7 +725,10 @@ std::vector<uint8_t> BuildStateSnapshotDelta(const StateSnapshotDelta &delta, ui
       delta.view_pitch_q,
       delta.player_flags,
       delta.weapon_heat_q,
-      delta.loadout_bits);
+      delta.loadout_bits,
+      delta.grapple_x_q,
+      delta.grapple_y_q,
+      delta.grapple_z_q);
   builder.Finish(offset);
   return EncodeEnvelope(MessageType::StateSnapshotDelta, builder.GetBufferPointer(), builder.GetSize(), msg_seq,
                         server_seq_ack);
@@ -734,5 +763,13 @@ std::vector<uint8_t> BuildMatchState(const MatchState &state, uint32_t msg_seq, 
       state.short_handed, static_cast<afps::protocol::MatchEndReason>(state.end_reason),
       standings_offset));
   return EncodeEnvelope(MessageType::MatchState, builder.GetBufferPointer(), builder.GetSize(), msg_seq,
+                        server_seq_ack);
+}
+
+std::vector<uint8_t> BuildPlayerLeft(const std::string &client_id, uint32_t msg_seq, uint32_t server_seq_ack) {
+  flatbuffers::FlatBufferBuilder builder(64);
+  const auto id = builder.CreateString(client_id);
+  builder.Finish(afps::protocol::CreatePlayerLeft(builder, id));
+  return EncodeEnvelope(MessageType::PlayerLeft, builder.GetBufferPointer(), builder.GetSize(), msg_seq,
                         server_seq_ack);
 }
