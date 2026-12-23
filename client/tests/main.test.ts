@@ -25,6 +25,8 @@ const appInstance = {
     beforeRenderHook = hook;
   }),
   getPlayerPose: vi.fn().mockReturnValue({ posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0 }),
+  getSurfaceHeight: vi.fn().mockReturnValue(0),
+  getViewmodelMuzzle: vi.fn().mockReturnValue({ x: 0.4, y: 1.3, z: -1 }),
   recordInput: vi.fn(),
   recordWeaponFired: vi.fn(),
   spawnProjectileVfx: vi.fn(),
@@ -2576,3 +2578,56 @@ describe('main entry', () => {
     });
   });
 });
+    it('starts the local flash and tracer at the gun and leaves remote ones at the shot', async () => {
+      const { config } = await connectSession();
+      const muzzle = { x: 0.4, y: 1.3, z: -1 };
+      appInstance.getViewmodelMuzzle.mockReturnValue(muzzle);
+      const fire = (shooterId: string, shotSeq: number) => {
+        config.onGameEvent({
+          type: 'GameEventBatch',
+          serverTick: 0,
+          events: [
+            { type: 'ShotFiredFx', shooterId, weaponSlot: 0, shotSeq, dryFire: false },
+            {
+              type: 'ShotTraceFx',
+              shooterId,
+              weaponSlot: 0,
+              shotSeq,
+              // Sim direction (0, -1, 0): straight ahead at yaw 0.
+              dirOctX: 0,
+              dirOctY: -32767,
+              hitDistQ: 1000,
+              hitKind: 1,
+              surfaceType: 0,
+              normalOctX: 0,
+              normalOctY: 32767,
+              showTracer: true,
+              hitPosXQ: 0,
+              hitPosYQ: -1000,
+              hitPosZQ: 160
+            }
+          ]
+        });
+        beforeRenderHook?.(0.016, 1000);
+      };
+
+      fire('conn', 1);
+      expect(appInstance.spawnMuzzleFlashVfx).toHaveBeenLastCalledWith(
+        expect.objectContaining({ position: muzzle, followViewmodel: true })
+      );
+      const tracer = appInstance.spawnTracerVfx.mock.calls.at(-1)?.[0] as {
+        origin: typeof muzzle;
+        dir: typeof muzzle;
+        length: number;
+      };
+      expect(tracer.origin).toEqual(muzzle);
+      expect(tracer.origin.x + tracer.dir.x * tracer.length).toBeCloseTo(0);
+      expect(tracer.origin.y + tracer.dir.y * tracer.length).toBeCloseTo(1.6);
+      expect(tracer.origin.z + tracer.dir.z * tracer.length).toBeCloseTo(-10);
+
+      fire('other', 1);
+      const remote = appInstance.spawnMuzzleFlashVfx.mock.calls.at(-1)?.[0] as { position: typeof muzzle };
+      expect(remote).toMatchObject({ followViewmodel: false });
+      expect(remote.position.z).toBeCloseTo(-0.2);
+    });
+

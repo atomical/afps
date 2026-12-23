@@ -204,6 +204,10 @@ export interface App {
     eyeHeight?: number;
   };
   ingestSnapshot: (snapshot: NetworkSnapshot, nowMs: number) => number;
+  /** Height of the roof or ground under a three-space position. */
+  getSurfaceHeight: (position: { x: number; y: number; z: number }) => number;
+  /** World position of the first-person gun's muzzle, or null while no gun model is shown. */
+  getViewmodelMuzzle: () => { x: number; y: number; z: number } | null;
   setSnapshotRate: (snapshotRate: number) => void;
   recordInput: (cmd: {
     inputSeq: number;
@@ -243,6 +247,7 @@ export interface App {
     size?: number;
     ttl?: number;
   }) => void;
+    followViewmodel?: boolean;
   spawnImpactVfx: (payload: {
     position: { x: number; y: number; z: number };
     normal: { x: number; y: number; z: number };

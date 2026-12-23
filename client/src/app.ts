@@ -5,6 +5,7 @@ import { SnapshotBuffer } from './net/snapshot_buffer';
 import { createProceduralCloudLayer, type ProceduralCloudLayer } from './environment/procedural_clouds';
 import { loadRetroUrbanMap, type LoadedRetroUrbanMap } from './environment/retro_urban_map';
 import { attachWeaponViewmodel, loadWeaponViewmodel } from './environment/weapon_viewmodel';
+import { findMuzzleLocal, viewmodelPointToWorld } from './environment/viewmodel_muzzle';
 import { SIM_CONFIG, resolveEyeHeight } from './sim/config';
 import { WEAPON_DEFS } from './weapons/config';
 import { generateDecalTexture, generateImpactTexture, generateMuzzleFlashTexture, hashString } from './rendering/procedural_textures';
@@ -128,6 +129,7 @@ type TimedMeshVfx = {
   mesh: AppState['cube'];
   ttl: number;
   seed: number;
+  followOffset?: { x: number; y: number; z: number } | null;
 };
 
 export const createApp = ({
@@ -480,6 +482,12 @@ export const createApp = ({
   let weaponViewmodelRoot: Object3DLike | null = null;
   let weaponViewmodelParent: Object3DLike | null = null;
   let weaponViewmodelToken = 0;
+  let weaponMuzzleLocal: { x: number; y: number; z: number } | null = null;
+  const muzzleScratch = three.Vector3 ? new three.Vector3() : null;
+  const getViewmodelMuzzle = () =>
+    weaponViewmodelRoot && weaponMuzzleLocal && muzzleScratch
+      ? viewmodelPointToWorld(camera, weaponViewmodelRoot, weaponMuzzleLocal, muzzleScratch)
+      : null;
   const createFallbackViewmodel = () => {
     const geometry = new three.BoxGeometry(0.32, 0.18, 0.8);
     const material = new three.MeshToonMaterial({ color: 0x2f2f2f, gradientMap: toonRamp });
@@ -522,6 +530,7 @@ export const createApp = ({
       disposeViewmodel(weaponViewmodelRoot);
       weaponViewmodelParent = attachWeaponViewmodel(scene, camera, nextRoot);
       weaponViewmodelRoot = nextRoot;
+      weaponMuzzleLocal = root && muzzleScratch ? findMuzzleLocal(root, muzzleScratch) : null;
       refreshViewmodelOutline();
     });
   };
@@ -868,6 +877,9 @@ export const createApp = ({
     normal: { x: number; y: number; z: number };
     surfaceType: number;
     seed: number;
+    vfx.followOffset = payload.followViewmodel
+      ? { x: safeDir.x * forwardOffset, y: safeDir.y * forwardOffset, z: safeDir.z * forwardOffset }
+      : null;
     size?: number;
     ttl?: number;
   }) => {
@@ -1097,6 +1109,21 @@ export const createApp = ({
     }
   };
 
+
+  const getSurfaceHeight = (position: { x: number; y: number; z: number }) =>
+    resolveSurfaceHeight(worldColliders, position.x, position.z, position.y);
+
+  const updateFollowingMuzzleFlashes = () => {
+    if (!muzzleFlashes.some((vfx) => vfx.followOffset)) {
+      return;
+    }
+    const muzzle = getViewmodelMuzzle();
+    for (const { mesh, followOffset } of muzzle ? muzzleFlashes : []) {
+      if (followOffset) {
+        mesh.position.set(muzzle!.x + followOffset.x, muzzle!.y + followOffset.y, muzzle!.z + followOffset.z);
+      }
+    }
+  };
   const renderFrame = (deltaSeconds: number, nowMs?: number) => {
     const now = nowMs ?? performance.now();
     const safeDelta = Math.max(0, deltaSeconds);
@@ -1199,6 +1226,7 @@ export const createApp = ({
     refreshOutlineFlash(now);
     if (composer) {
       composer.render();
+    updateFollowingMuzzleFlashes();
     } else {
       renderer.render(scene, camera);
     }
@@ -1243,6 +1271,8 @@ export const createApp = ({
     removeProjectileVfx,
     spawnTracerVfx,
     spawnMuzzleFlashVfx,
+    getSurfaceHeight,
+    getViewmodelMuzzle,
     spawnImpactVfx,
     spawnDecalVfx,
     getFxPoolStats,

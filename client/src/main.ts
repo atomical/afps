@@ -55,6 +55,7 @@ import { GameEventQueue } from './net/event_queue';
 import { loadFxSettings, saveFxSettings } from './rendering/fx_settings';
 import type { WebRtcSession } from './net/types';
 import { createPickupManager } from './pickups/manager';
+import { resolveViewmodelTracer } from './environment/viewmodel_muzzle';
 
 const three = {
   ...THREE,
@@ -2533,7 +2534,12 @@ const debugFxLog = (...args: unknown[]) => {
               } else {
                 audio.play(fireKey, { group: 'sfx', volume: baseVolume, playbackRate });
               }
-              if (fxSettings.muzzleFlash && muzzlePos && dir) {
+              // The traced muzzle is just in front of the eye; the shooter's own effects start at the
+              // gun on screen instead.
+              const isLocalShot = Boolean(localConnectionId) && event.shooterId === localConnectionId;
+              const viewmodelMuzzle = isLocalShot ? app.getViewmodelMuzzle() : null;
+              const flashPos = isLocalShot ? viewmodelMuzzle : muzzlePos;
+              if (fxSettings.muzzleFlash && flashPos && dir) {
                 const seed = (hashString(event.shooterId) ^ (event.shotSeq >>> 0)) >>> 0;
                 let size = weapon.kind === 'projectile' ? 0.42 : 0.34;
                 if (hasSuppressor) {
@@ -2545,7 +2551,7 @@ const debugFxLog = (...args: unknown[]) => {
                 if (hasOptic) {
                   size *= 0.95;
                 }
-                app.spawnMuzzleFlashVfx({ position: muzzlePos, dir, seed, size });
+                app.spawnMuzzleFlashVfx({ position: flashPos, dir, seed, size, followViewmodel: isLocalShot });
               }
               if (weapon.kind === 'hitscan' && trace && trace.showTracer && muzzlePos && fxSettings.tracers) {
                 let hitDistance = trace.hitDistance > 0 ? trace.hitDistance : weapon.range;
@@ -2567,11 +2573,16 @@ const debugFxLog = (...args: unknown[]) => {
                 } else if (hasCompensator) {
                   length *= 1.1;
                 }
-                app.spawnTracerVfx({
-                  origin: muzzlePos,
-                  dir: trace.dir,
-                  length
-                });
+                const fromGun = viewmodelMuzzle
+                  ? resolveViewmodelTracer(viewmodelMuzzle, advance(muzzlePos, trace.dir, length), trace.dir)
+                  : null;
+                if (fromGun || !viewmodelMuzzle) {
+                  app.spawnTracerVfx({
+                    origin: viewmodelMuzzle ?? muzzlePos,
+                    dir: fromGun?.dir ?? trace.dir,
+                    length: fromGun?.length ?? length
+                  });
+                }
               }
               if (dir && muzzlePos) {
                 spawnCasingFromShot(weapon, muzzlePos, dir, event.shooterId, event.shotSeq);

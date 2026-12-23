@@ -105,6 +105,7 @@ vi.mock('../src/weapons/config', () => ({
     ];
   })()
 }));
+import * as THREE from 'three';
 import { Euler, Vector3 } from 'three';
 import { createApp } from '../src/app';
 import { WEAPON_DEFS } from '../src/weapons/config';
@@ -1717,6 +1718,47 @@ describe('createApp', () => {
     expect(renderer.pixelRatio).toBe(1);
     expect(camera.aspect).toBe(2);
     expect(camera.updateProjectionMatrixCalls).toBe(1);
+  });
+
+  it('keeps the first-person flash on the gun while the player moves', async () => {
+    const root = new THREE.Group();
+    const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 1));
+    barrel.position.z = -0.5;
+    root.add(barrel);
+    root.position.set(0.4, -0.3, -0.5);
+    loadWeaponViewmodelMock.mockResolvedValue(root);
+    attachWeaponViewmodelMock.mockImplementation((_scene, camera: THREE.Camera, gun: THREE.Object3D) => {
+      camera.add(gun);
+      return camera;
+    });
+    const fake = createFakeThree();
+    const app = createApp({
+      three: { ...fake, Vector3: THREE.Vector3, PerspectiveCamera: THREE.PerspectiveCamera } as unknown as typeof fake,
+      canvas: document.createElement('canvas'),
+      width: 640,
+      height: 480,
+      devicePixelRatio: 1,
+      loadEnvironment: true
+    });
+    expect(app.getViewmodelMuzzle()).toBeNull();
+    await flushAsync();
+
+    app.renderFrame(0, 0);
+    const start = app.getViewmodelMuzzle()!;
+    const add = vi.spyOn(app.state.scene, 'add');
+    const flash = { position: start, dir: { x: 0, y: 0, z: -1 }, seed: 1 };
+    app.spawnMuzzleFlashVfx({ ...flash, followViewmodel: true });
+    app.spawnMuzzleFlashVfx(flash);
+    const [following, fixed] = add.mock.calls.map(([mesh]) => mesh as FakeMesh);
+    const fixedX = fixed!.position.x;
+
+    app.applyLookDelta(Math.PI / 2 / 0.002, 0);
+    app.renderFrame(0.001, 1);
+    const turned = app.getViewmodelMuzzle()!;
+    expect(Math.hypot(turned.x - start.x, turned.z - start.z)).toBeGreaterThan(0.5);
+    expect(following!.position.x).toBeCloseTo(turned.x, 5);
+    expect(fixed!.position.x).toBe(fixedX);
+    app.dispose();
   });
 
   it('disposes renderer resources', () => {
