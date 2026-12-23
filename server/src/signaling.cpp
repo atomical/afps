@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -16,6 +17,7 @@
 #ifdef AFPS_ENABLE_OPENSSL
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#include <openssl/rand.h>
 #endif
 
 namespace {
@@ -90,6 +92,22 @@ std::string EscapeJson(const std::string &value) {
         }
         break;
     }
+  }
+  return out;
+}
+
+// Tokens grant access to a session, so they must not come from a predictable generator.
+std::vector<unsigned char> RandomBytes(size_t count) {
+  std::vector<unsigned char> out(count);
+#ifdef AFPS_ENABLE_OPENSSL
+  if (RAND_bytes(out.data(), static_cast<int>(out.size())) == 1) {
+    return out;
+  }
+#endif
+  // Reads the operating system's random source on every supported platform.
+  std::random_device source;
+  for (auto &byte : out) {
+    byte = static_cast<unsigned char>(source() & 0xffu);
   }
   return out;
 }
@@ -247,8 +265,7 @@ std::string NormalizeCharacterId(const std::string &value,
 
 SignalingStore::SignalingStore(SignalingConfig config)
     : config_(std::move(config)),
-      input_limiter_(config_.input_max_tokens, config_.input_refill_per_second),
-      rng_(std::random_device{}()) {
+      input_limiter_(config_.input_max_tokens, config_.input_refill_per_second) {
   allowed_character_ids_ = BuildAllowedCharacterIds(config_.allowed_character_ids);
 }
 
@@ -337,10 +354,14 @@ SignalingResult<ConnectionOffer> SignalingStore::CreateConnection(const std::str
       return {false, std::nullopt, error};
     }
 
+    if (!HasPendingCapacityLocked(session_token)) {
+      return {false, std::nullopt, SignalingError::TooManyConnections};
+    }
+
     expires_at = sessions_.find(session_token)->second.expires_at;
   }
 
-  connection = std::make_shared<ConnectionState>();
+  connection = std::make_shared<ConnectionState>(config_);
   connection->id = GenerateToken(12);
   connection->session = session_token;
   connection->connection_nonce = GenerateToken(8);
@@ -382,6 +403,11 @@ SignalingResult<ConnectionOffer> SignalingStore::CreateConnection(const std::str
   // Publish only once the peer exists, because other threads may shut the connection down.
   {
     std::scoped_lock lock(mutex_);
+    // Checked again because requests for the same session run in parallel.
+    if (!HasPendingCapacityLocked(session_token)) {
+      reaper.removed.push_back(connection);
+      return {false, std::nullopt, SignalingError::TooManyConnections};
+    }
     connections_[connection->id] = connection;
   }
 
@@ -717,6 +743,16 @@ uint32_t SignalingStore::LastClientMessageSeq(const std::string &connection_id) 
   return connection->last_client_msg_seq;
 }
 
+bool SignalingStore::HasSession(const std::string &session_token) const {
+  std::scoped_lock lock(mutex_);
+  return sessions_.find(session_token) != sessions_.end();
+}
+
+bool SignalingStore::HasConnection(const std::string &connection_id) const {
+  std::scoped_lock lock(mutex_);
+  return connections_.find(connection_id) != connections_.end();
+}
+
 size_t SignalingStore::SessionCount() const {
   std::scoped_lock lock(mutex_);
   return sessions_.size();
@@ -744,6 +780,8 @@ const char *SignalingStore::ErrorCode(SignalingError error) {
       return "connection_not_found";
     case SignalingError::OfferTimeout:
       return "offer_timeout";
+    case SignalingError::TooManyConnections:
+      return "too_many_connections";
     case SignalingError::InvalidRequest:
       return "invalid_request";
   }
@@ -768,8 +806,23 @@ bool SignalingStore::IsSessionValidLocked(const std::string &session_token,
   return true;
 }
 
+bool SignalingStore::HasPendingCapacityLocked(const std::string &session_token) const {
+  int pending = 0;
+  for (const auto &entry : connections_) {
+    if (entry.second->session != session_token) {
+      continue;
+    }
+    std::scoped_lock lock(entry.second->mutex);
+    if (!entry.second->handshake_complete && !entry.second->closed) {
+      pending += 1;
+    }
+  }
+  return pending < config_.max_pending_connections;
+}
+
 void SignalingStore::PruneLocked(Reaper &reaper) {
   const auto now = std::chrono::system_clock::now();
+  const auto steady_now = std::chrono::steady_clock::now();
   for (auto iter = sessions_.begin(); iter != sessions_.end();) {
     if (now >= iter->second.expires_at) {
       iter = sessions_.erase(iter);
@@ -789,7 +842,8 @@ void SignalingStore::PruneLocked(Reaper &reaper) {
     // The session only authorizes signaling. A player who finished the handshake stays connected
     // after the session expires.
     const bool abandoned =
-        !handshake_complete && sessions_.find(iter->second->session) == sessions_.end();
+        !handshake_complete && (steady_now - iter->second->created_at >= config_.handshake_timeout ||
+                                sessions_.find(iter->second->session) == sessions_.end());
     if (closed || abandoned) {
       reaper.removed.push_back(std::move(iter->second));
       iter = connections_.erase(iter);
@@ -809,12 +863,10 @@ void SignalingStore::PruneLocked(Reaper &reaper) {
 }
 
 std::string SignalingStore::GenerateToken(size_t bytes) {
-  std::scoped_lock lock(rng_mutex_);
-  std::uniform_int_distribution<int> dist(0, 255);
   std::ostringstream out;
   out << std::hex << std::setfill('0');
-  for (size_t i = 0; i < bytes; ++i) {
-    out << std::setw(2) << dist(rng_);
+  for (unsigned char byte : RandomBytes(bytes)) {
+    out << std::setw(2) << static_cast<int>(byte);
   }
   return out.str();
 }
@@ -893,10 +945,7 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
     bool should_close = false;
     {
       std::scoped_lock lock(connection->mutex);
-      connection->invalid_input_count += 1;
-      if (connection->invalid_input_count >= config_.max_invalid_inputs) {
-        should_close = true;
-      }
+      should_close = connection->invalid_inputs.AddNow() >= config_.max_invalid_inputs;
     }
     log_event("invalid_message", reason);
     if (should_close) {
@@ -905,19 +954,28 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
   };
 
   auto record_rate_limit = [&connection, &close_connection, &log_event, this](const std::string &reason) {
-    bool should_close = false;
+    int drops = 0;
     {
       std::scoped_lock lock(connection->mutex);
-      connection->rate_limit_count += 1;
-      if (connection->rate_limit_count >= config_.max_rate_limit_drops) {
-        should_close = true;
-      }
+      drops = connection->rate_limit_drops.AddNow();
     }
-    log_event("rate_limited", reason);
+    const bool should_close = drops >= config_.max_rate_limit_drops;
+    // One line per burst, not per message.
+    if (drops == 1) {
+      log_event("rate_limited", reason);
+    }
     if (should_close) {
       close_connection("rate_limit_exceeded");
     }
   };
+
+  {
+    // Messages already queued when the connection was closed still arrive here.
+    std::scoped_lock lock(connection->mutex);
+    if (connection->closed) {
+      return;
+    }
+  }
 
   if (label == kReliableChannelLabel) {
     auto register_attempt = [&connection]() {
@@ -933,7 +991,7 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
     };
 
     if (!register_attempt()) {
-      log_event("handshake_rejected", "attempts_exceeded");
+      record_invalid("handshake_rejected");
       return;
     }
 

@@ -5,7 +5,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <random>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -60,6 +59,7 @@ enum class SignalingError {
   SessionExpired,
   ConnectionNotFound,
   OfferTimeout,
+  TooManyConnections,
   InvalidRequest
 };
 
@@ -72,10 +72,18 @@ struct SignalingConfig {
   double input_max_tokens = 120.0;
   double input_refill_per_second = 120.0;
   int max_invalid_inputs = 5;
-  int max_rate_limit_drops = 20;
+  double invalid_input_decay_per_second = 0.1;
+  // Rate-limited messages before the connection is closed. A client that stalls sends its backlog in
+  // one burst, so this leaves room for several seconds of input and fades over time.
+  int max_rate_limit_drops = 600;
+  double rate_limit_drop_decay_per_second = 10.0;
   int snapshot_keyframe_interval = kSnapshotKeyframeInterval;
   uint32_t map_seed = 0;
   std::vector<std::string> allowed_character_ids;
+  // Connections that have not finished the ClientHello handshake: how many one session may hold, and
+  // how long each may take.
+  int max_pending_connections = 4;
+  std::chrono::seconds handshake_timeout = std::chrono::seconds(30);
 };
 
 template <typename T>
@@ -112,6 +120,9 @@ public:
   uint32_t NextServerMessageSeq(const std::string &connection_id);
   uint32_t LastClientMessageSeq(const std::string &connection_id);
 
+  // Let callers rate limit only real tokens and ids instead of any string a client sends.
+  bool HasSession(const std::string &session_token) const;
+  bool HasConnection(const std::string &connection_id) const;
   size_t SessionCount() const;
   size_t ConnectionCount() const;
   // Connections that were closed but whose peer has not been destroyed yet.
@@ -125,6 +136,11 @@ private:
   };
 
   struct ConnectionState {
+    explicit ConnectionState(const SignalingConfig &config)
+        : invalid_inputs(config.invalid_input_decay_per_second),
+          rate_limit_drops(config.rate_limit_drop_decay_per_second) {}
+
+    std::chrono::steady_clock::time_point created_at = std::chrono::steady_clock::now();
     std::string id;
     std::string session;
     std::shared_ptr<RtcEchoPeer> peer;
@@ -145,14 +161,15 @@ private:
     uint32_t last_client_msg_seq = 0;
     uint32_t last_client_seq_ack = 0;
     uint32_t next_server_msg_seq = 0;
-    int invalid_input_count = 0;
-    int rate_limit_count = 0;
+    DecayingCounter invalid_inputs;
+    DecayingCounter rate_limit_drops;
     bool closed = false;
     std::mutex mutex;
     std::condition_variable cv;
   };
 
   bool IsSessionValidLocked(const std::string &session_token, SignalingError &error) const;
+  bool HasPendingCapacityLocked(const std::string &session_token) const;
   // Collects connections removed while mutex_ is held and shuts them down when it goes out of
   // scope. Declare it before taking mutex_: peers must never be closed or destroyed under the lock.
   class Reaper {
@@ -171,7 +188,7 @@ private:
 
   void PruneLocked(Reaper &reaper);
   static void ShutDown(const std::shared_ptr<ConnectionState> &connection);
-  std::string GenerateToken(size_t bytes);
+  static std::string GenerateToken(size_t bytes);
   static std::string FormatUtc(std::chrono::system_clock::time_point time_point);
   rtc::Configuration BuildRtcConfig(const std::vector<IceServerConfig> &ice_servers) const;
   std::vector<IceServerConfig> BuildIceServers(std::chrono::system_clock::time_point now) const;
@@ -187,6 +204,4 @@ private:
   // peer is never destroyed from inside one of its own callbacks.
   std::vector<std::shared_ptr<ConnectionState>> retired_;
   std::unordered_set<std::string> allowed_character_ids_;
-  std::mutex rng_mutex_;
-  std::mt19937 rng_;
 };

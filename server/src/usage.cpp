@@ -22,6 +22,8 @@ std::string UsageText(const char *argv0) {
   out << "  --map-manifest <path> Static map manifest JSON path (required for --map-mode static)\n";
   out << "  --dump-map-signature Print deterministic map collider/pickup signature JSON and exit\n";
   out << "  --character-manifest <path> Character manifest JSON for allowlisting character ids\n";
+  out << "  --max-pending-connections <n> Unfinished connections allowed per session (default 4)\n";
+  out << "  --handshake-timeout <seconds> Drop connections that have not joined by then (default 30)\n";
   out << "  --http          Disable TLS (local development only)\n";
   out << "  -h, --help      Show this help text\n";
   return out.str();

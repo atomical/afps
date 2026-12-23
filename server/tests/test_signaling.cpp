@@ -180,6 +180,9 @@ public:
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     return sent;
   }
+  bool SendNow(const char *label, const std::vector<uint8_t> &message) {
+    return peer_.SendOn(label, ToRtcBinary(message));
+  }
   void Close() { peer_.Close(); }
 
 private:
@@ -1178,4 +1181,89 @@ TEST_CASE("SignalingStore removes and destroys abandoned connections") {
     store.ReadyConnectionIds();
     return store.ConnectionCount() == 0 && store.RetiredConnectionCount() == 0;
   }));
+}
+
+TEST_CASE("SignalingStore keeps a client that sends a stalled backlog at once") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingStore store(SignalingConfig{});
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+
+  // Five seconds of input.
+  constexpr int kBacklog = 300;
+  for (int i = 1; i <= kBacklog; ++i) {
+    client.SendNow(kUnreliableChannelLabel, BuildInputCmdBinary(i, static_cast<uint32_t>(i + 1)));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  CHECK(client.IsReady());
+  store.DrainAllInputs();
+  REQUIRE(client.Send(BuildInputCmdBinary(kBacklog + 1, kBacklog + 2)));
+  CHECK(WaitUntil([&] { return !store.DrainAllInputs().empty(); }));
+}
+
+TEST_CASE("SignalingStore closes a client that floods inputs") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingStore store(SignalingConfig{});
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+
+  int seq = 0;
+  CHECK(WaitUntil([&] {
+    for (int i = 0; i < 20; ++i) {
+      seq += 1;
+      client.SendNow(kUnreliableChannelLabel,
+                     BuildInputCmdBinary(seq, static_cast<uint32_t>(seq + 1)));
+    }
+    return !client.IsReady();
+  }, std::chrono::seconds(10)));
+}
+
+TEST_CASE("SignalingStore closes a client that keeps sending reliable messages after joining") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingStore store(SignalingConfig{});
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+
+  for (int i = 0; i < 10; ++i) {
+    client.SendNow(kReliableChannelLabel, {1, 2, 3});
+  }
+  CHECK(WaitUntil([&] { return !client.IsReady(); }));
+}
+
+TEST_CASE("SignalingStore limits unfinished connections per session") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingConfig config;
+  config.max_pending_connections = 2;
+  SignalingStore store(config);
+  const auto wait = std::chrono::milliseconds(2000);
+
+  const auto session = store.CreateSession();
+  REQUIRE(store.CreateConnection(session.token, wait).ok);
+  REQUIRE(store.CreateConnection(session.token, wait).ok);
+  const auto refused = store.CreateConnection(session.token, wait);
+  CHECK_FALSE(refused.ok);
+  CHECK(refused.error == SignalingError::TooManyConnections);
+  CHECK(store.ConnectionCount() == 2);
+
+  // Other sessions are unaffected.
+  CHECK(store.CreateConnection(store.CreateSession().token, wait).ok);
+}
+
+TEST_CASE("SignalingStore drops connections that do not finish the handshake in time") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingConfig config;
+  config.handshake_timeout = std::chrono::seconds(4);
+  SignalingStore store(config);
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+  const auto session = store.CreateSession();
+  REQUIRE(store.CreateConnection(session.token, std::chrono::milliseconds(2000)).ok);
+  REQUIRE(store.ConnectionCount() == 2);
+
+  CHECK(WaitUntil([&] {
+    store.ReadyConnectionIds();
+    return store.ConnectionCount() == 1;
+  }, std::chrono::seconds(10)));
+  CHECK(client.IsReady());
+  CHECK(store.HasSession(session.token));
 }

@@ -171,6 +171,23 @@ ParseResult ParseArgs(int argc, const char *const *argv) {
       if (!value.empty()) {
         result.config.character_manifest_path = value;
       }
+    } else if (arg == "--max-pending-connections") {
+      auto value = require_value("--max-pending-connections");
+      if (!value.empty()) {
+        const int limit =
+            ParseNonNegativeInt(value, "max pending connections", result.errors);
+        if (limit >= 0) {
+          result.config.max_pending_connections = limit;
+        }
+      }
+    } else if (arg == "--handshake-timeout") {
+      auto value = require_value("--handshake-timeout");
+      if (!value.empty()) {
+        const int seconds = ParseNonNegativeInt(value, "handshake timeout", result.errors);
+        if (seconds >= 0) {
+          result.config.handshake_timeout_seconds = seconds;
+        }
+      }
     } else {
       result.errors.push_back("Unknown argument: " + arg);
     }
@@ -195,6 +212,12 @@ std::vector<std::string> ValidateConfig(const ServerConfig &config) {
   }
   if (config.snapshot_keyframe_interval < 0) {
     errors.push_back("Snapshot keyframe interval must be >= 0");
+  }
+  if (config.max_pending_connections <= 0) {
+    errors.push_back("Max pending connections must be > 0");
+  }
+  if (config.handshake_timeout_seconds <= 0) {
+    errors.push_back("Handshake timeout must be > 0");
   }
   if (!config.turn_secret.empty() && config.turn_ttl_seconds <= 0) {
     errors.push_back("TURN TTL must be > 0 when --turn-secret is set");
