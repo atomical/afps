@@ -78,7 +78,7 @@ private:
   std::unordered_map<std::string, InputCmd> last_inputs_;
   std::unordered_map<std::string, afps::sim::PlayerState> players_;
   std::unordered_map<std::string, int> last_input_seq_;
-  std::unordered_map<std::string, int> last_input_server_tick_;
+  std::unordered_map<std::string, afps::combat::SnapshotAckHistory> snapshot_acks_;
   std::unordered_map<std::string, StateSnapshot> last_full_snapshots_;
   std::unordered_map<std::string, int> snapshot_sequence_;
   std::unordered_map<std::string, PlayerWeaponState> weapon_states_;

@@ -105,6 +105,62 @@ describe('GameEventQueue', () => {
     expect(stats.drainedBatches).toBe(0);
   });
 
+  const makePickupBatch = (serverTick: number, type: 'PickupSpawnedFx' | 'PickupTakenFx'): GameEventBatch => ({
+    type: 'GameEventBatch',
+    serverTick,
+    events: [
+      { type: 'VentFx', shooterId: 'shooter', weaponSlot: 0 },
+      type === 'PickupTakenFx'
+        ? { type, pickupId: 7, serverTick }
+        : { type, pickupId: 7, kind: 1, posXQ: 0, posYQ: 0, posZQ: 0, weaponSlot: 0, amount: 25 }
+    ]
+  });
+  const summarize = (batches: GameEventBatch[]) =>
+    batches.map((batch) => [batch.serverTick, ...batch.events.map((event) => event.type)]);
+
+  it('delivers pickups queued long before the first render tick', () => {
+    const queue = new GameEventQueue();
+    queue.push(makePickupBatch(1000, 'PickupSpawnedFx'), 0, null);
+    expect(summarize(queue.drain(1015))).toEqual([[1000, 'PickupSpawnedFx']]);
+    expect(queue.drain(1016)).toEqual([]);
+  });
+
+  it('delivers stale pickup changes in tick order after a stall', () => {
+    const queue = new GameEventQueue();
+    queue.drain(10);
+    queue.push(makePickupBatch(100, 'PickupTakenFx'), 0, 10);
+    queue.push(makePickupBatch(50, 'PickupSpawnedFx'), 0, 10);
+    queue.push(makeBatch(60), 0, 10);
+    queue.push(makeBatch(300), 0, 10);
+    expect(summarize(queue.drain(300))).toEqual([
+      [50, 'PickupSpawnedFx'],
+      [100, 'PickupTakenFx'],
+      [300, 'VentFx']
+    ]);
+    expect(queue.getStats()).toEqual(
+      expect.objectContaining({ droppedBatches: 1, droppedEvents: 3, drainedBatches: 3, drainedEvents: 3 })
+    );
+  });
+
+  it('delivers pickup changes that arrive too late for effects', () => {
+    const queue = new GameEventQueue();
+    queue.drain(100);
+    expect(summarize(queue.push(makePickupBatch(20, 'PickupTakenFx'), 0, 100))).toEqual([[20, 'PickupTakenFx']]);
+  });
+
+  it('keeps queued pickup changes when the render tick moves backwards', () => {
+    const queue = new GameEventQueue();
+    queue.drain(50);
+    queue.push(makePickupBatch(55, 'PickupTakenFx'), 0, 50);
+    expect(summarize(queue.drain(10))).toEqual([[55, 'PickupTakenFx']]);
+  });
+
+  it('keeps pickup changes pruned before the first drain', () => {
+    const queue = new GameEventQueue({ maxBufferedTicks: 1 });
+    queue.push(makePickupBatch(1, 'PickupTakenFx'), 0, 100);
+    expect(summarize(queue.drain(100))).toEqual([[1, 'PickupTakenFx']]);
+  });
+
   it('prunes buffered ticks based on the current render tick', () => {
     const queue = new GameEventQueue({ maxBufferedTicks: 1 });
     queue.push(makeBatch(0), 0, 10);

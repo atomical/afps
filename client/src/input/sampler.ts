@@ -63,16 +63,23 @@ export interface InputSamplerOptions {
   target: Window;
   bindings?: InputBindings;
   weaponSlots?: number;
+  /** While this returns false (menu open, pointer free) mouse buttons and wheel do not reach the game. */
+  isMouseActive?: () => boolean;
 }
 
 export const createInputSampler = ({
   target,
   bindings = DEFAULT_BINDINGS,
-  weaponSlots = 2
+  weaponSlots = 2,
+  isMouseActive = () => true
 }: InputSamplerOptions): InputSampler => {
   const pressed = new Set<string>();
+  // Presses since the last sample, so a tap that ends before the next sample still registers once.
+  const tapped = new Set<string>();
   let fire = false;
+  let fireTapped = false;
   let ads = false;
+  let suppressContextMenu = false;
   let lookDeltaX = 0;
   let lookDeltaY = 0;
   let weaponSlot = 0;
@@ -87,6 +94,9 @@ export const createInputSampler = ({
 
   const onKeyDown = (event: KeyboardEvent) => {
     pressed.add(event.code);
+    if (!event.repeat) {
+      tapped.add(event.code);
+    }
     if (currentBindings.weaponSlot1.includes(event.code)) {
       weaponSlot = 0;
     } else if (currentBindings.weaponSlot2.includes(event.code)) {
@@ -99,8 +109,16 @@ export const createInputSampler = ({
   };
 
   const onMouseDown = (event: MouseEvent) => {
+    if (event.button === 2) {
+      // The menu event can arrive after mouseup (Windows), when ADS is already released.
+      suppressContextMenu = true;
+    }
+    if (!isMouseActive()) {
+      return;
+    }
     if (event.button === 0) {
       fire = true;
+      fireTapped = true;
     }
     if (event.button === 2) {
       ads = true;
@@ -122,7 +140,7 @@ export const createInputSampler = ({
   };
 
   const onWheel = (event: WheelEvent) => {
-    if (weaponSlotCount <= 1) {
+    if (weaponSlotCount <= 1 || !isMouseActive()) {
       return;
     }
     if (!Number.isFinite(event.deltaY) || event.deltaY === 0) {
@@ -133,18 +151,22 @@ export const createInputSampler = ({
     weaponSlot = wrapWeaponSlot(weaponSlot + dir);
   };
 
-  const onBlur = () => {
+  const clearState = () => {
     pressed.clear();
+    tapped.clear();
     fire = false;
+    fireTapped = false;
     ads = false;
+    suppressContextMenu = false;
     lookDeltaX = 0;
     lookDeltaY = 0;
   };
 
   const onContextMenu = (event: MouseEvent) => {
-    if (ads) {
+    if (suppressContextMenu) {
       event.preventDefault();
     }
+    suppressContextMenu = false;
   };
 
   target.addEventListener('keydown', onKeyDown);
@@ -154,20 +176,27 @@ export const createInputSampler = ({
   target.addEventListener('mousemove', onMouseMove);
   target.addEventListener('wheel', onWheel, { passive: false });
   target.addEventListener('contextmenu', onContextMenu);
-  target.addEventListener('blur', onBlur);
+  target.addEventListener('blur', clearState);
+
+  const isPressedOrTapped = (codes: string[]) => isAnyPressed(pressed, codes) || isAnyPressed(tapped, codes);
 
   const sample = (): InputSample => {
+    if (!isMouseActive()) {
+      fire = false;
+      fireTapped = false;
+      ads = false;
+    }
     const forward = isAnyPressed(pressed, currentBindings.forward);
     const backward = isAnyPressed(pressed, currentBindings.backward);
     const left = isAnyPressed(pressed, currentBindings.left);
     const right = isAnyPressed(pressed, currentBindings.right);
-    const jump = isAnyPressed(pressed, currentBindings.jump);
+    const jump = isPressedOrTapped(currentBindings.jump);
     const sprint = isAnyPressed(pressed, currentBindings.sprint);
     const crouch = isAnyPressed(pressed, currentBindings.crouch);
-    const dash = isAnyPressed(pressed, currentBindings.dash);
-    const grapple = isAnyPressed(pressed, currentBindings.grapple);
-    const shield = isAnyPressed(pressed, currentBindings.shield);
-    const shockwave = isAnyPressed(pressed, currentBindings.shockwave);
+    const dash = isPressedOrTapped(currentBindings.dash);
+    const grapple = isPressedOrTapped(currentBindings.grapple);
+    const shield = isPressedOrTapped(currentBindings.shield);
+    const shockwave = isPressedOrTapped(currentBindings.shockwave);
 
     const moveX = Number(right) - Number(left);
     const moveY = Number(forward) - Number(backward);
@@ -178,7 +207,7 @@ export const createInputSampler = ({
       lookDeltaX: safeNumber(lookDeltaX),
       lookDeltaY: safeNumber(lookDeltaY),
       jump,
-      fire,
+      fire: fire || fireTapped,
       ads,
       sprint,
       crouch,
@@ -191,6 +220,8 @@ export const createInputSampler = ({
 
     lookDeltaX = 0;
     lookDeltaY = 0;
+    tapped.clear();
+    fireTapped = false;
 
     return sampleValue;
   };
@@ -203,21 +234,13 @@ export const createInputSampler = ({
     target.removeEventListener('mousemove', onMouseMove);
     target.removeEventListener('wheel', onWheel);
     target.removeEventListener('contextmenu', onContextMenu);
-    target.removeEventListener('blur', onBlur);
-    pressed.clear();
-    fire = false;
-    ads = false;
-    lookDeltaX = 0;
-    lookDeltaY = 0;
+    target.removeEventListener('blur', clearState);
+    clearState();
   };
 
   const setBindings = (nextBindings: InputBindings) => {
     currentBindings = nextBindings;
   };
 
-  const reset = () => {
-    onBlur();
-  };
-
-  return { sample, setBindings, reset, dispose };
+  return { sample, setBindings, reset: clearState, dispose };
 };

@@ -1,11 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const rootDir = join(fileURLToPath(new URL('.', import.meta.url)), '..');
 const clientDir = join(rootDir, 'client');
+const simConfigPath = join(rootDir, 'shared', 'sim', 'config.json');
+// Scene units to metres, as in procedural_map.ts and map_world.cpp.
+const MAP_SCALE = 2.5;
 const defaultOutPath = join(
   rootDir,
   'client',
@@ -131,8 +134,23 @@ try {
     join(compileOutDir, 'client', 'src', 'environment', 'advanced_suburban_generator.js')
   ).href;
   const module = await import(modulePath);
-  const config = module.mergeAdvancedSuburbanConfig(module.DEFAULT_ADVANCED_SUBURBAN_CONFIG, { seed });
-  const generated = module.generateAdvancedSuburbanMap(seed, config);
+  const simConfig = JSON.parse(readFileSync(simConfigPath, 'utf8'));
+  const cells = module.resolveArenaGridCells(
+    simConfig.arenaHalfSize,
+    module.ADVANCED_TILE_SIZE * MAP_SCALE
+  );
+  const config = module.mergeAdvancedSuburbanConfig(
+    { ...module.DEFAULT_ADVANCED_SUBURBAN_CONFIG, seed },
+    seed,
+    cells,
+    cells
+  );
+  const generated = module.generateAdvancedSuburbanMap(
+    seed,
+    config,
+    undefined,
+    module.ADVANCED_TILE_SIZE
+  );
 
   const manifest = {
     version: 2,

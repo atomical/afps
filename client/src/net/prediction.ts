@@ -37,6 +37,10 @@ export interface PredictionSim {
     crouched?: boolean
   ) => void;
   reset: () => void;
+  /** Stores grapple/shield/shockwave state, which snapshots do not carry. */
+  saveAbilities?: (slot: number) => void;
+  /** Restores ability state stored by saveAbilities, leaving motion untouched. */
+  restoreAbilities?: (slot: number) => void;
   setConfig: (config: SimConfig) => void;
   setColliders?: (colliders: readonly AabbCollider[]) => void;
   __setShieldCooldown?: (value: number) => void;
@@ -59,6 +63,10 @@ export interface PredictedState {
 const DEFAULT_TICK_RATE = 60;
 const MAX_HISTORY = 120;
 const PLAYER_FLAG_CROUCHED = 1 << 5;
+// Ability state is saved per input in slots [0, CURRENT_ABILITY_SLOT); must exceed MAX_HISTORY.
+const CURRENT_ABILITY_SLOT = 255;
+// Tolerance for treating a player's feet/head as resting on a horizontal surface.
+const VERTICAL_CONTACT_EPSILON = 1e-6;
 
 const clampAxis = (value: number) => {
   if (!Number.isFinite(value)) {
@@ -99,12 +107,13 @@ const sanitizeViewAngles = (yaw: number, pitch: number) => {
   return { yaw: safeYaw, pitch: safePitch };
 };
 
+// View pitch is positive when looking down, matching the client camera and wire format.
 const viewDirection = (yaw: number, pitch: number) => {
   const angles = sanitizeViewAngles(yaw, pitch);
   const cosPitch = Math.cos(angles.pitch);
   let x = Math.sin(angles.yaw) * cosPitch;
   let y = -Math.cos(angles.yaw) * cosPitch;
-  let z = Math.sin(angles.pitch);
+  let z = -Math.sin(angles.pitch);
   const len = Math.hypot(x, y, z) || 1;
   x /= len;
   y /= len;
@@ -497,22 +506,22 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     }
     if (axis === 0) {
       state.x = minX;
-      if (state.velX < 0) {
+      if (state.velX > 0) {
         state.velX = 0;
       }
     } else if (axis === 1) {
       state.x = maxX;
-      if (state.velX > 0) {
+      if (state.velX < 0) {
         state.velX = 0;
       }
     } else if (axis === 2) {
       state.y = minY;
-      if (state.velY < 0) {
+      if (state.velY > 0) {
         state.velY = 0;
       }
     } else {
       state.y = maxY;
-      if (state.velY > 0) {
+      if (state.velY < 0) {
         state.velY = 0;
       }
     }
@@ -550,7 +559,10 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     const playerMinZ = state.z;
     const playerMaxZ = state.z + resolvePlayerHeightForCollision(state.crouched);
     for (const collider of worldColliders) {
-      if (playerMaxZ <= collider.minZ || playerMinZ >= collider.maxZ) {
+      if (
+        playerMaxZ <= collider.minZ + VERTICAL_CONTACT_EPSILON ||
+        playerMinZ >= collider.maxZ - VERTICAL_CONTACT_EPSILON
+      ) {
         continue;
       }
       expanded.push({
@@ -578,6 +590,24 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     return expanded;
   };
 
+  // Touching a face is contact, not overlap: collision response clamps players exactly onto faces.
+  const overlapsFootprint = (collider: AabbCollider, radius: number) =>
+    state.x > collider.minX - radius &&
+    state.x < collider.maxX + radius &&
+    state.y > collider.minY - radius &&
+    state.y < collider.maxY + radius;
+
+  const hasGroundSupport = () => {
+    if (state.z <= 0) {
+      return true;
+    }
+    const radius = Math.max(0, toNumber(currentConfig.playerRadius));
+    return worldColliders.some(
+      (collider) =>
+        Math.abs(state.z - collider.maxZ) <= VERTICAL_CONTACT_EPSILON && overlapsFootprint(collider, radius)
+    );
+  };
+
   const canOccupyHeight = (testHeight: number) => {
     if (!Number.isFinite(testHeight) || testHeight <= 0) {
       return false;
@@ -586,16 +616,12 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     const minZ = state.z;
     const maxZ = state.z + testHeight;
     for (const collider of worldColliders) {
-      if (maxZ <= collider.minZ || minZ >= collider.maxZ) {
+      if (maxZ <= collider.minZ + VERTICAL_CONTACT_EPSILON || minZ >= collider.maxZ - VERTICAL_CONTACT_EPSILON) {
         continue;
       }
-      if (state.x < collider.minX - radius || state.x > collider.maxX + radius) {
-        continue;
+      if (overlapsFootprint(collider, radius)) {
+        return false;
       }
-      if (state.y < collider.minY - radius || state.y > collider.maxY + radius) {
-        continue;
-      }
-      return false;
     }
     if (Number.isFinite(currentConfig.arenaHalfSize) && currentConfig.arenaHalfSize > 0) {
       const halfSize = Math.max(0, currentConfig.arenaHalfSize);
@@ -617,14 +643,14 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     minY: number,
     maxY: number
   ) => {
-    let tEntry = 0;
-    let tExit = 1;
+    let tEntry = Number.NEGATIVE_INFINITY;
+    let tExit = Number.POSITIVE_INFINITY;
     let normalX = 0;
     let normalY = 0;
 
     const updateAxis = (start: number, delta: number, min: number, max: number, axisX: boolean) => {
       if (delta === 0) {
-        return !(start < min || start > max);
+        return start > min && start < max;
       }
       const inv = 1 / delta;
       const t1 = (min - start) * inv;
@@ -644,7 +670,7 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
       if (axisExit < tExit) {
         tExit = axisExit;
       }
-      return tEntry <= tExit;
+      return tEntry < tExit;
     };
 
     if (!updateAxis(startX, deltaX, minX, maxX, true)) {
@@ -653,7 +679,11 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     if (!updateAxis(startY, deltaY, minY, maxY, false)) {
       return null;
     }
-    return { t: Math.max(0, tEntry), normalX, normalY };
+    // Entry behind the start means the segment is leaving (or already past) the box.
+    if (tEntry < 0 || tEntry > 1) {
+      return null;
+    }
+    return { t: tEntry, normalX, normalY };
   };
 
   const getArenaBounds = () => {
@@ -789,7 +819,7 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     for (let pass = 0; pass < 4; pass += 1) {
       let anyOverlap = false;
       for (const collider of expandedColliders) {
-        if (state.x >= collider.minX && state.x <= collider.maxX && state.y >= collider.minY && state.y <= collider.maxY) {
+        if (state.x > collider.minX && state.x < collider.maxX && state.y > collider.minY && state.y < collider.maxY) {
           resolveAabbPenetration(collider.minX, collider.maxX, collider.minY, collider.maxY);
           anyOverlap = true;
         }
@@ -838,7 +868,7 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
       }
       for (const collider of expandedColliders) {
         const prevInside =
-          prevX >= collider.minX && prevX <= collider.maxX && prevY >= collider.minY && prevY <= collider.maxY;
+          prevX > collider.minX && prevX < collider.maxX && prevY > collider.minY && prevY < collider.maxY;
         if (!prevInside) {
           sweepAabb(prevX, prevY, deltaX, deltaY, collider.minX, collider.maxX, collider.minY, collider.maxY, best);
         }
@@ -875,6 +905,37 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     }
   };
 
+  // Lands on collider tops and stops under collider undersides; returns true when standing on a collider.
+  const advanceVertical = (dt: number) => {
+    const prevZ = state.z;
+    let nextZ = prevZ + state.velZ * dt;
+    let landed = false;
+    let bumped = false;
+    if (Number.isFinite(nextZ)) {
+      const radius = Math.max(0, toNumber(currentConfig.playerRadius));
+      const height = resolvePlayerHeightForCollision(state.crouched);
+      for (const collider of worldColliders) {
+        if (!overlapsFootprint(collider, radius)) {
+          continue;
+        }
+        if (state.velZ > 0) {
+          if (collider.minZ >= prevZ + height - VERTICAL_CONTACT_EPSILON && nextZ + height > collider.minZ) {
+            nextZ = Math.max(0, collider.minZ - height);
+            bumped = true;
+          }
+        } else if (collider.maxZ <= prevZ + VERTICAL_CONTACT_EPSILON && nextZ <= collider.maxZ) {
+          nextZ = collider.maxZ;
+          landed = true;
+        }
+      }
+    }
+    if (landed || bumped) {
+      state.velZ = 0;
+    }
+    state.z = nextZ;
+    return landed;
+  };
+
   const step = (input: PredictionInput, dt: number) => {
     if (!Number.isFinite(dt) || dt <= 0) {
       return;
@@ -887,7 +948,11 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     } else if (state.crouched && canOccupyHeight(standingHeight)) {
       state.crouched = false;
     }
-    if (!state.crouched && !canOccupyHeight(standingHeight)) {
+    if (
+      !state.crouched &&
+      !canOccupyHeight(standingHeight) &&
+      canOccupyHeight(resolvePlayerHeightForCollision(true))
+    ) {
       state.crouched = true;
     }
     const accel = Math.max(0, currentConfig.accel);
@@ -917,11 +982,14 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     if (wishMag > 0 && maxSpeed > 0 && accel > 0) {
       const dirX = wishX / wishMag;
       const dirY = wishY / wishMag;
+      const prevSpeed = Math.hypot(state.velX, state.velY);
+      // Input never adds speed past the limit, but momentum from dashes/knockback bleeds off rather than vanishing.
+      const speedLimit = Math.max(maxSpeed, prevSpeed - accel * dt);
       state.velX += dirX * accel * dt;
       state.velY += dirY * accel * dt;
       const speed = Math.hypot(state.velX, state.velY);
-      if (speed > maxSpeed) {
-        const scale = maxSpeed / speed;
+      if (speed > speedLimit) {
+        const scale = speedLimit / speed;
         state.velX *= scale;
         state.velY *= scale;
       }
@@ -1142,7 +1210,7 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
       ceilingZ = Math.max(0, halfSize - playerHeight);
     }
 
-    state.z += state.velZ * dt;
+    const onCollider = advanceVertical(dt);
     if (!Number.isFinite(state.z)) {
       state.z = 0;
       state.velZ = 0;
@@ -1159,7 +1227,7 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
       }
       state.grounded = 1 >= WALKABLE_NORMAL_Z;
     } else {
-      state.grounded = false;
+      state.grounded = onCollider;
     }
   };
 
@@ -1175,23 +1243,23 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
   ) => {
     state.x = toNumber(x);
     state.y = toNumber(y);
+    state.z = Math.max(0, toNumber(z));
     state.crouched = Boolean(crouched);
-    if (!state.crouched && !canOccupyHeight(resolvePlayerHeightForCollision(false))) {
+    if (
+      !state.crouched &&
+      !canOccupyHeight(resolvePlayerHeightForCollision(false)) &&
+      canOccupyHeight(resolvePlayerHeightForCollision(true))
+    ) {
       state.crouched = true;
     }
-    const safeZ = toNumber(z);
-    const playerHeight = resolvePlayerHeightForCollision(state.crouched);
-    let ceilingZ = Number.POSITIVE_INFINITY;
     if (Number.isFinite(currentConfig.arenaHalfSize) && currentConfig.arenaHalfSize > 0) {
-      const halfSize = Math.max(0, currentConfig.arenaHalfSize);
-      ceilingZ = Math.max(0, halfSize - playerHeight);
+      const playerHeight = resolvePlayerHeightForCollision(state.crouched);
+      state.z = Math.min(state.z, Math.max(0, currentConfig.arenaHalfSize - playerHeight));
     }
-    const clampedZ = Math.min(safeZ > 0 ? safeZ : 0, ceilingZ);
-    state.z = clampedZ;
     state.velX = toNumber(velX);
     state.velY = toNumber(velY);
     state.velZ = toNumber(velZ);
-    state.grounded = state.z <= 0;
+    state.grounded = hasGroundSupport();
     state.dashCooldown = Number.isFinite(dashCooldown) && dashCooldown > 0 ? dashCooldown : 0;
     state.shieldTimer = 0;
     state.shieldCooldown = 0;
@@ -1253,6 +1321,21 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     };
   };
 
+  const abilitySlots = new Map<number, typeof state>();
+
+  const saveAbilities = (slot: number) => {
+    abilitySlots.set(slot, { ...state });
+  };
+
+  const restoreAbilities = (slot: number) => {
+    const saved = abilitySlots.get(slot);
+    if (!saved) {
+      return;
+    }
+    const { x, y, z, velX, velY, velZ, grounded, crouched, crouchInput, dashCooldown } = state;
+    state = { ...saved, x, y, z, velX, velY, velZ, grounded, crouched, crouchInput, dashCooldown };
+  };
+
   setConfig(config);
 
   const __setShieldCooldown = (value: number) => {
@@ -1263,7 +1346,18 @@ export const createJsPredictionSim = (config: SimConfig = SIM_CONFIG): Predictio
     state.grappleCooldown = value;
   };
 
-  return { step, getState, setState, reset, setConfig, setColliders, __setShieldCooldown, __setGrappleCooldown };
+  return {
+    step,
+    getState,
+    setState,
+    reset,
+    saveAbilities,
+    restoreAbilities,
+    setConfig,
+    setColliders,
+    __setShieldCooldown,
+    __setGrappleCooldown
+  };
 };
 
 export class ClientPrediction {
@@ -1283,6 +1377,8 @@ export class ClientPrediction {
   private history: InputCmd[] = [];
   private lastInputSeq = 0;
   private active = false;
+  private alive = true;
+  private abilitySlotSeqs: number[] = [];
   private sim: PredictionSim;
   private simConfig: SimConfig = SIM_CONFIG;
   private colliders: AabbCollider[] = [];
@@ -1299,6 +1395,18 @@ export class ClientPrediction {
     } else {
       this.tickRate = DEFAULT_TICK_RATE;
     }
+  }
+
+  /** Call when a new server connection starts: input sequence numbers restart with it. */
+  startSession() {
+    this.history = [];
+    this.lastInputSeq = 0;
+    this.active = false;
+    this.alive = true;
+    this.abilitySlotSeqs = [];
+    this.sim.reset();
+    this.syncState();
+    this.state.lastProcessedInputSeq = -1;
   }
 
   isActive() {
@@ -1322,6 +1430,7 @@ export class ClientPrediction {
 
   setSim(sim: PredictionSim) {
     this.sim = sim;
+    this.abilitySlotSeqs = [];
     this.sim.setConfig(this.simConfig);
     this.sim.setColliders?.(this.colliders);
     this.sim.setState(
@@ -1361,6 +1470,13 @@ export class ClientPrediction {
       this.state.z - snapshot.posZ
     );
     const crouched = (snapshot.playerFlags & PLAYER_FLAG_CROUCHED) !== 0;
+    const ackedSeq = snapshot.lastProcessedInputSeq;
+    this.alive = !(snapshot.health <= 0);
+    this.sim.saveAbilities?.(CURRENT_ABILITY_SLOT);
+    if (!this.alive) {
+      // The server clears all ability state on death.
+      this.sim.reset();
+    }
     this.sim.setState(
       snapshot.posX,
       snapshot.posY,
@@ -1371,13 +1487,16 @@ export class ClientPrediction {
       snapshot.dashCooldown,
       crouched
     );
-    this.state.lastProcessedInputSeq = snapshot.lastProcessedInputSeq;
+    if (this.alive) {
+      // Snapshots omit most ability state, so rewind it to what we predicted at the acked input.
+      const slot = ackedSeq % CURRENT_ABILITY_SLOT;
+      this.sim.restoreAbilities?.(this.abilitySlotSeqs[slot] === ackedSeq ? slot : CURRENT_ABILITY_SLOT);
+    }
+    this.state.lastProcessedInputSeq = ackedSeq;
 
-    if (this.history.length > 0) {
-      this.history = this.history.filter((entry) => entry.inputSeq > snapshot.lastProcessedInputSeq);
-      for (const entry of this.history) {
-        this.applyInput(entry);
-      }
+    this.history = this.history.filter((entry) => entry.inputSeq > ackedSeq);
+    for (const entry of this.history) {
+      this.applyInput(entry);
     }
 
     this.syncState();
@@ -1385,8 +1504,16 @@ export class ClientPrediction {
   }
 
   private applyInput(cmd: InputCmd) {
+    if (!this.alive) {
+      return;
+    }
     const dt = 1 / this.tickRate;
     this.sim.step(cmd, dt);
+    if (this.sim.saveAbilities) {
+      const slot = cmd.inputSeq % CURRENT_ABILITY_SLOT;
+      this.sim.saveAbilities(slot);
+      this.abilitySlotSeqs[slot] = cmd.inputSeq;
+    }
     this.syncState();
   }
 

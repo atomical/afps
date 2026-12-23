@@ -5,9 +5,14 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { CharacterCatalog, WeaponOffset } from '../characters/catalog';
-import { loadCharacterCatalog, resolveCharacterEntry } from '../characters/catalog';
+import { isFallbackCharacterCatalog, loadCharacterCatalog, resolveCharacterEntry } from '../characters/catalog';
 import type { WeaponMountCatalog, WeaponMountEntry } from '../characters/weapon_mounts';
-import { loadWeaponMountCatalog, resolveWeaponMount, serializeWeaponMountCatalog } from '../characters/weapon_mounts';
+import {
+  isFallbackMountCatalog,
+  loadWeaponMountCatalog,
+  resolveWeaponMount,
+  serializeWeaponMountCatalog
+} from '../characters/weapon_mounts';
 import { WEAPON_DEFS } from '../weapons/config';
 import { resolveWeaponModelSpec } from '../weapons/model_catalog';
 
@@ -893,6 +898,13 @@ const main = async () => {
       seeded.entries.push(nextEntry);
       seeded.byCharacter[entry.id] = nextEntry;
     });
+    // Keep mounts for characters missing from the manifest; saving overwrites the whole file.
+    cloneMountCatalog(mounts).entries.forEach((entry) => {
+      if (!seeded.byCharacter[entry.characterId]) {
+        seeded.entries.push(entry);
+        seeded.byCharacter[entry.characterId] = entry;
+      }
+    });
     mounts = seeded;
   };
 
@@ -1004,7 +1016,9 @@ const main = async () => {
           delete entry.weaponOffsetsById;
         }
         applyOffsetNode(getCurrentResolvedOffset());
-        syncOffsetFromNode();
+        // Not syncOffsetFromNode(): it would write the override straight back.
+        updateTransformInputs();
+        renderJson();
       }
     });
   });
@@ -1103,6 +1117,9 @@ const main = async () => {
     setStatus('No characters available. Check manifest and asset paths.');
     return;
   }
+  // Saving replaces the mount file, so never save on top of placeholder data.
+  const loadedFromDisk = !isFallbackCharacterCatalog(catalog) && !isFallbackMountCatalog(mounts);
+  saveFileButton.disabled = !loadedFromDisk;
   populateSelectors();
   seedMountCatalog();
   undoStack = [];
@@ -1111,6 +1128,11 @@ const main = async () => {
   refreshFromState();
   await loadCharacter();
   await loadWeapon();
+  if (!loadedFromDisk) {
+    setStatus(
+      'Save disabled: character manifest or weapon_mounts.json failed to load. Fix it and reload.'
+    );
+  }
 };
 
 void main();

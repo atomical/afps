@@ -41,11 +41,12 @@ The WASM module exports the following C functions:
 - `sim_create() -> handle`
 - `sim_destroy(handle)`
 - `sim_reset(handle)`
-- `sim_set_config(handle, moveSpeed, sprintMultiplier, accel, friction, gravity, jumpVelocity, dashImpulse, dashCooldown, grappleMaxDistance, grapplePullStrength, grappleDamping, grappleCooldown, grappleMinAttachNormalY, grappleRopeSlack, shieldDuration, shieldCooldown, shieldDamageMultiplier, shockwaveRadius, shockwaveImpulse, shockwaveCooldown, shockwaveDamage, arenaHalfSize, playerRadius, playerHeight, obstacleMinX, obstacleMaxX, obstacleMinY, obstacleMaxY)`
-- `sim_set_state(handle, x, y, z, velX, velY, velZ, dashCooldown)`
+- `sim_set_config(handle, moveSpeed, sprintMultiplier, crouchSpeedMultiplier, accel, friction, gravity, jumpVelocity, dashImpulse, dashCooldown, grappleMaxDistance, grapplePullStrength, grappleDamping, grappleCooldown, grappleMinAttachNormalY, grappleRopeSlack, shieldDuration, shieldCooldown, shieldDamageMultiplier, shockwaveRadius, shockwaveImpulse, shockwaveCooldown, shockwaveDamage, arenaHalfSize, playerRadius, playerHeight, crouchHeight, obstacleMinX, obstacleMaxX, obstacleMinY, obstacleMaxY)`
+- `sim_set_state(handle, x, y, z, velX, velY, velZ, dashCooldown, crouched)`
+- `sim_save_abilities(handle, slot)` / `sim_restore_abilities(handle, slot)`: slots 0-255; store and restore grapple/shield/shockwave state, which snapshots do not carry, so reconciliation can rewind it
 - `sim_clear_colliders(handle)`
 - `sim_add_aabb_collider(handle, id, minX, minY, minZ, maxX, maxY, maxZ, surfaceType)`
-- `sim_step(handle, dt, moveX, moveY, sprint, jump, dash, grapple, shield, shockwave, viewYaw, viewPitch)`
+- `sim_step(handle, dt, moveX, moveY, sprint, jump, dash, grapple, shield, shockwave, crouch, viewYaw, viewPitch)`; `viewPitch` is positive when looking down
 - `sim_get_x(handle)`
 - `sim_get_y(handle)`
 - `sim_get_z(handle)`
@@ -53,6 +54,7 @@ The WASM module exports the following C functions:
 - `sim_get_vy(handle)`
 - `sim_get_vz(handle)`
 - `sim_get_dash_cooldown(handle)`
+- `sim_get_crouched(handle)`
 - `sim_get_shield_cooldown(handle)`
 - `sim_get_shield_timer(handle)`
 - `sim_get_shockwave_cooldown(handle)`

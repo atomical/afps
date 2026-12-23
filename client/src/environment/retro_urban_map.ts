@@ -622,8 +622,11 @@ const addRoadGraphDebug = async (scene: SceneLike, debugData: unknown, added: Ob
   }
   const graph = isRecord(debugData.graph) ? debugData.graph : null;
   const edges = graph && Array.isArray(graph.edges) ? graph.edges : null;
-  const width = toNumber(debugData.width);
-  const height = toNumber(debugData.height);
+  const layers = isRecord(debugData.layers) ? debugData.layers : null;
+  const width = toNumber(layers?.width);
+  const height = toNumber(layers?.height);
+  const cellMeters =
+    (toNumber(debugData.tileSize) ?? PROCEDURAL_MAP_CONSTANTS.tileSize) * MAP_SCALE;
   if (!edges || width === null || height === null) {
     return;
   }
@@ -651,14 +654,14 @@ const addRoadGraphDebug = async (scene: SceneLike, debugData: unknown, added: Ob
           continue;
         }
         points.push(
-          (ax - centerX) * PROCEDURAL_MAP_CONSTANTS.tileSize * MAP_SCALE,
+          (ax - centerX) * cellMeters,
           0.12,
-          (ay - centerY) * PROCEDURAL_MAP_CONSTANTS.tileSize * MAP_SCALE
+          (ay - centerY) * cellMeters
         );
         points.push(
-          (bx - centerX) * PROCEDURAL_MAP_CONSTANTS.tileSize * MAP_SCALE,
+          (bx - centerX) * cellMeters,
           0.12,
-          (by - centerY) * PROCEDURAL_MAP_CONSTANTS.tileSize * MAP_SCALE
+          (by - centerY) * cellMeters
         );
       }
     }

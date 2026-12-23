@@ -85,7 +85,7 @@ All DataChannel messages share a fixed header (little-endian) followed by a Flat
 
 - `msgSeq` is monotonic per client connection.
 - `serverSeqAck` echoes the last seen server `msgSeq`.
-- Non-monotonic sequences are rejected and logged.
+- Reordered messages on the unreliable channel are ignored without counting as invalid (late, unseen shots are still accepted).
 
 Schema: `shared/schema/afps_protocol.fbs`.
 
@@ -94,7 +94,7 @@ Schema: `shared/schema/afps_protocol.fbs`.
 ## Handshake
 
 1. Client connects via HTTPS and receives the SDP offer + ICE servers.
-2. Client submits the SDP answer and exchanges ICE candidates.
+2. Client submits the SDP answer, then exchanges ICE candidates.
 3. DataChannels open.
 4. Client sends **ClientHello** on `afps_reliable`.
 5. Server validates and responds with **ServerHello** on `afps_reliable`.
@@ -154,6 +154,7 @@ Schema: `shared/schema/afps_protocol.fbs`.
 - **Rate limits:**
   - Input token bucket per connection (`input_max_tokens = 120`, `input_refill_per_second = 120`).
   - Pending input queue cap: 128.
+  - Reordered messages use rate-limit tokens but are not counted as invalid.
   - Invalid input and rate-limit drops close the connection after configured thresholds.
 
 ---

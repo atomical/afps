@@ -12,6 +12,7 @@ export interface InputSenderOptions {
   tickRate?: number;
   logger?: Logger;
   timers?: TimerLike;
+  now?: () => number;
   onSend?: (cmd: InputCmd) => void;
 }
 
@@ -28,6 +29,13 @@ const defaultTimers: TimerLike = {
   clearTimeout: (id) => window.clearTimeout(id)
 };
 
+// setInterval only takes whole milliseconds, so poll faster than the tick and send on exact deadlines.
+const POLL_INTERVAL_MS = 4;
+// Brief hitches are made up one input per poll. After anything longer, resume from the current time.
+const MAX_CATCH_UP_INPUTS = 3;
+
+const defaultNow = () => window.performance.now();
+
 const resolveTickRate = (tickRate?: number) =>
   Number.isFinite(tickRate) && (tickRate as number) > 0 ? (tickRate as number) : 60;
 
@@ -39,6 +47,7 @@ export const createInputSender = ({
   tickRate,
   logger,
   timers = defaultTimers,
+  now = defaultNow,
   onSend
 }: InputSenderOptions): InputSender => {
   let sequence = 0;
@@ -64,10 +73,19 @@ export const createInputSender = ({
       return;
     }
     running = true;
-    const intervalMs = Math.max(1, Math.round(1000 / resolveTickRate(tickRate)));
+    const inputIntervalMs = 1000 / resolveTickRate(tickRate);
+    let nextSendAt = now() + inputIntervalMs;
     intervalId = timers.setInterval(() => {
+      const nowMs = now();
+      if (nowMs < nextSendAt) {
+        return;
+      }
+      if (nowMs - nextSendAt > inputIntervalMs * MAX_CATCH_UP_INPUTS) {
+        nextSendAt = nowMs;
+      }
+      nextSendAt += inputIntervalMs;
       sendOnce();
-    }, intervalMs);
+    }, POLL_INTERVAL_MS);
   };
 
   const stop = () => {
@@ -82,4 +100,4 @@ export const createInputSender = ({
   return { start, stop, sendOnce };
 };
 
-export const __test = { defaultTimers, resolveTickRate };
+export const __test = { defaultTimers, resolveTickRate, POLL_INTERVAL_MS };

@@ -1,6 +1,12 @@
 #include "sim/sim.h"
 
+#include <array>
 #include <cmath>
+#include <cstddef>
+
+namespace {
+constexpr int kAbilitySlots = 256;
+}
 
 extern "C" {
 
@@ -8,6 +14,7 @@ struct WasmSimState {
   afps::sim::PlayerState player;
   afps::sim::SimConfig config;
   afps::sim::CollisionWorld world;
+  std::array<afps::sim::PlayerState, kAbilitySlots> ability_slots{};
 };
 
 WasmSimState *sim_create() {
@@ -161,16 +168,8 @@ void sim_set_state(WasmSimState *state, double x, double y, double z, double vel
   if (!state) {
     return;
   }
-  state->player.x = std::isfinite(x) ? x : 0.0;
-  state->player.y = std::isfinite(y) ? y : 0.0;
-  state->player.z = std::isfinite(z) && z > 0.0 ? z : 0.0;
-  state->player.vel_x = std::isfinite(vel_x) ? vel_x : 0.0;
-  state->player.vel_y = std::isfinite(vel_y) ? vel_y : 0.0;
-  state->player.vel_z = std::isfinite(vel_z) ? vel_z : 0.0;
-  state->player.grounded = state->player.z <= 0.0;
-  state->player.crouched = crouched != 0;
-  state->player.dash_cooldown =
-      (std::isfinite(dash_cooldown) && dash_cooldown > 0.0) ? dash_cooldown : 0.0;
+  afps::sim::RestorePlayerMotion(state->player, state->config, &state->world, x, y, z, vel_x, vel_y, vel_z,
+                                 dash_cooldown, crouched != 0);
   state->player.shield_timer = 0.0;
   state->player.shield_cooldown = 0.0;
   state->player.shield_active = false;
@@ -178,6 +177,20 @@ void sim_set_state(WasmSimState *state, double x, double y, double z, double vel
   state->player.shockwave_cooldown = 0.0;
   state->player.shockwave_input = false;
   state->player.shockwave_triggered = false;
+}
+
+void sim_save_abilities(WasmSimState *state, int slot) {
+  if (!state || slot < 0 || slot >= kAbilitySlots) {
+    return;
+  }
+  state->ability_slots[static_cast<std::size_t>(slot)] = state->player;
+}
+
+void sim_restore_abilities(WasmSimState *state, int slot) {
+  if (!state || slot < 0 || slot >= kAbilitySlots) {
+    return;
+  }
+  afps::sim::CopyAbilityState(state->player, state->ability_slots[static_cast<std::size_t>(slot)]);
 }
 
 void sim_step(WasmSimState *state,

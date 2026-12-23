@@ -1,9 +1,11 @@
 import { SIM_CONFIG } from '../sim/config';
 import type { AabbCollider } from '../world/collision';
 import {
+  ADVANCED_TILE_SIZE,
   DEFAULT_ADVANCED_SUBURBAN_CONFIG,
   generateAdvancedSuburbanMap,
   mergeAdvancedSuburbanConfig,
+  resolveArenaGridCells,
   type MapGenConfig
 } from './advanced_suburban_generator';
 
@@ -416,6 +418,8 @@ const countBits = (mask: number) => {
   return bits;
 };
 
+// At rotation 0 the road GLBs open towards: straight east/west, bend north/west,
+// end east, intersection every side but south. North is +z in the scene.
 const resolveRoadAsset = (mask: number): { file: string; rotationY: number } => {
   if (mask === (ROAD_NORTH | ROAD_EAST | ROAD_SOUTH | ROAD_WEST)) {
     return { file: 'roads/road-crossroad.glb', rotationY: 0 };
@@ -434,30 +438,30 @@ const resolveRoadAsset = (mask: number): { file: string; rotationY: number } => 
 
   if (bits === 2) {
     if (mask === (ROAD_NORTH | ROAD_SOUTH)) {
-      return { file: 'roads/road-straight.glb', rotationY: 0 };
-    }
-    if (mask === (ROAD_EAST | ROAD_WEST)) {
       return { file: 'roads/road-straight.glb', rotationY: HALF_PI };
     }
-    if (mask === (ROAD_NORTH | ROAD_EAST)) {
-      return { file: 'roads/road-bend.glb', rotationY: 0 };
+    if (mask === (ROAD_EAST | ROAD_WEST)) {
+      return { file: 'roads/road-straight.glb', rotationY: 0 };
     }
-    if (mask === (ROAD_EAST | ROAD_SOUTH)) {
+    if (mask === (ROAD_NORTH | ROAD_EAST)) {
       return { file: 'roads/road-bend.glb', rotationY: HALF_PI };
     }
-    if (mask === (ROAD_SOUTH | ROAD_WEST)) {
+    if (mask === (ROAD_EAST | ROAD_SOUTH)) {
       return { file: 'roads/road-bend.glb', rotationY: Math.PI };
     }
-    if (mask === (ROAD_WEST | ROAD_NORTH)) {
+    if (mask === (ROAD_SOUTH | ROAD_WEST)) {
       return { file: 'roads/road-bend.glb', rotationY: -HALF_PI };
+    }
+    if (mask === (ROAD_WEST | ROAD_NORTH)) {
+      return { file: 'roads/road-bend.glb', rotationY: 0 };
     }
   }
 
   if (bits === 1) {
-    if (mask === ROAD_NORTH) return { file: 'roads/road-end.glb', rotationY: Math.PI };
-    if (mask === ROAD_EAST) return { file: 'roads/road-end.glb', rotationY: -HALF_PI };
-    if (mask === ROAD_SOUTH) return { file: 'roads/road-end.glb', rotationY: 0 };
-    if (mask === ROAD_WEST) return { file: 'roads/road-end.glb', rotationY: HALF_PI };
+    if (mask === ROAD_NORTH) return { file: 'roads/road-end.glb', rotationY: -HALF_PI };
+    if (mask === ROAD_EAST) return { file: 'roads/road-end.glb', rotationY: 0 };
+    if (mask === ROAD_SOUTH) return { file: 'roads/road-end.glb', rotationY: HALF_PI };
+    if (mask === ROAD_WEST) return { file: 'roads/road-end.glb', rotationY: Math.PI };
   }
 
   return { file: 'roads/road-square.glb', rotationY: 0 };
@@ -489,15 +493,16 @@ export const resolveDoorSideFromRotation = (rotationY: number): DoorSide => {
   return 'east';
 };
 
+// Matches the rendered rotation: three.js rotation.y = +90deg (west) maps (x, z) to (z, -x), and sim y is three.js z.
 const rotatePointByDoorSide = (x: number, y: number, doorSide: DoorSide): [number, number] => {
   if (doorSide === 'west') {
-    return [-y, x];
+    return [y, -x];
   }
   if (doorSide === 'north') {
     return [-x, -y];
   }
   if (doorSide === 'east') {
-    return [y, -x];
+    return [-y, x];
   }
   return [x, y];
 };
@@ -673,7 +678,8 @@ const buildPickupSpawns = (
   }
 
   let weaponCount = 0;
-  for (let i = 0; i < buildings.length && weaponCount < 2; i += 1) {
+  // Buildings that already carry a health pickup are not reused; the fallback spots fill in.
+  for (let i = 0; i < buildings.length - healthCount && weaponCount < 2; i += 1) {
     const index = buildings.length - 1 - i;
     pickupSpawns.push({
       id: pickupId++,
@@ -752,7 +758,8 @@ const buildPickupSpawnsFromWorld = (
   }
 
   let weaponCount = 0;
-  for (let i = 0; i < buildings.length && weaponCount < 2; i += 1) {
+  // Buildings that already carry a health pickup are not reused; the fallback spots fill in.
+  for (let i = 0; i < buildings.length - healthCount && weaponCount < 2; i += 1) {
     const index = buildings.length - 1 - i;
     const building = buildings[index]!;
     const cx = building.position[0] * MAP_SCALE;
@@ -1037,12 +1044,8 @@ const generateAdvancedProceduralRetroUrbanMap = (
   const tickRate =
     Number.isFinite(options.tickRate) && options.tickRate! > 0 ? options.tickRate! : 60;
 
-  const advancedTileSize = TILE_SIZE * 0.6;
-  const maxGridRadius = Math.max(3, Math.floor(arenaHalfSize / (advancedTileSize * MAP_SCALE)));
-  let arenaCells = Math.max(7, Math.min(maxGridRadius * 2 + 1, 31));
-  if (arenaCells % 2 === 0) {
-    arenaCells += 1;
-  }
+  const advancedTileSize = ADVANCED_TILE_SIZE;
+  const arenaCells = resolveArenaGridCells(arenaHalfSize, advancedTileSize * MAP_SCALE);
 
   const advancedConfig = mergeAdvancedSuburbanConfig(
     {
@@ -1093,6 +1096,7 @@ const generateAdvancedProceduralRetroUrbanMap = (
     mapScale: MAP_SCALE,
     debug: {
       generator: 'advanced',
+      tileSize: advancedTileSize,
       config: generated.config,
       stats: generated.stats,
       validation: generated.validation,

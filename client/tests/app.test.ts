@@ -105,6 +105,7 @@ vi.mock('../src/weapons/config', () => ({
     ];
   })()
 }));
+import { Euler, Vector3 } from 'three';
 import { createApp } from '../src/app';
 import { WEAPON_DEFS } from '../src/weapons/config';
 import { SIM_CONFIG } from '../src/sim/config';
@@ -1728,5 +1729,121 @@ describe('createApp', () => {
     app.dispose();
 
     expect(renderer.disposeCalls).toBe(1);
+  });
+
+  it('starts a session from a clean snapshot timeline even when server ticks restart', () => {
+    const three = createFakeThree();
+    const canvas = document.createElement('canvas');
+    const app = createApp({ three, canvas, width: 640, height: 480, devicePixelRatio: 1 });
+    const snapshot = {
+      type: 'StateSnapshot' as const,
+      serverTick: 9000,
+      lastProcessedInputSeq: 0,
+      posX: 0,
+      posY: 0,
+      posZ: 0,
+      velX: 0,
+      velY: 0,
+      velZ: 0,
+      weaponSlot: 0,
+      ammoInMag: 30,
+      dashCooldown: 0,
+      health: 0,
+      kills: 0,
+      deaths: 0,
+      viewYawQ: 0,
+      viewPitchQ: 0,
+      playerFlags: 0,
+      weaponHeatQ: 0,
+      loadoutBits: 0
+    };
+    app.ingestSnapshot(snapshot, 0);
+    app.renderFrame(0, 0);
+    expect(app.getRenderTick()).toBe(9000);
+
+    app.startSession();
+    expect(app.getRenderTick()).toBeNull();
+    app.renderFrame(0, 10);
+    expect(app.getRenderTick()).toBeNull();
+    expect(app.state.camera.rotation.z).toBeCloseTo(0);
+
+    app.ingestSnapshot({ ...snapshot, serverTick: 5, health: 100 }, 1000);
+    app.renderFrame(0, 1000);
+    expect(app.getRenderTick()).toBe(5);
+  });
+
+  it('aligns tracers and surface VFX with arbitrary directions', () => {
+    const three = createFakeThree();
+    const canvas = document.createElement('canvas');
+    const app = createApp({ three, canvas, width: 640, height: 480, devicePixelRatio: 1 });
+    const scene = app.state.scene as FakeScene;
+    const origin = { x: 0, y: 1, z: 0 };
+    const facing = (axis: number) => {
+      const { x, y, z, order } = scene.children[scene.children.length - 1].rotation;
+      return new Vector3(0, 0, axis).applyEuler(new Euler(x, y, z, order as 'XYZ'));
+    };
+
+    for (const raw of [
+      [1, 0, -1],
+      [1, -0.3, -2],
+      [-0.6, 0.8, 0],
+      [0.5, 0.7, 0.5],
+      [0, 1, 0]
+    ]) {
+      const dir = new Vector3(...raw).normalize();
+      app.spawnTracerVfx({ origin, dir });
+      expect(facing(-1).dot(dir)).toBeCloseTo(1);
+      app.spawnMuzzleFlashVfx({ position: origin, dir, seed: 1 });
+      expect(facing(1).dot(dir)).toBeCloseTo(1);
+      app.spawnImpactVfx({ position: origin, normal: dir, surfaceType: 0, seed: 1 });
+      expect(facing(1).dot(dir)).toBeCloseTo(1);
+      app.spawnDecalVfx({ position: origin, normal: dir, surfaceType: 0, seed: 1 });
+      expect(facing(1).dot(dir)).toBeCloseTo(1);
+    }
+  });
+
+  it('disposes GPU resources of replaced, superseded and final viewmodels', async () => {
+    const makeRoot = () => {
+      const texture = { isTexture: true, dispose: vi.fn() };
+      const geometry = { dispose: vi.fn() };
+      const material = { map: texture, normalMap: null, dispose: vi.fn() };
+      const nodes = [{}, { geometry, material }, { geometry, material: [material] }];
+      return {
+        root: { traverse: (visit: (node: unknown) => void) => nodes.forEach(visit) },
+        expectDisposed: (disposed: boolean) => {
+          for (const resource of [texture, geometry, material]) {
+            expect(resource.dispose.mock.calls.length > 0).toBe(disposed);
+          }
+        }
+      };
+    };
+    const [first, superseded, second] = [makeRoot(), makeRoot(), makeRoot()];
+    attachWeaponViewmodelMock.mockReturnValue({ remove: vi.fn() });
+    loadWeaponViewmodelMock
+      .mockReturnValueOnce(first.root)
+      .mockReturnValueOnce(superseded.root)
+      .mockReturnValueOnce(second.root);
+
+    const canvas = document.createElement('canvas');
+    const app = createApp({
+      three: createFakeThree(),
+      canvas,
+      width: 640,
+      height: 480,
+      devicePixelRatio: 1,
+      loadEnvironment: true
+    });
+    await flushAsync();
+    first.expectDisposed(false);
+
+    app.setWeaponViewmodel('launcher');
+    app.setWeaponViewmodel('rifle');
+    await flushAsync();
+    first.expectDisposed(true);
+    superseded.expectDisposed(true);
+    second.expectDisposed(false);
+
+    app.dispose();
+    second.expectDisposed(true);
   });
 });

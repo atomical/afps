@@ -13,6 +13,8 @@ describe('wasm sim wrapper', () => {
     _sim_set_state: vi.fn(),
     _sim_clear_colliders: vi.fn(),
     _sim_add_aabb_collider: vi.fn(),
+    _sim_save_abilities: vi.fn(),
+    _sim_restore_abilities: vi.fn(),
     _sim_step: vi.fn(),
     _sim_get_x: vi.fn(() => 1.5),
     _sim_get_y: vi.fn(() => -2.5),
@@ -156,6 +158,11 @@ describe('wasm sim wrapper', () => {
       Number.NaN
     );
     expect(module._sim_set_state).toHaveBeenCalledWith(42, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    sim.saveAbilities(3);
+    expect(module._sim_save_abilities).toHaveBeenCalledWith(42, 3);
+    sim.restoreAbilities(4);
+    expect(module._sim_restore_abilities).toHaveBeenCalledWith(42, 4);
 
     sim.setColliders([
       { id: 9, minX: 1, minY: -2, minZ: 0, maxX: 2, maxY: 3, maxZ: 4, surfaceType: 7.9 },

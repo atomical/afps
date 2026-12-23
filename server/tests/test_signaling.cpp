@@ -13,6 +13,15 @@
 #include "afps_protocol_generated.h"
 
 namespace {
+// Keeps ICE off the machine's other interfaces, where checks can take many seconds to succeed.
+constexpr const char *kLoopback = "127.0.0.1";
+
+rtc::Configuration LoopbackConfig() {
+  rtc::Configuration config;
+  config.bindAddress = kLoopback;
+  return config;
+}
+
 std::vector<uint8_t> BuildClientHelloBinary(const std::string &session_token,
                                             const std::string &connection_id,
                                             const std::string &nickname = {},
@@ -76,6 +85,110 @@ std::vector<uint8_t> ToByteVector(const rtc::binary &message) {
   }
   return out;
 }
+
+std::vector<uint8_t> BuildFireRequestBinary(int shot_seq, uint32_t msg_seq, uint32_t ack = 0) {
+  flatbuffers::FlatBufferBuilder builder(256);
+  afps::protocol::FireWeaponRequestBuilder request(builder);
+  request.add_client_shot_seq(shot_seq);
+  request.add_dir_y(1.0);
+  builder.Finish(request.Finish());
+  return EncodeEnvelope(MessageType::FireWeaponRequest, builder.GetBufferPointer(), builder.GetSize(),
+                        msg_seq, ack);
+}
+
+template <typename Predicate>
+bool WaitUntil(Predicate predicate, std::chrono::milliseconds timeout = std::chrono::seconds(5)) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!predicate()) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return true;
+}
+
+// A real peer that completes signaling and the ClientHello handshake against a store.
+class JoinedClient {
+public:
+  explicit JoinedClient(SignalingStore &store) : store_(store), peer_(LoopbackConfig(), false) {
+    token_ = store_.CreateSession().token;
+    const auto offer = store_.CreateConnection(token_, std::chrono::milliseconds(2000));
+    if (!offer.ok) {
+      return;
+    }
+    id_ = offer.value->connection_id;
+    auto answer = std::make_shared<std::optional<rtc::Description>>();
+    auto candidates = std::make_shared<std::vector<rtc::Candidate>>();
+    auto mutex = std::make_shared<std::mutex>();
+    peer_.SetCallbacks({
+        [answer, mutex](const rtc::Description &description) {
+          std::scoped_lock lock(*mutex);
+          *answer = description;
+        },
+        [candidates, mutex](const rtc::Candidate &candidate) {
+          std::scoped_lock lock(*mutex);
+          candidates->push_back(candidate);
+        },
+        nullptr, nullptr, nullptr, nullptr});
+    peer_.SetRemoteDescription(offer.value->offer);
+    peer_.SetLocalDescription();
+    WaitUntil([&] {
+      std::scoped_lock lock(*mutex);
+      return answer->has_value();
+    });
+    {
+      std::scoped_lock lock(*mutex);
+      if (!answer->has_value()) {
+        return;
+      }
+      store_.ApplyAnswer(token_, id_, std::string(**answer), (*answer)->typeString());
+    }
+    const auto hello = BuildClientHelloBinary(token_, id_);
+    bool hello_sent = false;
+    joined_ = WaitUntil([&] {
+      const auto local = store_.DrainLocalCandidates(token_, id_);
+      if (local.ok) {
+        for (const auto &candidate : *local.value) {
+          peer_.AddRemoteCandidate(rtc::Candidate(candidate.candidate, candidate.mid));
+        }
+      }
+      std::vector<rtc::Candidate> remote;
+      {
+        std::scoped_lock lock(*mutex);
+        remote.swap(*candidates);
+      }
+      for (const auto &candidate : remote) {
+        store_.AddRemoteCandidate(token_, id_, candidate.candidate(), candidate.mid());
+      }
+      if (!hello_sent) {
+        hello_sent = peer_.SendOn(kReliableChannelLabel, ToRtcBinary(hello));
+      }
+      return IsReady();
+    });
+  }
+
+  bool joined() const { return joined_; }
+  const std::string &token() const { return token_; }
+  bool IsReady() {
+    const auto ids = store_.ReadyConnectionIds();
+    return std::find(ids.begin(), ids.end(), id_) != ids.end();
+  }
+  // Sends and waits for the store to consume the message, so arrival order is the call order.
+  bool Send(const std::vector<uint8_t> &message) {
+    const bool sent = peer_.SendOn(kUnreliableChannelLabel, ToRtcBinary(message));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return sent;
+  }
+  void Close() { peer_.Close(); }
+
+private:
+  SignalingStore &store_;
+  RtcEchoPeer peer_;
+  std::string token_;
+  std::string id_;
+  bool joined_ = false;
+};
 }  // namespace
 TEST_CASE("SignalingStore creates sessions and connections") {
   SignalingConfig config;
@@ -137,6 +250,7 @@ TEST_CASE("SignalingStore handles answer and candidate flow") {
 
   rtc::Configuration rtc_config;
   rtc_config.iceServers.clear();
+  rtc_config.bindAddress = kLoopback;
   RtcEchoPeer remote(rtc_config, false);
 
   std::mutex mutex;
@@ -224,6 +338,7 @@ TEST_CASE("SignalingStore queues input commands after handshake") {
 
   rtc::Configuration rtc_config;
   rtc_config.iceServers.clear();
+  rtc_config.bindAddress = kLoopback;
   RtcEchoPeer remote(rtc_config, false);
 
   std::mutex mutex;
@@ -343,6 +458,7 @@ TEST_CASE("SignalingStore normalizes character ids in PlayerProfile") {
 
   rtc::Configuration rtc_config;
   rtc_config.iceServers.clear();
+  rtc_config.bindAddress = kLoopback;
   RtcEchoPeer remote(rtc_config, false);
 
   std::mutex mutex;
@@ -440,6 +556,7 @@ TEST_CASE("SignalingStore enforces character allowlist") {
 
   rtc::Configuration rtc_config;
   rtc_config.iceServers.clear();
+  rtc_config.bindAddress = kLoopback;
   RtcEchoPeer remote(rtc_config, false);
 
   std::mutex mutex;
@@ -541,6 +658,7 @@ TEST_CASE("SignalingStore exposes ready connections and sends unreliable message
 
   rtc::Configuration rtc_config;
   rtc_config.iceServers.clear();
+  rtc_config.bindAddress = kLoopback;
   RtcEchoPeer remote(rtc_config, false);
 
   std::mutex mutex;
@@ -656,6 +774,7 @@ TEST_CASE("SignalingStore rate limits input commands") {
 
   rtc::Configuration rtc_config;
   rtc_config.iceServers.clear();
+  rtc_config.bindAddress = kLoopback;
   RtcEchoPeer remote(rtc_config, false);
 
   std::mutex mutex;
@@ -780,6 +899,7 @@ TEST_CASE("SignalingStore closes connection after invalid inputs") {
 
   rtc::Configuration rtc_config;
   rtc_config.iceServers.clear();
+  rtc_config.bindAddress = kLoopback;
   RtcEchoPeer remote(rtc_config, false);
 
   std::mutex mutex;
@@ -864,6 +984,7 @@ TEST_CASE("SignalingStore responds to ping with pong") {
 
   rtc::Configuration rtc_config;
   rtc_config.iceServers.clear();
+  rtc_config.bindAddress = kLoopback;
   RtcEchoPeer remote(rtc_config, false);
 
   std::mutex mutex;
@@ -959,4 +1080,102 @@ TEST_CASE("SignalingStore responds to ping with pong") {
   CHECK(hello_sent);
   CHECK(ping_sent);
   CHECK(pong_received);
+}
+
+TEST_CASE("SignalingStore tolerates reordered unreliable messages") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingStore store(SignalingConfig{});
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+
+  // Swap many more pairs than max_invalid_inputs allows invalid messages.
+  uint32_t msg_seq = 2;
+  int input_seq = 1;
+  for (int i = 0; i < 10; ++i) {
+    REQUIRE(client.Send(BuildInputCmdBinary(input_seq + 1, msg_seq + 1)));
+    REQUIRE(client.Send(BuildInputCmdBinary(input_seq, msg_seq)));
+    msg_seq += 2;
+    input_seq += 2;
+  }
+
+  CHECK(client.IsReady());
+  std::vector<int> received;
+  for (const auto &batch : store.DrainAllInputs()) {
+    for (const auto &input : batch.inputs) {
+      received.push_back(input.input_seq);
+    }
+  }
+  CHECK(received == std::vector<int>{2, 4, 6, 8, 10, 12, 14, 16, 18, 20});
+}
+
+TEST_CASE("SignalingStore keeps a fire request overtaken by a later input") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingStore store(SignalingConfig{});
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+
+  REQUIRE(client.Send(BuildInputCmdBinary(1, 3, 40)));
+  const auto late_shot = BuildFireRequestBinary(1, 2, 39);
+  REQUIRE(client.Send(late_shot));
+  REQUIRE(client.Send(late_shot));
+  REQUIRE(client.Send(BuildFireRequestBinary(2, 4, 41)));
+
+  const auto batches = store.DrainAllFireRequests();
+  REQUIRE(batches.size() == 1);
+  REQUIRE(batches[0].requests.size() == 2);
+  CHECK(batches[0].requests[0].client_shot_seq == 1);
+  CHECK(batches[0].requests[0].server_seq_ack == 39);
+  CHECK(batches[0].requests[1].client_shot_seq == 2);
+  CHECK(batches[0].requests[1].server_seq_ack == 41);
+}
+
+TEST_CASE("SignalingStore keeps joined players connected after the session expires") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingConfig config;
+  config.session_ttl = std::chrono::seconds(6);
+  SignalingStore store(config);
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+
+  REQUIRE(WaitUntil(
+      [&] {
+        store.ReadyConnectionIds();
+        return store.SessionCount() == 0;
+      },
+      std::chrono::seconds(10)));
+
+  CHECK(client.IsReady());
+  REQUIRE(client.Send(BuildInputCmdBinary(1, 2)));
+  CHECK(store.DrainAllInputs().size() == 1);
+  // The expired token still cannot be used for signaling.
+  CHECK_FALSE(store.DrainInputs(client.token(), "any").ok);
+}
+
+TEST_CASE("SignalingStore removes and destroys connections whose client left") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingStore store(SignalingConfig{});
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+
+  client.Close();
+  CHECK(WaitUntil([&] {
+    store.ReadyConnectionIds();
+    return store.ConnectionCount() == 0 && store.RetiredConnectionCount() == 0;
+  }));
+  CHECK(store.SessionCount() == 1);
+}
+
+TEST_CASE("SignalingStore removes and destroys abandoned connections") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingConfig config;
+  config.session_ttl = std::chrono::seconds(1);
+  SignalingStore store(config);
+  const auto session = store.CreateSession();
+  REQUIRE(store.CreateConnection(session.token, std::chrono::milliseconds(500)).ok);
+  REQUIRE(store.ConnectionCount() == 1);
+
+  CHECK(WaitUntil([&] {
+    store.ReadyConnectionIds();
+    return store.ConnectionCount() == 0 && store.RetiredConnectionCount() == 0;
+  }));
 }

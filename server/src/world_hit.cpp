@@ -44,14 +44,16 @@ struct WorldAabbBounds {
   double max_z = 0.0;
 };
 
+// Quarter turns follow three.js rotation.y (sim y is three.js z); keep in sync with
+// RotatePointByDoorSide.
 std::array<double, 2> RotateQuarterTurns(double x, double y, uint8_t quarter_turns) {
   switch (quarter_turns % 4) {
   case 1:
-    return {-y, x};
+    return {y, -x};
   case 2:
     return {-x, -y};
   case 3:
-    return {y, -x};
+    return {-y, x};
   case 0:
   default:
     return {x, y};
@@ -97,6 +99,8 @@ WorldAabbBounds BuildWorldBounds(const afps::world::StaticMeshInstance &instance
   return world;
 }
 
+// Distance at which the ray enters the bounds: 0 when it starts inside, infinity on a miss. Used
+// for pruning, so it must never exceed the distance to anything the bounds contain.
 double RaycastAabb3D(double origin_x, double origin_y, double origin_z, double dir_x, double dir_y,
                      double dir_z, const WorldAabbBounds &bounds) {
   const double inf = std::numeric_limits<double>::infinity();
@@ -132,7 +136,7 @@ double RaycastAabb3D(double origin_x, double origin_y, double origin_z, double d
   if (t_min >= 0.0) {
     return t_min;
   }
-  return t_max;
+  return 0.0;
 }
 
 afps::combat::Vec3 TransformWorldToLocalPoint(const afps::world::StaticMeshInstance &instance,
@@ -513,11 +517,14 @@ ResolveWorldRaycast(const afps::combat::Vec3 &origin, const afps::combat::Vec3 &
                     bool collision_mesh_enabled, double max_range, WorldHitBackendMode backend_mode,
                     const std::unordered_map<int, uint32_t> *collider_instance_lookup,
                     const afps::sim::RaycastWorldOptions &options, uint32_t ignore_instance_id) {
-  const WorldHitResult aabb_hit =
-      ResolveWorldRaycastAabb(origin, dir, config, world, max_range, options);
   if (backend_mode == WorldHitBackendMode::Aabb || !collision_mesh_enabled) {
-    return aabb_hit;
+    return ResolveWorldRaycastAabb(origin, dir, config, world, max_range, options);
   }
+
+  // Trace the arena bounds without the building boxes: a coarse box the mesh trace misses would
+  // otherwise hide the floor behind it.
+  const WorldHitResult bounds_hit =
+      ResolveWorldRaycastAabb(origin, dir, config, nullptr, max_range, options);
 
   uint32_t resolved_ignore_instance_id = ignore_instance_id;
   if (resolved_ignore_instance_id == 0 && options.ignore_collider_id > 0) {
@@ -546,6 +553,10 @@ ResolveWorldRaycast(const afps::combat::Vec3 &origin, const afps::combat::Vec3 &
       ResolveDetailedWorldRaycast(origin, dir, max_range, instances, registry, prefab_lookup,
                                   options, resolved_ignore_instance_id);
   if (!mesh_hit.hit) {
+    const WorldHitResult aabb_hit =
+        backend_mode == WorldHitBackendMode::Hybrid
+            ? ResolveWorldRaycastAabb(origin, dir, config, world, max_range, options)
+            : bounds_hit;
     const WorldHitFallbackPolicyInput fallback_input{
         backend_mode,
         aabb_hit.hit,
@@ -560,9 +571,8 @@ ResolveWorldRaycast(const afps::combat::Vec3 &origin, const afps::combat::Vec3 &
     return no_hit;
   }
 
-  if (aabb_hit.hit && aabb_hit.collider_id <= 0 &&
-      aabb_hit.distance + kShotRetraceEpsilonMeters < mesh_hit.distance) {
-    return aabb_hit;
+  if (bounds_hit.hit && bounds_hit.distance + kShotRetraceEpsilonMeters < mesh_hit.distance) {
+    return bounds_hit;
   }
 
   return mesh_hit;

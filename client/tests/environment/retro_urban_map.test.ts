@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { generateProceduralRetroUrbanMap } from '../../src/environment/procedural_map';
 import { __test, loadRetroUrbanMap } from '../../src/environment/retro_urban_map';
 
 let mode: 'ok' | 'error' | 'throw' = 'ok';
@@ -6,9 +7,11 @@ let loadCalls: string[] = [];
 let loadedObjects: ReturnType<typeof makeObject3D>[] = [];
 let boxHelpers: unknown[] = [];
 let gridHelpers: unknown[] = [];
+let roadGraphPoints: number[] = [];
 const env = import.meta.env as Record<string, string | undefined>;
 const originalDebug = env.VITE_DEBUG_RETRO_URBAN_BOUNDS;
 const originalGrid = env.VITE_DEBUG_RETRO_URBAN_GRID;
+const originalRoadGraph = env.VITE_DEBUG_ROAD_GRAPH;
 const originalManifestUrl = env.VITE_MAP_MANIFEST_URL;
 
 const makeScene = () => {
@@ -68,7 +71,17 @@ class MockGridHelper {
 
 vi.mock('three', () => ({
   BoxHelper: MockBoxHelper,
-  GridHelper: MockGridHelper
+  GridHelper: MockGridHelper,
+  BufferGeometry: class {
+    setAttribute() {}
+  },
+  Float32BufferAttribute: class {
+    constructor(points: number[]) {
+      roadGraphPoints = points;
+    }
+  },
+  LineBasicMaterial: class {},
+  LineSegments: class {}
 }));
 
 describe('retro urban map loader', () => {
@@ -79,6 +92,8 @@ describe('retro urban map loader', () => {
     loadedObjects = [];
     boxHelpers = [];
     gridHelpers = [];
+    roadGraphPoints = [];
+    env.VITE_DEBUG_ROAD_GRAPH = originalRoadGraph;
     env.VITE_DEBUG_RETRO_URBAN_BOUNDS = originalDebug;
     env.VITE_DEBUG_RETRO_URBAN_GRID = originalGrid;
     env.VITE_MAP_MANIFEST_URL = originalManifestUrl;
@@ -164,6 +179,40 @@ describe('retro urban map loader', () => {
 
     expect(added.length).toBe(placements.length + 1);
     expect(gridHelpers).toHaveLength(1);
+  });
+
+  it('draws the advanced road graph over the road tiles when enabled', async () => {
+    mode = 'ok';
+    env.VITE_DEBUG_ROAD_GRAPH = 'true';
+    vi.spyOn(console, 'info').mockImplementation(() => {});
+    const { scene } = makeScene();
+
+    await loadRetroUrbanMap(scene, {
+      procedural: true,
+      generator: 'advanced',
+      seed: 42,
+      arenaHalfSize: 30
+    });
+
+    const map = generateProceduralRetroUrbanMap({
+      seed: 42,
+      generator: 'advanced',
+      arenaHalfSize: 30
+    });
+    const roadCentres = new Set(
+      map.placements
+        .filter((entry) => entry.kind === 'road')
+        .map(({ position }) =>
+          [position[0], position[2]].map((value) => (value * map.mapScale).toFixed(3)).join()
+        )
+    );
+    expect(roadGraphPoints.length).toBeGreaterThan(6);
+    for (let i = 0; i < roadGraphPoints.length; i += 3) {
+      const key = [roadGraphPoints[i]!, roadGraphPoints[i + 2]!]
+        .map((value) => value.toFixed(3))
+        .join();
+      expect(roadCentres.has(key), key).toBe(true);
+    }
   });
 
   it('filters invalid placements and handles loader failures gracefully', async () => {

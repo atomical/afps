@@ -591,6 +591,8 @@ describe('map parity matrix', () => {
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
-    }
+    },
+    // Spawns the generator and the server per seed, which exceeds the 5 s default on a busy machine.
+    30_000
   );
 });

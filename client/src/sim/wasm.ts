@@ -90,6 +90,8 @@ export interface WasmSimModule {
     maxZ: number,
     surfaceType: number
   ) => void;
+  _sim_save_abilities: (handle: number, slot: number) => void;
+  _sim_restore_abilities: (handle: number, slot: number) => void;
   _sim_step: (
     handle: number,
     dt: number,
@@ -132,6 +134,8 @@ export interface WasmSimInstance {
     dashCooldown: number,
     crouched?: boolean
   ) => void;
+  saveAbilities: (slot: number) => void;
+  restoreAbilities: (slot: number) => void;
   setConfig: (config: SimConfig) => void;
   setColliders: (colliders: readonly AabbCollider[]) => void;
   dispose: () => void;
@@ -245,6 +249,14 @@ export const createWasmSim = (module: WasmSimModule, config: SimConfig = SIM_CON
     );
   };
 
+  const saveAbilities = (slot: number) => {
+    module._sim_save_abilities(handle, slot);
+  };
+
+  const restoreAbilities = (slot: number) => {
+    module._sim_restore_abilities(handle, slot);
+  };
+
   const setColliders = (colliders: readonly AabbCollider[]) => {
     module._sim_clear_colliders(handle);
     const sanitized = sanitizeColliders(colliders);
@@ -267,7 +279,7 @@ export const createWasmSim = (module: WasmSimModule, config: SimConfig = SIM_CON
     module._sim_destroy(handle);
   };
 
-  return { step, getState, reset, setState, setConfig, setColliders, dispose };
+  return { step, getState, reset, setState, saveAbilities, restoreAbilities, setConfig, setColliders, dispose };
 };
 
 export type WasmModuleFactory = () => Promise<WasmSimModule>;

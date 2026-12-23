@@ -479,3 +479,24 @@ TEST_CASE("BuildPlayerProfile emits expected fields") {
   CHECK(parsed->nickname()->str() == "Ada");
   CHECK(parsed->character_id()->str() == "casual-a");
 }
+
+TEST_CASE("MergeTickInputs keeps presses from earlier inputs in the tick") {
+  InputCmd pressed;
+  pressed.input_seq = 1;
+  pressed.move_x = -1.0;
+  pressed.jump = true;
+  pressed.dash = true;
+  pressed.sprint = true;
+  InputCmd newest;
+  newest.input_seq = 2;
+  newest.move_x = 1.0;
+
+  const InputCmd merged = MergeTickInputs({pressed, newest});
+  CHECK(merged.input_seq == 2);
+  CHECK(merged.move_x == doctest::Approx(1.0));
+  CHECK(merged.jump);
+  CHECK(merged.dash);
+  CHECK_FALSE(merged.sprint);
+  CHECK_FALSE(merged.shield);
+  CHECK(MergeTickInputs({}).input_seq == 0);
+}

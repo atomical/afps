@@ -299,6 +299,18 @@ export const createWebRtcConnector = ({
       peerConnection.close();
     };
 
+    const sendLocalCandidate = (candidate: CandidateResponse) => {
+      void signaling.sendCandidate(session.sessionToken, connection.connectionId, candidate).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes('Request failed: 400') || message.includes('invalid_request')) {
+          return;
+        }
+        logger.warn(`candidate send failed: ${message}`);
+      });
+    };
+    // The server discards candidates that arrive before the answer, so hold them until it has it.
+    let candidatesAwaitingAnswer: CandidateResponse[] | null = [];
+
     peerConnection.onicecandidate = (event) => {
       if (!event.candidate) {
         return;
@@ -310,13 +322,11 @@ export const createWebRtcConnector = ({
       if (!candidate.candidate || !candidate.sdpMid) {
         return;
       }
-      void signaling.sendCandidate(session.sessionToken, connection.connectionId, candidate).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('Request failed: 400') || message.includes('invalid_request')) {
-          return;
-        }
-        logger.warn(`candidate send failed: ${message}`);
-      });
+      if (candidatesAwaitingAnswer) {
+        candidatesAwaitingAnswer.push(candidate);
+        return;
+      }
+      sendLocalCandidate(candidate);
     };
 
     peerConnection.oniceconnectionstatechange = () => {
@@ -357,6 +367,9 @@ export const createWebRtcConnector = ({
         type: localAnswer.type ?? 'answer',
         sdp: localAnswer.sdp ?? ''
       });
+      const heldCandidates = candidatesAwaitingAnswer;
+      candidatesAwaitingAnswer = null;
+      heldCandidates.forEach(sendLocalCandidate);
 
       const channel =
         reliableChannel ?? (await waitForChannelEvent(reliablePromise, timers, connectTimeoutMs));

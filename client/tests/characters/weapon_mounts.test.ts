@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  isFallbackMountCatalog,
   loadWeaponMountCatalog,
   resolveWeaponMount,
   serializeWeaponMountCatalog
@@ -110,6 +111,17 @@ describe('weapon mount catalog', () => {
       rotation: [0, 0, 0],
       scale: 1
     });
+  });
+
+  it('tells an empty mount file from one that could not be used', async () => {
+    const load = async (payload: unknown, ok = true) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok, json: async () => payload }));
+      return isFallbackMountCatalog(await loadWeaponMountCatalog('test://catalog'));
+    };
+    expect(await load({ entries: [] })).toBe(false);
+    expect(await load({ entries: [null] })).toBe(true);
+    expect(await load({})).toBe(true);
+    expect(await load({ entries: [] }, false)).toBe(true);
   });
 
   it('serializes entries deterministically', () => {

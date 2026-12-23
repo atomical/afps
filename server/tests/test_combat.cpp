@@ -4,9 +4,11 @@
 #include "sim/sim.h"
 #include "world_hit.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <random>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -125,6 +127,10 @@ TEST_CASE("ViewDirection aligns with yaw/pitch conventions") {
   CHECK(dir.x == doctest::Approx(0.0));
   CHECK(dir.y == doctest::Approx(-1.0));
   CHECK(dir.z == doctest::Approx(0.0));
+
+  // Positive pitch looks down, as sent by the client.
+  CHECK(ViewDirection(SanitizeViewAngles(0.0, 0.5)).z < 0.0);
+  CHECK(afps::sim::ViewDirection(afps::sim::SanitizeViewAngles(0.0, 0.5)).z < 0.0);
 }
 
 TEST_CASE("ApplyDamage reduces health and increments scores on kill") {
@@ -1097,6 +1103,53 @@ TEST_CASE("ComputeExplosionDamage applies falloff") {
   CHECK(damage_b == doctest::Approx(max_damage * 0.5));
 }
 
+TEST_CASE("ComputeExplosionDamage is blocked by walls but not by low cover") {
+  afps::sim::SimConfig config = afps::sim::kDefaultSimConfig;
+  config.arena_half_size = 20.0;
+  std::unordered_map<std::string, afps::sim::PlayerState> players;
+  players["behind"].x = 2.0;
+  players["same_side"].x = -2.0;
+
+  const auto targets_with_wall = [&](double wall_height) {
+    afps::sim::CollisionWorld world;
+    afps::sim::AabbCollider wall;
+    wall.id = 1;
+    wall.min_x = 0.0;
+    wall.max_x = 0.5;
+    wall.min_y = -5.0;
+    wall.max_y = 5.0;
+    wall.min_z = 0.0;
+    wall.max_z = wall_height;
+    afps::sim::AddAabbCollider(world, wall);
+    const auto blocked = [&](const afps::combat::Vec3 &from, const afps::combat::Vec3 &to) {
+      const double dx = to.x - from.x;
+      const double dy = to.y - from.y;
+      const double dz = to.z - from.z;
+      const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+      const auto hit = afps::sim::RaycastWorld({from.x, from.y, from.z},
+                                               {dx / len, dy / len, dz / len}, config, &world);
+      return hit.hit && hit.t + 1e-4 < len;
+    };
+    // A rocket that hit the wall's near face.
+    afps::combat::ProjectileImpact impact;
+    impact.hit = true;
+    impact.hit_world = true;
+    impact.position = {0.0, 0.0, 0.8};
+    impact.normal = {-1.0, 0.0, 0.0};
+    std::vector<std::string> ids;
+    for (const auto &hit : ComputeExplosionDamage(afps::combat::ExplosionOrigin(impact), 6.0, 100.0,
+                                                  config, players, "", blocked)) {
+      ids.push_back(hit.target_id);
+    }
+    std::sort(ids.begin(), ids.end());
+    return ids;
+  };
+
+  CHECK(targets_with_wall(4.0) == std::vector<std::string>{"same_side"});
+  // Hitting just below the top of a low wall leaves the eyes behind it exposed.
+  CHECK(targets_with_wall(0.81) == std::vector<std::string>{"behind", "same_side"});
+}
+
 TEST_CASE("ComputeExplosionDamage uses crouched player center height with config") {
   afps::sim::SimConfig config = afps::sim::kDefaultSimConfig;
   config.player_height = 1.7;
@@ -1176,4 +1229,183 @@ TEST_CASE("ComputeExplosionDamage handles random inputs safely") {
       CHECK(hit.distance <= radius + 1e-6);
     }
   }
+}
+
+TEST_CASE("ResolveHitscan hits a player through the top of the hit volume") {
+  const afps::sim::SimConfig config = afps::sim::kDefaultSimConfig;
+  const double pi = std::acos(-1.0);
+
+  afps::sim::PlayerState shooter_state;
+  shooter_state.z = 3.0;
+  afps::sim::PlayerState target_state;
+  target_state.x = 0.7;
+  std::unordered_map<std::string, PoseHistory> histories;
+  histories.emplace("shooter", PoseHistory(4));
+  histories.emplace("target", PoseHistory(4));
+  histories["shooter"].Push(1, shooter_state);
+  histories["target"].Push(1, target_state);
+
+  // Aim at the centre of the target's head from almost directly above.
+  const double drop = shooter_state.z + afps::sim::ResolveEyeHeight(config) - config.player_height;
+  const double pitch = std::atan2(drop, target_state.x);
+  const auto hit = ResolveHitscan("shooter", histories, 1, {pi / 2.0, pitch}, config, 60.0);
+  REQUIRE(hit.hit);
+  CHECK(hit.position.z == doctest::Approx(config.player_height));
+  CHECK(hit.position.x == doctest::Approx(target_state.x));
+}
+
+TEST_CASE("ResolveProjectileImpact hits a player the projectile starts inside") {
+  const afps::sim::SimConfig config = afps::sim::kDefaultSimConfig;
+  std::unordered_map<std::string, afps::sim::PlayerState> players;
+  players.emplace("target", afps::sim::PlayerState{});
+
+  ProjectileState projectile;
+  projectile.position = {0.0, 0.0, 1.0};
+  projectile.radius = 0.15;
+  const auto impact =
+      ResolveProjectileImpact(projectile, {0.1, 0.0, 0.0}, config, players, "owner");
+  REQUIRE(impact.hit);
+  CHECK(impact.target_id == "target");
+  CHECK(impact.t == doctest::Approx(0.0));
+}
+
+TEST_CASE("Dead players do not block hitscan") {
+  const afps::sim::SimConfig config = afps::sim::kDefaultSimConfig;
+  std::unordered_map<std::string, PoseHistory> histories;
+  for (const char *id : {"shooter", "corpse", "target"}) {
+    histories.emplace(id, PoseHistory(4));
+  }
+  auto corpse_combat = CreateCombatState();
+  const auto alive = CreateCombatState();
+  afps::sim::PlayerState corpse_state;
+  corpse_state.y = -3.0;
+  afps::sim::PlayerState target_state;
+  target_state.y = -6.0;
+  auto record = [&](int tick) {
+    afps::combat::RecordPose(histories["shooter"], alive, tick, {});
+    afps::combat::RecordPose(histories["corpse"], corpse_combat, tick, corpse_state);
+    afps::combat::RecordPose(histories["target"], alive, tick, target_state);
+  };
+
+  record(1);
+  CHECK(ResolveHitscan("shooter", histories, 1, {0.0, 0.0}, config, 50.0).target_id == "corpse");
+
+  REQUIRE(ApplyDamage(corpse_combat, nullptr, 1000.0));
+  record(2);
+  CHECK(ResolveHitscan("shooter", histories, 2, {0.0, 0.0}, config, 50.0).target_id == "target");
+
+  // After a respawn, rewinding must not find the pose from the previous life.
+  corpse_combat = CreateCombatState();
+  corpse_state.y = 20.0;
+  record(3);
+  CHECK(ResolveHitscan("shooter", histories, 1, {0.0, 0.0}, config, 50.0).target_id == "target");
+}
+
+TEST_CASE("Fire cooldown accepts shots sent at the weapon's rate") {
+  // Same truncation to nanoseconds as TickAccumulator at 60 Hz.
+  const double dt = 0.016666666;
+  for (const double weapon_cooldown : {0.08, 0.085, 0.1, 0.125, 0.2, 0.35, 0.9, 1.25}) {
+    CAPTURE(weapon_cooldown);
+    double cooldown = 0.0;
+    int sent = 0;
+    int accepted = 0;
+    double next_shot = 0.0;
+    for (int tick = 1; tick <= 60 * 60; ++tick) {
+      cooldown = std::max(0.0, cooldown - dt);
+      while (next_shot <= tick * dt) {
+        ++sent;
+        if (afps::combat::IsFireCooldownReady(cooldown, dt)) {
+          ++accepted;
+          afps::combat::StartFireCooldown(cooldown, weapon_cooldown);
+        }
+        next_shot += weapon_cooldown;
+      }
+    }
+    CHECK(accepted == sent);
+  }
+}
+
+TEST_CASE("Fire cooldown keeps spammed requests at the weapon's rate") {
+  const double dt = 0.016666666;
+  const double weapon_cooldown = 0.085;
+  double cooldown = 0.0;
+  int accepted = 0;
+  const int ticks = 60 * 60;
+  for (int tick = 0; tick < ticks; ++tick) {
+    cooldown = std::max(0.0, cooldown - dt);
+    for (int request = 0; request < 3; ++request) {
+      if (afps::combat::IsFireCooldownReady(cooldown, dt)) {
+        ++accepted;
+        afps::combat::StartFireCooldown(cooldown, weapon_cooldown);
+      }
+    }
+  }
+  CHECK(accepted <= static_cast<int>(ticks * dt / weapon_cooldown) + 2);
+}
+
+TEST_CASE("ApplyAmmoPickup ends a reload when it fills the magazine") {
+  int ammo = 0;
+  double reload_timer = 0.8;
+  afps::combat::ApplyAmmoPickup(ammo, reload_timer, 5, 30);
+  CHECK(ammo == 5);
+  CHECK(reload_timer == doctest::Approx(0.8));
+
+  afps::combat::ApplyAmmoPickup(ammo, reload_timer, 0, 30);
+  CHECK(ammo == 30);
+  CHECK(reload_timer == 0.0);
+}
+
+TEST_CASE("SnapshotAckHistory maps an ack to the newest fully received tick") {
+  afps::combat::SnapshotAckHistory acks;
+  CHECK_FALSE(acks.TickForAck(5).has_value());
+
+  // Two players per snapshot tick, with other messages using sequence numbers in between.
+  acks.Record(10, 100);
+  acks.Record(11, 100);
+  acks.Record(15, 103);
+  acks.Record(16, 103);
+
+  CHECK_FALSE(acks.TickForAck(0).has_value());
+  CHECK_FALSE(acks.TickForAck(9).has_value());
+  CHECK(acks.TickForAck(11) == 100);
+  CHECK(acks.TickForAck(15) == 100);
+  CHECK(acks.TickForAck(16) == 103);
+  CHECK(acks.TickForAck(40) == 103);
+}
+
+TEST_CASE("ResolveRewindTick follows the ack and clamps to 250 ms") {
+  using afps::combat::ResolveRewindTick;
+  afps::combat::SnapshotAckHistory acks;
+  acks.Record(10, 100);
+  acks.Record(20, 130);
+
+  CHECK(ResolveRewindTick(&acks, 20, 136, 60) == 130);
+  CHECK(ResolveRewindTick(&acks, 10, 136, 60) == 121);
+  CHECK(ResolveRewindTick(&acks, 0, 136, 60) == 136);
+  CHECK(ResolveRewindTick(&acks, 5, 136, 60) == 136);
+  CHECK(ResolveRewindTick(nullptr, 20, 136, 60) == 136);
+}
+
+TEST_CASE("ResolveHitscan rewinds targets while the shooter stays at the current tick") {
+  const afps::sim::SimConfig config = afps::sim::kDefaultSimConfig;
+  std::unordered_map<std::string, PoseHistory> histories;
+  histories.emplace("shooter", PoseHistory(20));
+  histories.emplace("target", PoseHistory(20));
+  // Both strafe at sprint speed; the client last saw the target at tick 1 and fires at tick 7.
+  for (int tick = 1; tick <= 7; ++tick) {
+    afps::sim::PlayerState shooter_state;
+    shooter_state.x = -7.5 * (tick - 7) / 60.0;
+    histories["shooter"].Push(tick, shooter_state);
+    afps::sim::PlayerState target_state;
+    target_state.x = 7.5 * (tick - 1) / 60.0;
+    target_state.y = -5.0;
+    histories["target"].Push(tick, target_state);
+  }
+
+  // Aim straight at where the target was drawn, from the shooter's current position.
+  CHECK_FALSE(ResolveHitscan("shooter", histories, 7, {0.0, 0.0}, config, 50.0).hit);
+  CHECK_FALSE(ResolveHitscan("shooter", histories, 1, {0.0, 0.0}, config, 50.0).hit);
+  const auto hit = ResolveHitscan("shooter", histories, 1, {0.0, 0.0}, config, 50.0, nullptr, 7);
+  REQUIRE(hit.hit);
+  CHECK(hit.position.x == doctest::Approx(0.0));
 }

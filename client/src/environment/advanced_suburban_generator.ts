@@ -646,6 +646,17 @@ export const DEFAULT_ADVANCED_SUBURBAN_CONFIG: MapGenConfig = {
   seed: 0
 };
 
+// Scene units per cell; multiplied by the map scale (2.5) this is 6 m.
+export const ADVANCED_TILE_SIZE = 2.4;
+const MIN_GRID_CELLS = 7;
+const MAX_ARENA_GRID_CELLS = 31;
+
+// Largest odd grid whose outermost whole cells still lie inside the arena walls.
+export const resolveArenaGridCells = (arenaHalfSize: number, cellMeters: number) => {
+  const radius = Math.floor(arenaHalfSize / cellMeters - 0.5);
+  return Math.max(MIN_GRID_CELLS, Math.min(radius * 2 + 1, MAX_ARENA_GRID_CELLS));
+};
+
 export const mergeAdvancedSuburbanConfig = (
   partial: Partial<MapGenConfig> | undefined,
   fallbackSeed: number,
@@ -658,11 +669,11 @@ export const mergeAdvancedSuburbanConfig = (
     ...(partial ?? {})
   };
   merged.width = Math.max(
-    12,
+    MIN_GRID_CELLS,
     Math.min(128, Math.floor(widthOverride ?? partial?.width ?? merged.width))
   );
   merged.height = Math.max(
-    12,
+    MIN_GRID_CELLS,
     Math.min(128, Math.floor(heightOverride ?? partial?.height ?? merged.height))
   );
   const seedFromPartial = partial?.seed;
@@ -1250,6 +1261,8 @@ const countBits = (value: number) => {
   return bits;
 };
 
+// At rotation 0 the ground road GLBs open towards: straight east/west, corner
+// north/west, end east, T every side but south. North is +z in the scene.
 const resolveRoadPieceType = (
   mask: number
 ): { type: 'invalid' | 'end' | 'straight' | 'corner' | 't' | 'cross'; rotationY: number } => {
@@ -1268,31 +1281,39 @@ const resolveRoadPieceType = (
   }
   if (bits === 2) {
     if (mask === (ROAD_NORTH | ROAD_SOUTH)) {
-      return { type: 'straight', rotationY: 0 };
-    }
-    if (mask === (ROAD_EAST | ROAD_WEST)) {
       return { type: 'straight', rotationY: HALF_PI };
     }
-    if (mask === (ROAD_NORTH | ROAD_EAST)) {
-      return { type: 'corner', rotationY: 0 };
+    if (mask === (ROAD_EAST | ROAD_WEST)) {
+      return { type: 'straight', rotationY: 0 };
     }
-    if (mask === (ROAD_EAST | ROAD_SOUTH)) {
+    if (mask === (ROAD_NORTH | ROAD_EAST)) {
       return { type: 'corner', rotationY: HALF_PI };
     }
-    if (mask === (ROAD_SOUTH | ROAD_WEST)) {
+    if (mask === (ROAD_EAST | ROAD_SOUTH)) {
       return { type: 'corner', rotationY: Math.PI };
     }
-    if (mask === (ROAD_WEST | ROAD_NORTH)) {
+    if (mask === (ROAD_SOUTH | ROAD_WEST)) {
       return { type: 'corner', rotationY: -HALF_PI };
+    }
+    if (mask === (ROAD_WEST | ROAD_NORTH)) {
+      return { type: 'corner', rotationY: 0 };
     }
   }
   if (bits === 1) {
-    if (mask === ROAD_NORTH) return { type: 'end', rotationY: Math.PI };
-    if (mask === ROAD_EAST) return { type: 'end', rotationY: -HALF_PI };
-    if (mask === ROAD_SOUTH) return { type: 'end', rotationY: 0 };
-    if (mask === ROAD_WEST) return { type: 'end', rotationY: HALF_PI };
+    if (mask === ROAD_NORTH) return { type: 'end', rotationY: -HALF_PI };
+    if (mask === ROAD_EAST) return { type: 'end', rotationY: 0 };
+    if (mask === ROAD_SOUTH) return { type: 'end', rotationY: HALF_PI };
+    if (mask === ROAD_WEST) return { type: 'end', rotationY: Math.PI };
   }
   return { type: 'invalid', rotationY: 0 };
+};
+
+// Unlike the ground straights, the bridge GLB runs north/south at rotation 0. The slants
+// run east/west.
+const resolveElevatedRotation = (file: string, mask: number) => {
+  const runsNorthSouth = (mask & (ROAD_NORTH | ROAD_SOUTH)) !== 0;
+  const modelRunsNorthSouth = file === 'roads/road-bridge.glb';
+  return runsNorthSouth === modelRunsNorthSouth ? 0 : HALF_PI;
 };
 
 interface RoadPrefabResolution {
@@ -1437,7 +1458,7 @@ class RoadPrefabResolver {
               cellX,
               cellY,
               position: [cellX * this.tileSize, 1.2, cellY * this.tileSize],
-              rotation: [0, piece.rotationY, 0]
+              rotation: [0, resolveElevatedRotation(file, mask), 0]
             });
           }
         }

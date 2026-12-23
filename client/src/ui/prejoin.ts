@@ -112,6 +112,7 @@ export const createPrejoinOverlay = (
   } | null = null;
   let previewInit: Promise<void> | null = null;
   let previewToken = 0;
+  let disposed = false;
 
   const ensurePreviewRenderer = () => {
     if (!canRenderPreview || previewRenderer || previewInit) {
@@ -121,6 +122,9 @@ export const createPrejoinOverlay = (
       try {
         const three = await import('three');
         const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+        if (disposed) {
+          return;
+        }
 
         const renderer = new three.WebGLRenderer({
           canvas: previewCanvas,
@@ -536,6 +540,8 @@ export const createPrejoinOverlay = (
   };
 
   const dispose = () => {
+    disposed = true;
+    previewToken += 1;
     previewRenderer?.dispose();
     window.removeEventListener('resize', onResize);
     rosterObserver?.disconnect();

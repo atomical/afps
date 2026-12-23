@@ -136,4 +136,16 @@ describe('audio manager', () => {
     const source = context.getLastSource();
     expect(source?.playbackRate.value).toBeCloseTo(1.3);
   });
+
+  it('orients the listener Y-up so sources pan left and right', () => {
+    const context = makeContext();
+    createAudioManager({ context }).setListenerPosition({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+    const { upX, upY, upZ } = context.listener;
+    expect([upX.value, upY.value, upZ.value]).toEqual([0, 1, 0]);
+
+    const setOrientation = vi.fn();
+    const legacy = Object.assign(makeContext(), { listener: { setPosition: vi.fn(), setOrientation } });
+    createAudioManager({ context: legacy }).setListenerPosition({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 });
+    expect(setOrientation).toHaveBeenCalledWith(0, 0, -1, 0, 1, 0);
+  });
 });

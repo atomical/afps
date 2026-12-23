@@ -81,6 +81,13 @@ Important fields:
 
 Defaults live in `DEFAULT_ADVANCED_SUBURBAN_CONFIG`.
 
+### Fitting the arena
+
+Playable maps override `width`/`height` so that every whole cell lies inside the arena walls. Both
+`procedural_map.ts` and `tools/generate_advanced_map_manifest.mjs` use `ADVANCED_TILE_SIZE` (2.4 scene
+units, 6 m per cell) and `resolveArenaGridCells(arenaHalfSize, cellMeters)`. With the default
+`arenaHalfSize` of 30 this gives a 9x9 grid. The smallest supported grid is 7x7.
+
 ## Asset Metadata
 
 `AssetRegistry` defines metadata for:
@@ -133,5 +140,6 @@ Generator tests:
 
 - `client/tests/environment/advanced_suburban_generator.test.ts`
 - `client/tests/environment/procedural_map.test.ts` (advanced mode integration)
+- `client/tests/environment/road_orientation.test.ts` (road tiles line up with their neighbours)
 
 They cover determinism, connectivity, no overlaps, full land assignment, prefab variety, and performance sanity for large maps.

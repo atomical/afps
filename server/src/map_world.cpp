@@ -195,14 +195,15 @@ void AddStaticMeshInstance(GeneratedMapWorld &generated,
   generated.static_mesh_instances.push_back(std::move(instance));
 }
 
+// Matches the rendered rotation: three.js rotation.y = +90deg (West) maps (x, z) to (z, -x), and sim y is three.js z.
 std::array<double, 2> RotatePointByDoorSide(double x, double y, DoorSide door_side) {
   switch (door_side) {
     case DoorSide::West:
-      return {-y, x};
+      return {y, -x};
     case DoorSide::North:
       return {-x, -y};
     case DoorSide::East:
-      return {y, -x};
+      return {-y, x};
     case DoorSide::South:
     default:
       return {x, y};
@@ -681,7 +682,8 @@ void BuildPickupsFromBuildings(const std::vector<BuildingWorld> &buildings,
   }
 
   size_t weapon_count = 0;
-  for (size_t i = 0; i < buildings.size() && weapon_count < 2; ++i) {
+  // Buildings that already carry a health pickup are not reused; the fallback spots fill in.
+  for (size_t i = 0; i < buildings.size() - health_count && weapon_count < 2; ++i) {
     const size_t index = buildings.size() - 1 - i;
     PickupSpawn pickup;
     pickup.id = pickup_id++;

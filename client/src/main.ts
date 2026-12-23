@@ -79,6 +79,8 @@ const ADS_FOV_MULTIPLIER = 0.78;
 const ADS_OPTIC_FOV_MULTIPLIER = 0.68;
 const RECOIL_RECOVERY_SPEED = 10;
 const RECOIL_RECOVERY_MIN = 4;
+const MAX_VIEW_PITCH = Math.PI / 2 - 0.01;
+const PLAYER_STALE_MS = 8000;
 const SERVER_STALE_TIMEOUT_MS = 4000;
 const SERVER_STALE_POLL_INTERVAL_MS = 500;
 const FOOTSTEP_STRIDE = resolvePlayerHeight(SIM_CONFIG);
@@ -1138,6 +1140,8 @@ let remotePruneInterval: number | null = null;
 let localConnectionId: string | null = null;
 const playerProfiles = new Map<string, NetPlayerProfile>();
 const lastSnapshots = new Map<string, StateSnapshot>();
+const playerLastSeenAt = new Map<string, number>();
+let localPlayerAlive = true;
 let localAvatarActive = false;
 let lastLocalAvatarSample: { x: number; y: number; z: number; time: number } | null = null;
 let gameEventQueue: GameEventQueue | null = null;
@@ -1306,11 +1310,15 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
     }
   }
   const baseAngles = app.getLookAngles();
-  const viewAngles = { yaw: baseAngles.yaw + recoilYaw, pitch: baseAngles.pitch + recoilPitch };
+  const viewAngles = {
+    yaw: baseAngles.yaw + recoilYaw,
+    pitch: Math.max(-MAX_VIEW_PITCH, Math.min(MAX_VIEW_PITCH, baseAngles.pitch + recoilPitch))
+  };
   const cameraRef = app.state.camera;
   if (cameraRef?.rotation) {
-    cameraRef.rotation.y = -viewAngles.yaw;
-    cameraRef.rotation.x = -viewAngles.pitch;
+    // Offset rather than overwrite: the app has already posed the camera, including the death fall.
+    cameraRef.rotation.y -= viewAngles.yaw - baseAngles.yaw;
+    cameraRef.rotation.x -= viewAngles.pitch - baseAngles.pitch;
   }
   if (cameraRef && typeof cameraRef.fov === 'number') {
     const targetFov = baseFov * (1 - adsBlend * (1 - resolveAdsFovMultiplier(localLoadoutBits)));
@@ -1395,6 +1403,21 @@ const buildScoreboardRows = () => {
 };
 const refreshScoreboard = () => {
   scoreboard.setRows(buildScoreboardRows());
+};
+const pruneDepartedPlayers = (serverActivityAt: number) => {
+  let removed = false;
+  for (const [id, seenAt] of playerLastSeenAt) {
+    if (id === localConnectionId || serverActivityAt - seenAt <= PLAYER_STALE_MS) {
+      continue;
+    }
+    playerLastSeenAt.delete(id);
+    playerProfiles.delete(id);
+    lastSnapshots.delete(id);
+    removed = true;
+  }
+  if (removed) {
+    refreshScoreboard();
+  }
 };
 refreshScoreboard();
 const debugHud = (import.meta.env?.VITE_DEBUG_HUD ?? '') === 'true';
@@ -1650,7 +1673,21 @@ const setDebugOverlaysVisible = (visible: boolean) => {
 };
 setDebugOverlaysVisible(false);
 
+const isTextEntryTarget = (target: EventTarget | null) => {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  return (
+    target.isContentEditable ||
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLInputElement && target.type === 'text')
+  );
+};
+
 window.addEventListener('keydown', (event) => {
+  if (isTextEntryTarget(event.target)) {
+    return;
+  }
   if (event.code === 'KeyP') {
     if (!event.repeat) {
       scoreboardVisible = true;
@@ -1745,6 +1782,7 @@ if (!signalingUrl) {
   };
   const handlePlayerProfile = (profile: NetPlayerProfile) => {
     playerProfiles.set(profile.clientId, profile);
+    playerLastSeenAt.set(profile.clientId, window.performance.now());
     remoteAvatars.setProfile(profile);
     refreshScoreboard();
   };
@@ -1754,14 +1792,19 @@ if (!signalingUrl) {
     refreshStatusVisibility();
     playerProfiles.clear();
     lastSnapshots.clear();
+    playerLastSeenAt.clear();
+    localPlayerAlive = true;
     localConnectionId = null;
     remoteAvatars.setLocalClientId(null);
     refreshScoreboard();
-    remotePruneInterval = window.setInterval(() => remoteAvatars.prune(window.performance.now()), 2000);
     let lastSnapshotAt = 0;
     let lastRttMs = 0;
     let lastPredictionError = 0;
     let lastServerActivityAt = window.performance.now();
+    remotePruneInterval = window.setInterval(() => {
+      remoteAvatars.prune(window.performance.now());
+      pruneDepartedPlayers(lastServerActivityAt);
+    }, 2000);
     let snapshotKeyframeInterval: number | null = null;
     let lastEventSampleAt = 0;
     let lastEventReceived = 0;
@@ -1893,6 +1936,7 @@ if (!signalingUrl) {
         snapshot.clientId === localConnectionId;
       if (snapshot.clientId) {
         lastSnapshots.set(snapshot.clientId, snapshot);
+        playerLastSeenAt.set(snapshot.clientId, now);
         refreshScoreboard();
       }
       if (snapshot.clientId && !isLocalSnapshot) {
@@ -1902,6 +1946,7 @@ if (!signalingUrl) {
         return;
       }
       lastSnapshotAt = now;
+      localPlayerAlive = !(snapshot.health <= 0);
       lastPredictionError = app.ingestSnapshot(snapshot, now);
       updateMetrics();
       hudStore.dispatch({ type: 'vitals', value: { health: snapshot.health, ammo: snapshot.ammoInMag } });
@@ -2786,6 +2831,7 @@ const debugFxLog = (...args: unknown[]) => {
         }
         refreshStatusVisibility();
         refreshHudLockState();
+        app.startSession();
         app.setSnapshotRate(session.serverHello.snapshotRate);
         app.setTickRate(session.serverHello.serverTickRate);
         app.setMapSeed(session.serverHello.mapSeed ?? 0);
@@ -2804,7 +2850,11 @@ const debugFxLog = (...args: unknown[]) => {
         };
         sendLoadoutBits(localLoadoutBits);
 
-        sampler = createInputSampler({ target: window, weaponSlots: WEAPON_DEFS.length });
+        sampler = createInputSampler({
+          target: window,
+          weaponSlots: WEAPON_DEFS.length,
+          isMouseActive: () => !settingsVisible && shouldApplyLook()
+        });
         const lastFireTimes = new Map<number, number>();
         let clientShotSeq = 0;
         activeSession = session;
@@ -2837,6 +2887,18 @@ const debugFxLog = (...args: unknown[]) => {
               debugOverlaysVisible && pendingDecalDebugReports.length > 0
                 ? pendingDecalDebugReports.shift()
                 : undefined;
+            // Track the physical button through death so holding it does not count as a new press on respawn.
+            const firePressed = cmd.fire && !lastFire;
+            lastFire = cmd.fire;
+            if (!localPlayerAlive) {
+              cmd.jump = false;
+              cmd.fire = false;
+              cmd.ads = false;
+              cmd.dash = false;
+              cmd.grapple = false;
+              cmd.shield = false;
+              cmd.shockwave = false;
+            }
             const lookX = cmd.lookDeltaX;
             const lookY = cmd.lookDeltaY;
             adsTarget = cmd.ads ? 1 : 0;
@@ -2852,9 +2914,6 @@ const debugFxLog = (...args: unknown[]) => {
             cmd.viewYaw = angles.yaw;
             cmd.viewPitch = angles.pitch;
             applyMovementYaw(cmd, cmd.viewYaw);
-            const firePressed = cmd.fire && !lastFire;
-            const fireHeld = cmd.fire;
-            lastFire = cmd.fire;
             const nextSlot = resolveWeaponSlot(cmd.weaponSlot);
             cmd.weaponSlot = nextSlot;
             if (nextSlot !== currentWeaponSlot) {
@@ -2872,8 +2931,7 @@ const debugFxLog = (...args: unknown[]) => {
             }
             const weapon = WEAPON_DEFS[currentWeaponSlot];
             if (weapon) {
-              const shouldFire =
-                weapon.fireMode === 'FULL_AUTO' ? fireHeld : firePressed;
+              const shouldFire = cmd.fire && (weapon.fireMode === 'FULL_AUTO' || firePressed);
               if (shouldFire) {
                 const now = window.performance.now();
                 const cooldownMs = weapon.cooldownSeconds * 1000;
@@ -2917,7 +2975,8 @@ const debugFxLog = (...args: unknown[]) => {
                     )
                   );
                   const kick = resolveRecoilKick(weapon, localLoadoutBits, adsBlend, clientShotSeq);
-                  recoilPitch = Math.min(recoilPitch + kick.pitch, 0.6);
+                  // Look pitch is positive downward, so an upward kick is negative.
+                  recoilPitch = Math.max(recoilPitch - kick.pitch, -0.6);
                   recoilYaw = Math.max(-0.6, Math.min(0.6, recoilYaw + kick.yaw));
                 }
               }
@@ -2988,6 +3047,8 @@ const debugFxLog = (...args: unknown[]) => {
           sendLoadoutBits = null;
           remoteAvatars.dispose();
           casingPool.dispose();
+          // The next join only announces pickups that are active at that time.
+          pickupManager.dispose();
           if (activeSession === session) {
             activeSession = null;
           }

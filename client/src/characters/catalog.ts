@@ -37,6 +37,10 @@ const FALLBACK_CATALOG: CharacterCatalog = {
   ]
 };
 
+// True when the manifest could not be loaded and the built-in placeholders are in use.
+export const isFallbackCharacterCatalog = (catalog: CharacterCatalog) =>
+  catalog === FALLBACK_CATALOG;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
@@ -175,8 +179,8 @@ export const loadCharacterCatalog = async (manifestUrl = MANIFEST_URL): Promise<
       return FALLBACK_CATALOG;
     }
     const data = (await response.json()) as unknown;
-    const catalog = normalizeCatalog(data) ?? FALLBACK_CATALOG;
-    return applyWeaponMounts(catalog);
+    const catalog = normalizeCatalog(data);
+    return catalog ? await applyWeaponMounts(catalog) : FALLBACK_CATALOG;
   } catch {
     return FALLBACK_CATALOG;
   }

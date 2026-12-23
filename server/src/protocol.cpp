@@ -160,6 +160,21 @@ bool ParseClientHelloPayload(const std::vector<uint8_t> &payload, ClientHello &o
   return true;
 }
 
+InputCmd MergeTickInputs(const std::vector<InputCmd> &inputs) {
+  if (inputs.empty()) {
+    return {};
+  }
+  InputCmd merged = inputs.back();
+  for (const auto &input : inputs) {
+    merged.jump = merged.jump || input.jump;
+    merged.dash = merged.dash || input.dash;
+    merged.grapple = merged.grapple || input.grapple;
+    merged.shield = merged.shield || input.shield;
+    merged.shockwave = merged.shockwave || input.shockwave;
+  }
+  return merged;
+}
+
 bool ParseInputCmdPayload(const std::vector<uint8_t> &payload, InputCmd &out, std::string &error) {
   const auto *cmd = VerifyPayload<afps::protocol::InputCmd>(payload, error);
   if (!cmd) {

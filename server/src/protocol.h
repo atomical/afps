@@ -104,6 +104,10 @@ struct InputCmd {
   double debug_trace_hit_normal_z = 0.0;
 };
 
+// Collapses the inputs received during one tick into the one to simulate: the newest input, plus any
+// button press from an earlier input in the batch that would otherwise never reach the simulation.
+InputCmd MergeTickInputs(const std::vector<InputCmd> &inputs);
+
 struct FireWeaponRequest {
   int client_shot_seq = 0;
   std::string weapon_id;
@@ -121,6 +125,8 @@ struct FireWeaponRequest {
   double debug_view_yaw = 0.0;
   double debug_view_pitch = 0.0;
   bool debug_projection_telemetry_enabled = false;
+  // Highest server msgSeq the client had seen when it fired (from the envelope header, not the payload).
+  int server_seq_ack = 0;
 };
 
 struct SetLoadoutRequest {

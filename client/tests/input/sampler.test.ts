@@ -344,4 +344,85 @@ describe('input sampler', () => {
 
     sampler.dispose();
   });
+
+  it('reports a tap that ends between samples exactly once', () => {
+    const sampler = createInputSampler({ target: window });
+    const actions = { jump: 'Space', dash: 'KeyE', grapple: 'KeyQ', shield: 'KeyF', shockwave: 'KeyR' } as const;
+
+    for (const code of Object.values(actions)) {
+      dispatchKey('keydown', code);
+      dispatchKey('keyup', code);
+    }
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 0 }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+
+    const first = sampler.sample();
+    const second = sampler.sample();
+    for (const action of [...(Object.keys(actions) as Array<keyof typeof actions>), 'fire' as const]) {
+      expect(first[action]).toBe(true);
+      expect(second[action]).toBe(false);
+    }
+
+    sampler.dispose();
+  });
+
+  it('drops pending taps on blur and ignores key repeats', () => {
+    const sampler = createInputSampler({ target: window });
+
+    dispatchKey('keydown', 'Space');
+    dispatchKey('keyup', 'Space');
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 0 }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+    window.dispatchEvent(new Event('blur'));
+    let sample = sampler.sample();
+    expect(sample.jump).toBe(false);
+    expect(sample.fire).toBe(false);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', repeat: true }));
+    dispatchKey('keyup', 'Space');
+    sample = sampler.sample();
+    expect(sample.jump).toBe(false);
+
+    sampler.dispose();
+  });
+
+  it('keeps mouse buttons and wheel out of the game while the mouse is inactive', () => {
+    let active = false;
+    const sampler = createInputSampler({ target: window, weaponSlots: 3, isMouseActive: () => active });
+
+    // The click that acquires pointer lock starts while inactive and must not fire once locked.
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 0 }));
+    active = true;
+    expect(sampler.sample().fire).toBe(false);
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0 }));
+
+    // Opening a menu releases held buttons, and they stay released until pressed again.
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 0 }));
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 2 }));
+    active = false;
+    expect(sampler.sample()).toMatchObject({ fire: false, ads: false });
+    active = true;
+    expect(sampler.sample()).toMatchObject({ fire: false, ads: false });
+
+    active = false;
+    const wheel = new Event('wheel', { cancelable: true });
+    Object.defineProperty(wheel, 'deltaY', { value: 1 });
+    window.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(false);
+    expect(sampler.sample().weaponSlot).toBe(0);
+
+    sampler.dispose();
+  });
+
+  it('blocks the context menu when it arrives after the right button is released', () => {
+    const sampler = createInputSampler({ target: window });
+
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 2 }));
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 2 }));
+    const menu = new MouseEvent('contextmenu', { cancelable: true });
+    window.dispatchEvent(menu);
+    expect(menu.defaultPrevented).toBe(true);
+
+    sampler.dispose();
+  });
 });

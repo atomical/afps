@@ -106,6 +106,7 @@ describe('input sender', () => {
     let intervalMs = 0;
     let intervalCalls = 0;
     let clearedId: number | null = null;
+    let nowMs = 1000;
 
     const timers = {
       setInterval: (callback: () => void, ms: number) => {
@@ -126,6 +127,7 @@ describe('input sender', () => {
       sampler,
       tickRate: 0,
       timers,
+      now: () => nowMs,
       nextMessageSeq: () => 1,
       getServerSeqAck: () => 0
     });
@@ -133,13 +135,70 @@ describe('input sender', () => {
     sender.start();
 
     expect(intervalCalls).toBe(1);
-    expect(intervalMs).toBe(17);
+    expect(intervalMs).toBe(__test.POLL_INTERVAL_MS);
 
+    nowMs += 1000 / 60;
     intervalCallback?.();
     expect(channel.sent).toHaveLength(1);
 
     sender.stop();
     expect(clearedId).toBe(42);
+  });
+
+  const createPolledSender = (tickRate: number) => {
+    const channel = new FakeDataChannel('afps_unreliable');
+    channel.readyState = 'open';
+    let nowMs = 1000;
+    let poll = () => {};
+    const sender = createInputSender({
+      channel,
+      sampler: createSampler(),
+      tickRate,
+      nextMessageSeq: () => 1,
+      getServerSeqAck: () => 0,
+      now: () => nowMs,
+      timers: {
+        setInterval: (callback: () => void) => {
+          poll = callback;
+          return 1;
+        },
+        clearInterval: () => {},
+        setTimeout: () => 0,
+        clearTimeout: () => {}
+      }
+    });
+    sender.start();
+    const advance = (ms: number) => {
+      nowMs += ms;
+      const before = channel.sent.length;
+      poll();
+      return channel.sent.length - before;
+    };
+    return { channel, advance };
+  };
+
+  it.each([30, 60, 64])('sends at exactly %i inputs per second on average', (tickRate) => {
+    const { channel, advance } = createPolledSender(tickRate);
+    // Uneven polling that sums to 10 seconds.
+    for (let i = 0; i < 1000; i += 1) {
+      advance(i % 10 === 0 ? 28 : 8);
+    }
+    expect(Math.abs(channel.sent.length - tickRate * 10)).toBeLessThanOrEqual(1);
+  });
+
+  it('makes up a short hitch without sending twice in one callback', () => {
+    const { advance } = createPolledSender(60);
+    expect(advance(50.5)).toBe(1);
+    expect(advance(1)).toBe(1);
+    expect(advance(1)).toBe(1);
+    expect(advance(1)).toBe(0);
+  });
+
+  it('does not burst after a long stall', () => {
+    const { advance } = createPolledSender(60);
+    expect(advance(5000)).toBe(1);
+    expect(advance(4)).toBe(0);
+    expect(advance(14)).toBe(1);
   });
 
   it('does nothing when stopped before start', () => {
@@ -167,5 +226,25 @@ describe('input sender', () => {
     __test.defaultTimers.clearInterval(intervalId);
     const timeoutId = __test.defaultTimers.setTimeout(() => {}, 1);
     __test.defaultTimers.clearTimeout(timeoutId);
+  });
+
+  it('uses the window clock by default', () => {
+    vi.useFakeTimers();
+    try {
+      const sender = createInputSender({
+        channel: { readyState: 'open', send: vi.fn() } as unknown as RTCDataChannel,
+        sampler: { sample: vi.fn() } as never,
+        tickRate: 60,
+        nextMessageSeq: () => 1,
+        getServerSeqAck: () => 0
+      });
+      const clock = vi.spyOn(window.performance, 'now');
+      sender.start();
+      expect(clock).toHaveBeenCalled();
+      sender.stop();
+      clock.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

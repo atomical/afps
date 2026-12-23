@@ -39,12 +39,21 @@ const isFiniteNumber = (value: number) => Number.isFinite(value);
 
 const cloneStats = (stats: GameEventQueueStats): GameEventQueueStats => ({ ...stats });
 
+// Pickup events change persistent world state, so they must still be applied when they are late.
+const keepPickupEvents = (batch: GameEventBatch): GameEventBatch | null => {
+  const events = batch.events.filter(
+    (event) => event.type === 'PickupSpawnedFx' || event.type === 'PickupTakenFx'
+  );
+  return events.length > 0 ? { ...batch, events } : null;
+};
+
 export class GameEventQueue {
   private tickRate = DEFAULT_TICK_RATE;
   private graceMs = DEFAULT_GRACE_MS;
   private graceTicks = 0;
   private maxBufferedTicks = DEFAULT_MAX_BUFFERED_TICKS;
   private byTick = new Map<number, QueuedBatch[]>();
+  private overdue: GameEventBatch[] = [];
   private lastDrainedTick: number | null = null;
   private stats: GameEventQueueStats = {
     receivedBatches: 0,
@@ -86,6 +95,7 @@ export class GameEventQueue {
 
   clear() {
     this.byTick.clear();
+    this.overdue = [];
     this.lastDrainedTick = null;
   }
 
@@ -103,9 +113,13 @@ export class GameEventQueue {
         this.stats.lateEvents += batch.events.length;
         return [batch];
       }
-      this.stats.droppedBatches += 1;
-      this.stats.droppedEvents += batch.events.length;
-      return [];
+      const kept = this.discard(batch);
+      if (!kept) {
+        return [];
+      }
+      this.stats.lateBatches += 1;
+      this.stats.lateEvents += kept.events.length;
+      return [kept];
     }
 
     const entry: QueuedBatch = { batch, receivedAtMs };
@@ -129,7 +143,8 @@ export class GameEventQueue {
     const targetTick = clampInt(renderTick, 0, Number.MAX_SAFE_INTEGER);
 
     if (this.lastDrainedTick !== null && targetTick < this.lastDrainedTick) {
-      this.clear();
+      this.dropQueuedOlderThan(Number.POSITIVE_INFINITY);
+      this.lastDrainedTick = null;
     }
 
     if (this.lastDrainedTick === null) {
@@ -137,17 +152,14 @@ export class GameEventQueue {
     }
 
     if (targetTick <= this.lastDrainedTick) {
-      return [];
+      return this.takeOverdue();
     }
 
     const minAllowedTick = targetTick - this.graceTicks;
-    const startTick = this.lastDrainedTick + 1;
-    if (startTick < minAllowedTick) {
-      this.dropQueuedOlderThan(minAllowedTick);
-      this.lastDrainedTick = minAllowedTick - 1;
-    }
+    this.dropQueuedOlderThan(minAllowedTick);
+    this.lastDrainedTick = Math.max(this.lastDrainedTick, minAllowedTick - 1);
 
-    const due: GameEventBatch[] = [];
+    const due = this.takeOverdue();
     for (let tick = this.lastDrainedTick + 1; tick <= targetTick; tick += 1) {
       const queued = this.byTick.get(tick);
       if (queued) {
@@ -170,17 +182,42 @@ export class GameEventQueue {
     this.graceTicks = Math.max(0, Math.ceil(graceSeconds / tickSeconds));
   }
 
+  private takeOverdue() {
+    const batches = this.overdue;
+    this.overdue = [];
+    this.stats.drainedBatches += batches.length;
+    for (const batch of batches) {
+      this.stats.drainedEvents += batch.events.length;
+    }
+    return batches;
+  }
+
+  private discard(batch: GameEventBatch) {
+    const kept = keepPickupEvents(batch);
+    if (!kept) {
+      this.stats.droppedBatches += 1;
+    }
+    this.stats.droppedEvents += batch.events.length - (kept?.events.length ?? 0);
+    return kept;
+  }
+
   private dropQueuedOlderThan(minTick: number) {
+    const kept: GameEventBatch[] = [];
     for (const [tick, entries] of this.byTick.entries()) {
       if (tick >= minTick) {
         continue;
       }
       this.byTick.delete(tick);
-      this.stats.droppedBatches += entries.length;
       for (const entry of entries) {
-        this.stats.droppedEvents += entry.batch.events.length;
+        const pickups = this.discard(entry.batch);
+        if (pickups) {
+          kept.push(pickups);
+        }
       }
     }
+    // Batches can be queued out of tick order; apply pickup changes oldest first.
+    kept.sort((a, b) => a.serverTick - b.serverTick);
+    this.overdue.push(...kept);
   }
 
   private prune(renderTick: number | null) {

@@ -590,7 +590,7 @@ ResolveShadowDetailedWorldHitscan(const afps::combat::Vec3 &origin, const afps::
 afps::combat::ViewAngles ViewFromDirection(const afps::combat::Vec3 &dir) {
   const afps::combat::Vec3 safe_dir = Normalize(dir);
   const double clamped_z = Clamp(safe_dir.z, -1.0, 1.0);
-  const double pitch = std::asin(clamped_z);
+  const double pitch = -std::asin(clamped_z); // Inverse of ViewDirection: positive looks down.
   const double yaw = std::atan2(safe_dir.x, -safe_dir.y);
   return afps::combat::SanitizeViewAngles(yaw, pitch);
 }
@@ -923,7 +923,7 @@ void TickLoop::Step() {
   prune(last_inputs_);
   prune(players_);
   prune(last_input_seq_);
-  prune(last_input_server_tick_);
+  prune(snapshot_acks_);
   prune(last_full_snapshots_);
   prune(snapshot_sequence_);
   prune(weapon_states_);
@@ -1148,7 +1148,7 @@ void TickLoop::Step() {
       state.slots[i].heat = 0.0;
       state.slots[i].overheat_timer = 0.0;
     }
-    state.shot_seq = 0;
+    // shot_seq keeps counting across respawns: clients drop repeated shooter/shot_seq pairs.
   };
 
   for (const auto &connection_id : active_ids) {
@@ -1170,6 +1170,9 @@ void TickLoop::Step() {
     }
   }
 
+  // Presses merged for this tick only; last_inputs_ keeps the raw newest input for ticks without
+  // one.
+  std::unordered_map<std::string, InputCmd> merged_inputs;
   auto batches = store_.DrainAllInputs();
   for (const auto &batch : batches) {
     ++batch_count_;
@@ -1184,8 +1187,10 @@ void TickLoop::Step() {
     }
     if (max_seq >= 0) {
       last_input_seq_[batch.connection_id] = max_seq;
-      last_input_server_tick_[batch.connection_id] = server_tick_;
       last_inputs_[batch.connection_id] = batch.inputs.back();
+      if (batch.inputs.size() > 1) {
+        merged_inputs[batch.connection_id] = MergeTickInputs(batch.inputs);
+      }
     }
   }
 
@@ -1239,6 +1244,10 @@ void TickLoop::Step() {
     InputCmd input;
     if (input_iter != last_inputs_.end()) {
       input = input_iter->second;
+    }
+    const auto merged_iter = merged_inputs.find(connection_id);
+    if (merged_iter != merged_inputs.end()) {
+      input = merged_iter->second;
     }
     auto &state = players_[connection_id];
     auto &combat_state = combat_states_[connection_id];
@@ -1305,7 +1314,7 @@ void TickLoop::Step() {
       if (pickup.respawn_tick >= 0 && server_tick_ >= pickup.respawn_tick) {
         pickup.active = true;
         pickup.respawn_tick = -1;
-        emit_fx_all(to_spawn_fx(pickup));
+        emit_reliable_decal_all(to_spawn_fx(pickup));
       }
       continue;
     }
@@ -1359,17 +1368,9 @@ void TickLoop::Step() {
         const int slot = std::max(0, std::min(max_slot, pickup.definition.weapon_slot));
         const auto *weapon = afps::weapons::ResolveWeaponSlot(weapon_config_, slot);
         const int max_ammo = resolve_max_ammo(weapon, resolve_loadout_bits(taker_id));
-        if (max_ammo > 0) {
-          auto &slot_state = weapon_iter->second.slots[static_cast<size_t>(slot)];
-          if (pickup.definition.amount > 0) {
-            slot_state.ammo_in_mag =
-                std::min(max_ammo, slot_state.ammo_in_mag + pickup.definition.amount);
-          } else {
-            slot_state.ammo_in_mag = max_ammo;
-          }
-        }
-        auto &last_input = last_inputs_[taker_id];
-        last_input.weapon_slot = slot;
+        auto &slot_state = weapon_iter->second.slots[static_cast<size_t>(slot)];
+        afps::combat::ApplyAmmoPickup(slot_state.ammo_in_mag, slot_state.reload_timer,
+                                      pickup.definition.amount, max_ammo);
       }
     }
 
@@ -1379,7 +1380,7 @@ void TickLoop::Step() {
     taken.pickup_id = pickup.definition.id;
     taken.taker_id = taker_id;
     taken.server_tick = server_tick_;
-    emit_fx_all(taken);
+    emit_reliable_decal_all(taken);
   }
 
   for (auto &entry : weapon_states_) {
@@ -1421,7 +1422,8 @@ void TickLoop::Step() {
     if (history.size() == 0) {
       history.SetMaxSamples(static_cast<size_t>(pose_history_limit_));
     }
-    history.Push(server_tick_, players_[connection_id]);
+    afps::combat::RecordPose(history, combat_states_[connection_id], server_tick_,
+                             players_[connection_id]);
   }
 
   if (!shockwave_events.empty()) {
@@ -1479,21 +1481,17 @@ void TickLoop::Step() {
           target_state_iter->second.vel_y = 0.0;
           target_state_iter->second.vel_z = 0.0;
           target_state_iter->second.dash_cooldown = 0.0;
+          pose_histories_[hit.target_id].Clear();
           alive_players.erase(hit.target_id);
         }
       }
     }
   }
 
-  auto resolve_active_slot = [&](const std::string &connection_id, int requested_slot) -> int {
-    int slot = requested_slot;
-    auto input_iter = last_inputs_.find(connection_id);
-    if (input_iter != last_inputs_.end()) {
-      slot = input_iter->second.weapon_slot;
-    }
-    if (slot < 0) {
-      slot = 0;
-    }
+  // The request names the slot it was fired from; the matching InputCmd is sent after it and may
+  // not have arrived yet.
+  auto resolve_active_slot = [&](int requested_slot) -> int {
+    const int slot = std::max(0, requested_slot);
     if (weapon_config_.slots.empty()) {
       return 0;
     }
@@ -1539,7 +1537,7 @@ void TickLoop::Step() {
     if (weapon_state_iter == weapon_states_.end()) {
       continue;
     }
-    const int active_slot = resolve_active_slot(event.connection_id, event.request.weapon_slot);
+    const int active_slot = resolve_active_slot(event.request.weapon_slot);
     if (active_slot < 0 || weapon_config_.slots.empty() ||
         static_cast<size_t>(active_slot) >= weapon_state_iter->second.slots.size()) {
       continue;
@@ -1552,7 +1550,7 @@ void TickLoop::Step() {
     if (slot_state.reload_timer > 0.0) {
       continue;
     }
-    if (slot_state.cooldown > 0.0) {
+    if (!afps::combat::IsFireCooldownReady(slot_state.cooldown, dt)) {
       continue;
     }
     if (slot_state.overheat_timer > 0.0) {
@@ -1580,7 +1578,7 @@ void TickLoop::Step() {
     const double weapon_cooldown = weapon->cooldown_seconds;
 
     if (slot_state.ammo_in_mag <= 0) {
-      slot_state.cooldown = weapon_cooldown;
+      afps::combat::StartFireCooldown(slot_state.cooldown, weapon_cooldown);
       ShotFiredFx fired;
       fired.shooter_id = event.connection_id;
       fired.weapon_slot = static_cast<uint8_t>(active_slot);
@@ -1600,7 +1598,7 @@ void TickLoop::Step() {
     }
 
     slot_state.ammo_in_mag = std::max(0, slot_state.ammo_in_mag - 1);
-    slot_state.cooldown = weapon_cooldown;
+    afps::combat::StartFireCooldown(slot_state.cooldown, weapon_cooldown);
 
     ShotFiredFx fired;
     fired.shooter_id = event.connection_id;
@@ -1627,24 +1625,15 @@ void TickLoop::Step() {
       }
     }
 
-    int estimated_tick = server_tick_;
-    auto tick_iter = last_input_server_tick_.find(event.connection_id);
-    if (tick_iter != last_input_server_tick_.end()) {
-      estimated_tick = tick_iter->second;
-    }
-    if (pose_history_limit_ > 0) {
-      const int min_tick = server_tick_ - pose_history_limit_ + 1;
-      estimated_tick = std::max(min_tick, std::min(server_tick_, estimated_tick));
-    }
+    // Clients draw other players at the newest snapshot they have received, so targets are rewound
+    // to the one this request acked. The shooter fires from their current pose.
+    const auto ack_iter = snapshot_acks_.find(event.connection_id);
+    const int estimated_tick = afps::combat::ResolveRewindTick(
+        ack_iter == snapshot_acks_.end() ? nullptr : &ack_iter->second,
+        event.request.server_seq_ack, server_tick_, accumulator_.tick_rate());
 
     if (weapon->kind == afps::weapons::WeaponKind::kHitscan) {
-      afps::sim::PlayerState shooter_pose;
-      auto history_iter = pose_histories_.find(event.connection_id);
-      if (history_iter != pose_histories_.end()) {
-        history_iter->second.SampleAtOrBefore(estimated_tick, shooter_pose);
-      } else {
-        shooter_pose = state_iter->second;
-      }
+      const afps::sim::PlayerState shooter_pose = state_iter->second;
       const double shooter_eye_height =
           afps::sim::ResolveEyeHeight(sim_config_, shooter_pose.crouched);
       const afps::combat::Vec3 origin{shooter_pose.x, shooter_pose.y,
@@ -1652,9 +1641,9 @@ void TickLoop::Step() {
       const afps::combat::Vec3 muzzle = Add(origin, Mul(shot_dir, kShotMuzzleOffsetMeters));
       const double max_range =
           (std::isfinite(weapon->range) && weapon->range > 0.0) ? weapon->range : 0.0;
-      const auto result =
-          afps::combat::ResolveHitscan(event.connection_id, pose_histories_, estimated_tick,
-                                       shot_view, sim_config_, weapon->range, nullptr);
+      const auto result = afps::combat::ResolveHitscan(event.connection_id, pose_histories_,
+                                                       estimated_tick, shot_view, sim_config_,
+                                                       weapon->range, nullptr, server_tick_);
       const WorldHitBackendMode world_hit_backend_mode = ResolveWorldHitBackendMode();
       const bool collision_mesh_enabled =
           collision_mesh_registry_loaded_ && !static_mesh_instances_.empty();
@@ -1809,6 +1798,7 @@ void TickLoop::Step() {
             target_state.vel_y = 0.0;
             target_state.vel_z = 0.0;
             target_state.dash_cooldown = 0.0;
+            pose_histories_[hit_target].Clear();
           }
         }
         if (shield_active && shield_facing) {
@@ -1996,6 +1986,22 @@ void TickLoop::Step() {
           return out;
         };
 
+    const afps::combat::LineBlockedFn explosion_blocked = [&](const afps::combat::Vec3 &from,
+                                                              const afps::combat::Vec3 &to) {
+      const afps::combat::Vec3 delta{to.x - from.x, to.y - from.y, to.z - from.z};
+      const double len = std::sqrt(Dot(delta, delta));
+      if (!std::isfinite(len) || len <= 1e-6) {
+        return false;
+      }
+      const afps::combat::Vec3 dir{delta.x / len, delta.y / len, delta.z / len};
+      const WorldHitResult hit = ResolveWorldRaycast(
+          from, dir, sim_config_, &collision_world_, static_mesh_instances_,
+          collision_mesh_registry_, collision_mesh_prefab_lookup_,
+          projectile_collision_mesh_enabled, len, projectile_world_backend_mode,
+          &collider_instance_lookup_);
+      return hit.hit && hit.distance + 1e-4 < len;
+    };
+
     std::vector<afps::combat::ProjectileState> next_projectiles;
     next_projectiles.reserve(projectiles_.size());
     for (auto &projectile : projectiles_) {
@@ -2018,9 +2024,9 @@ void TickLoop::Step() {
           projectile, delta, sim_config_, alive_players, projectile.owner_id, &collision_world_,
           projectile_world_resolver);
       if (impact.hit) {
-        const auto hits =
-            afps::combat::ComputeExplosionDamage(impact.position, projectile.explosion_radius,
-                                                 projectile.damage, sim_config_, alive_players, "");
+        const auto hits = afps::combat::ComputeExplosionDamage(
+            afps::combat::ExplosionOrigin(impact), projectile.explosion_radius, projectile.damage,
+            sim_config_, alive_players, "", explosion_blocked);
         for (const auto &hit : hits) {
           auto target_iter = combat_states_.find(hit.target_id);
           if (target_iter == combat_states_.end() || !target_iter->second.alive) {
@@ -2053,6 +2059,7 @@ void TickLoop::Step() {
             target_state.vel_y = 0.0;
             target_state.vel_z = 0.0;
             target_state.dash_cooldown = 0.0;
+            pose_histories_[hit.target_id].Clear();
             alive_players.erase(hit.target_id);
           }
         }
@@ -2279,10 +2286,11 @@ void TickLoop::Step() {
 
       if (needs_full) {
         for (const auto &recipient_id : active_ids) {
+          const uint32_t msg_seq = store_.NextServerMessageSeq(recipient_id);
           const auto payload =
-              BuildStateSnapshot(snapshot, store_.NextServerMessageSeq(recipient_id),
-                                 store_.LastClientMessageSeq(recipient_id));
+              BuildStateSnapshot(snapshot, msg_seq, store_.LastClientMessageSeq(recipient_id));
           if (store_.SendUnreliable(recipient_id, payload)) {
+            snapshot_acks_[recipient_id].Record(msg_seq, server_tick_);
             snapshot_count_ += 1;
           }
         }
@@ -2368,10 +2376,11 @@ void TickLoop::Step() {
       }
 
       for (const auto &recipient_id : active_ids) {
+        const uint32_t msg_seq = store_.NextServerMessageSeq(recipient_id);
         const auto payload =
-            BuildStateSnapshotDelta(delta, store_.NextServerMessageSeq(recipient_id),
-                                    store_.LastClientMessageSeq(recipient_id));
+            BuildStateSnapshotDelta(delta, msg_seq, store_.LastClientMessageSeq(recipient_id));
         if (store_.SendUnreliable(recipient_id, payload)) {
+          snapshot_acks_[recipient_id].Record(msg_seq, server_tick_);
           snapshot_count_ += 1;
         }
       }

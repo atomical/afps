@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { __test, loadCharacterCatalog, resolveCharacterEntry } from '../../src/characters/catalog';
+import {
+  __test,
+  isFallbackCharacterCatalog,
+  loadCharacterCatalog,
+  resolveCharacterEntry
+} from '../../src/characters/catalog';
 
 const makeFetch = (payload: unknown, ok = true) =>
   vi.fn().mockResolvedValue({
@@ -32,6 +37,13 @@ describe('character catalog', () => {
 
     expect(catalog.entries.length).toBe(4);
     expect(catalog.defaultId).toBe('placeholder-a');
+  });
+
+  it('reports whether the placeholders are in use', async () => {
+    vi.stubGlobal('fetch', makeFetch({ entries: [] }));
+    expect(isFallbackCharacterCatalog(await loadCharacterCatalog('test://invalid'))).toBe(true);
+    vi.stubGlobal('fetch', makeFetch({ entries: [{ id: 'alpha' }] }));
+    expect(isFallbackCharacterCatalog(await loadCharacterCatalog('test://ok'))).toBe(false);
   });
 
   it('falls back when manifest shape is incorrect', async () => {

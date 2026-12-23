@@ -1247,6 +1247,51 @@ describe('webrtc connector', () => {
     vi.useRealTimers();
   });
 
+  it('holds local candidates until the server has the answer', async () => {
+    const signaling = new FakeSignalingClient();
+    let acceptAnswer = () => {};
+    signaling.sendAnswer = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          acceptAnswer = resolve;
+        })
+    );
+    const rtcFactory = new FakePeerConnectionFactory();
+    const connector = createWebRtcConnector({
+      signaling,
+      rtcFactory,
+      logger: silentLogger,
+      connectTimeoutMs: 1000,
+      timers: createTimers()
+    });
+
+    const connectPromise = connector.connect();
+    const pc = await waitForPeer(rtcFactory);
+    await vi.waitFor(() => expect(signaling.sendAnswer).toHaveBeenCalledTimes(1));
+    pc.emitIceCandidate({ candidate: 'first', sdpMid: '0' });
+    pc.emitIceCandidate({ candidate: 'second', sdpMid: '0' });
+    expect(signaling.sendCandidateCalls).toHaveLength(0);
+
+    acceptAnswer();
+    await vi.waitFor(() =>
+      expect(signaling.sendCandidateCalls.map((call) => call.candidate.candidate)).toEqual(['first', 'second'])
+    );
+
+    const reliable = new FakeDataChannel('afps_reliable');
+    const unreliable = new FakeDataChannel('afps_unreliable');
+    pc.emitDataChannel(reliable);
+    pc.emitDataChannel(unreliable);
+    reliable.open();
+    unreliable.open();
+    await vi.waitFor(() => expect(reliable.sent).toHaveLength(1));
+    reliable.emitMessage(buildServerHello(signaling.connectionId));
+    const session = await connectPromise;
+
+    pc.emitIceCandidate({ candidate: 'third', sdpMid: '0' });
+    expect(signaling.sendCandidateCalls).toHaveLength(3);
+    session.close();
+  });
+
   it('swallows invalid candidate send rejections', async () => {
     vi.useFakeTimers();
     const signaling = new FakeSignalingClient();

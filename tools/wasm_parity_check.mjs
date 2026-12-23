@@ -21,6 +21,7 @@ if (!fs.existsSync(configPath)) {
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 const moveSpeed = Number(config.moveSpeed);
 const sprintMultiplier = Number(config.sprintMultiplier);
+const crouchSpeedMultiplier = Number(config.crouchSpeedMultiplier);
 const accel = Number(config.accel);
 const friction = Number(config.friction);
 const gravity = Number(config.gravity);
@@ -43,6 +44,7 @@ const shockwaveDamage = Number(config.shockwaveDamage);
 const arenaHalfSize = Number(config.arenaHalfSize);
 const playerRadius = Number(config.playerRadius);
 const playerHeight = Number(config.playerHeight);
+const crouchHeight = Number(config.crouchHeight);
 const obstacleMinX = Number(config.obstacleMinX);
 const obstacleMaxX = Number(config.obstacleMaxX);
 const obstacleMinY = Number(config.obstacleMinY);
@@ -50,6 +52,7 @@ const obstacleMaxY = Number(config.obstacleMaxY);
 if (
   !Number.isFinite(moveSpeed) ||
   !Number.isFinite(sprintMultiplier) ||
+  !Number.isFinite(crouchSpeedMultiplier) ||
   !Number.isFinite(accel) ||
   !Number.isFinite(friction) ||
   !Number.isFinite(gravity) ||
@@ -72,6 +75,7 @@ if (
   !Number.isFinite(arenaHalfSize) ||
   !Number.isFinite(playerRadius) ||
   !Number.isFinite(playerHeight) ||
+  !Number.isFinite(crouchHeight) ||
   !Number.isFinite(obstacleMinX) ||
   !Number.isFinite(obstacleMaxX) ||
   !Number.isFinite(obstacleMinY) ||
@@ -98,6 +102,7 @@ module._sim_set_config(
   handle,
   moveSpeed,
   sprintMultiplier,
+  crouchSpeedMultiplier,
   accel,
   friction,
   gravity,
@@ -120,6 +125,7 @@ module._sim_set_config(
   arenaHalfSize,
   playerRadius,
   playerHeight,
+  crouchHeight,
   obstacleMinX,
   obstacleMaxX,
   obstacleMinY,
@@ -406,11 +412,12 @@ const simulate = () => {
     if (wishMag > 0 && maxSpeed > 0 && safeAccel > 0) {
       const dirX = wishX / wishMag;
       const dirY = wishY / wishMag;
+      const speedLimit = Math.max(maxSpeed, Math.hypot(velX, velY) - safeAccel * dt);
       velX += dirX * safeAccel * dt;
       velY += dirY * safeAccel * dt;
       const speed = Math.hypot(velX, velY);
-      if (speed > maxSpeed) {
-        const scale = maxSpeed / speed;
+      if (speed > speedLimit) {
+        const scale = speedLimit / speed;
         velX *= scale;
         velY *= scale;
       }
@@ -491,13 +498,13 @@ const simulate = () => {
 };
 
 for (let i = 0; i < 10; i += 1) {
-  module._sim_step(handle, dt, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  module._sim_step(handle, dt, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 for (let i = 0; i < 5; i += 1) {
-  module._sim_step(handle, dt, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0);
+  module._sim_step(handle, dt, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 for (let i = 0; i < 10; i += 1) {
-  module._sim_step(handle, dt, 0, -1, 0, i === 0 ? 1 : 0, 0, 0, 0, 0, 0, 0);
+  module._sim_step(handle, dt, 0, -1, 0, i === 0 ? 1 : 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
 const wasmX = module._sim_get_x(handle);
@@ -517,11 +524,11 @@ const expectedVy = expected.velY;
 const expectedVz = expected.velZ;
 
 const cppGolden = {
-  x: 1.808673303244431,
-  y: -0.509745584867058,
+  x: 1.868672696690456,
+  y: -0.4932495605180454,
   z: 0.7916666666666666,
-  velX: 2.049335142362279,
-  velY: -4.560726419582628,
+  velX: 2.164554114056946,
+  velY: -4.507183764538468,
   velZ: 2.5
 };
 

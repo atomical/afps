@@ -383,11 +383,12 @@ const createFakeWasmSim = (speedScale = 1): WasmSimInstance => {
       if (wishMag > 0 && maxSpeed > 0 && accel > 0) {
         const dirX = wishX / wishMag;
         const dirY = wishY / wishMag;
+        const speedLimit = Math.max(maxSpeed, Math.hypot(state.velX, state.velY) - accel * dt);
         state.velX += dirX * accel * dt;
         state.velY += dirY * accel * dt;
         const speed = Math.hypot(state.velX, state.velY);
-        if (speed > maxSpeed) {
-          const scale = maxSpeed / speed;
+        if (speed > speedLimit) {
+          const scale = speedLimit / speed;
           state.velX *= scale;
           state.velY *= scale;
         }
@@ -482,6 +483,8 @@ const createFakeWasmSim = (speedScale = 1): WasmSimInstance => {
       shieldTimer: 0,
       shockwaveCooldown: 0
     }),
+    saveAbilities: () => {},
+    restoreAbilities: () => {},
     reset: () => {
       state = { x: 0, y: 0, z: 0, velX: 0, velY: 0, velZ: 0, grounded: true, dashCooldown: 0 };
     },

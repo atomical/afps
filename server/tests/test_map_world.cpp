@@ -97,6 +97,28 @@ TEST_CASE("GenerateMapWorld varies with seed and includes pickups") {
   }
 }
 
+TEST_CASE("GenerateMapWorld never stacks two pickups on the same spot") {
+  const auto config = afps::sim::kDefaultSimConfig;
+  for (uint32_t seed = 0; seed < 40; ++seed) {
+    const auto map = afps::world::GenerateMapWorld(config, seed, 60);
+    for (size_t i = 0; i < map.pickups.size(); ++i) {
+      for (size_t j = i + 1; j < map.pickups.size(); ++j) {
+        const double dx = map.pickups[i].position.x - map.pickups[j].position.x;
+        const double dy = map.pickups[i].position.y - map.pickups[j].position.y;
+        CHECK(dx * dx + dy * dy > 1.0);
+      }
+    }
+    // Same positions as the client; see procedural_map.test.ts.
+    REQUIRE(map.pickups.size() == 6);
+    CHECK(map.pickups[4].kind == afps::world::PickupKind::Weapon);
+    CHECK(map.pickups[4].position.x == doctest::Approx(0.0));
+    CHECK(map.pickups[4].position.y == doctest::Approx(-8.0));
+    CHECK(map.pickups[5].kind == afps::world::PickupKind::Weapon);
+    CHECK(map.pickups[5].position.x == doctest::Approx(0.0));
+    CHECK(map.pickups[5].position.y == doctest::Approx(8.0));
+  }
+}
+
 TEST_CASE("GenerateMapWorld keeps center road spawnable") {
   const auto config = afps::sim::kDefaultSimConfig;
   const auto map = afps::world::GenerateMapWorld(config, 0u, 60);

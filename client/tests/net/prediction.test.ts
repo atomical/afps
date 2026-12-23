@@ -95,13 +95,13 @@ const computeLinearDistance = (ticks: number, sprint = false) => {
 
 const rotatePointByDoorSide = (x: number, y: number, doorSide: 'north' | 'east' | 'south' | 'west'): [number, number] => {
   if (doorSide === 'west') {
-    return [-y, x];
+    return [y, -x];
   }
   if (doorSide === 'north') {
     return [-x, -y];
   }
   if (doorSide === 'east') {
-    return [y, -x];
+    return [-y, x];
   }
   return [x, y];
 };
@@ -883,7 +883,7 @@ describe('ClientPrediction', () => {
       obstacleMaxY: 0.25,
       playerRadius: 0.1
     });
-    sim.setState(0.55, 0, 0, 0.02, 0.05, 0, 0);
+    sim.setState(0.55, 0, 0, -0.02, 0.05, 0, 0);
     sim.step({ moveX: 0, moveY: 0, sprint: false, jump: false, dash: false, grapple: false, shield: false, shockwave: false }, 1);
 
     const state = sim.getState();
@@ -926,7 +926,7 @@ describe('ClientPrediction', () => {
       obstacleMaxY: 0.25,
       playerRadius: 0.1
     });
-    sim.setState(-0.55, 0, 0, -0.02, 0, 0, 0);
+    sim.setState(-0.55, 0, 0, 0.02, 0, 0, 0);
     sim.step({ moveX: 0, moveY: 0, sprint: false, jump: false, dash: false, grapple: false, shield: false, shockwave: false }, 1);
 
     const state = sim.getState();
@@ -946,13 +946,13 @@ describe('ClientPrediction', () => {
       obstacleMaxY: 0.25,
       playerRadius: 0.1
     });
-    sim.setState(0, -0.32, 0, 0, -0.02, 0, 0);
+    sim.setState(0, -0.32, 0, 0, 0.02, 0, 0);
     sim.step({ moveX: 0, moveY: 0, sprint: false, jump: false, dash: false, grapple: false, shield: false, shockwave: false }, 1);
     let state = sim.getState();
     expect(state.y).toBeCloseTo(-0.35);
     expect(state.velY).toBeCloseTo(0);
 
-    sim.setState(0, 0.32, 0, 0, 0.02, 0, 0);
+    sim.setState(0, 0.32, 0, 0, -0.02, 0, 0);
     sim.step({ moveX: 0, moveY: 0, sprint: false, jump: false, dash: false, grapple: false, shield: false, shockwave: false }, 1);
     state = sim.getState();
     expect(state.y).toBeCloseTo(0.35);
@@ -1668,7 +1668,7 @@ describe('ClientPrediction', () => {
       grappleRopeSlack: 0
     };
     const dt = 1 / 60;
-    const pitch = -Math.PI / 2;
+    const pitch = Math.PI / 2;
 
     const allowedSim = createJsPredictionSim({ ...baseConfig, grappleMinAttachNormalY: 0.5 });
     allowedSim.step(
@@ -1814,7 +1814,7 @@ describe('ClientPrediction', () => {
     const expectedMax = Math.max(0, config.arenaHalfSize) - playerRadius;
 
     sim.setState(3, 0, 0, 0, 0, 0, 0);
-    sim.step({ moveX: 0, moveY: 0, sprint: false, jump: false, dash: false, grapple: true, shield: false, shockwave: false, viewYaw: 0, viewPitch: -Math.PI / 2 }, dt);
+    sim.step({ moveX: 0, moveY: 0, sprint: false, jump: false, dash: false, grapple: true, shield: false, shockwave: false, viewYaw: 0, viewPitch: Math.PI / 2 }, dt);
 
     const state = sim.getState();
     expect(state.x).toBeCloseTo(expectedMax);
@@ -1933,5 +1933,143 @@ describe('ClientPrediction', () => {
     expect(state.velX).toBe(1);
     expect(state.velY).toBe(-1);
     expect(state.velZ).toBe(0.5);
+  });
+
+  const idle = {
+    moveX: 0,
+    moveY: 0,
+    sprint: false,
+    jump: false,
+    dash: false,
+    grapple: false,
+    shield: false,
+    shockwave: false
+  };
+  const box = (id: number, x: [number, number], y: [number, number], z: [number, number]) => ({
+    id,
+    minX: x[0],
+    maxX: x[1],
+    minY: y[0],
+    maxY: y[1],
+    minZ: z[0],
+    maxZ: z[1]
+  });
+  const makeCmd = (inputSeq: number, overrides: Partial<InputCmd> = {}): InputCmd => ({
+    type: 'InputCmd',
+    inputSeq,
+    ...idle,
+    lookDeltaX: 0,
+    lookDeltaY: 0,
+    viewYaw: 0,
+    viewPitch: 0,
+    weaponSlot: 0,
+    fire: false,
+    ads: false,
+    crouch: false,
+    ...overrides
+  });
+
+  it('walks away from walls without sticking or crouching', () => {
+    const sim = createJsPredictionSim();
+    sim.setColliders?.([box(1, [2, 4], [-2, 2], [0, 2])]);
+    for (let i = 0; i < 60; i += 1) sim.step({ ...idle, moveX: 1 }, 1 / 60);
+    expect(sim.getState().x).toBeCloseTo(1.5);
+    expect(sim.getState().crouched).toBe(false);
+    for (let i = 0; i < 30; i += 1) sim.step({ ...idle, moveX: -1 }, 1 / 60);
+    expect(sim.getState().x).toBeLessThan(0);
+  });
+
+  it('slides across seams between flush colliders', () => {
+    const sim = createJsPredictionSim();
+    sim.setColliders?.([box(1, [2, 4], [-4, 0], [0, 2]), box(2, [2, 4], [0, 4], [0, 2])]);
+    sim.setState(1.5, -3, 0, 0, 0, 0, 0);
+    for (let i = 0; i < 60; i += 1) sim.step({ ...idle, moveX: 1, moveY: 1 }, 1 / 60);
+    expect(sim.getState().x).toBeCloseTo(1.5);
+    expect(sim.getState().y).toBeGreaterThan(1);
+  });
+
+  it('lands on collider tops and can jump right after being restored there', () => {
+    const sim = createJsPredictionSim();
+    sim.setColliders?.([box(1, [2, 6], [-2, 2], [0, 2.0839])]);
+    sim.setState(3, 0.3, 3, 0, 0, 0, 0);
+    for (let i = 0; i < 60; i += 1) sim.step(idle, 1 / 60);
+    const landed = sim.getState();
+    expect(landed.x).toBeCloseTo(3);
+    expect(landed.z).toBeCloseTo(2.0839);
+
+    sim.setState(landed.x, landed.y, landed.z, 0, 0, 0, 0);
+    sim.step({ ...idle, jump: true }, 1 / 60);
+    expect(sim.getState().velZ).toBeGreaterThan(0);
+  });
+
+  it('stops jumps at collider undersides', () => {
+    const sim = createJsPredictionSim();
+    sim.setColliders?.([box(1, [-2, 2], [-2, 2], [2, 3])]);
+    let maxZ = 0;
+    for (let i = 0; i < 40; i += 1) {
+      sim.step({ ...idle, jump: i === 0 }, 1 / 60);
+      maxZ = Math.max(maxZ, sim.getState().z);
+    }
+    expect(maxZ).toBeCloseTo(0.3);
+    expect(sim.getState().x).toBeCloseTo(0);
+    expect(sim.getState().y).toBeCloseTo(0);
+  });
+
+  it('checks standing room at the restored height, not the previous one', () => {
+    const sim = createJsPredictionSim();
+    sim.setColliders?.([box(1, [-2, 2], [-2, 2], [1.2, 2])]);
+    sim.setState(0, 0, 5, 0, 0, 0, 0, false);
+    sim.setState(0, 0, 0, 0, 0, 0, 0, false);
+    expect(sim.getState().crouched).toBe(true);
+    sim.setState(0, 0, 5, 0, 0, 0, 0, false);
+    expect(sim.getState().crouched).toBe(false);
+  });
+
+  it('keeps dash momentum while movement input is held', () => {
+    const sim = createJsPredictionSim();
+    for (let i = 0; i < 20; i += 1) sim.step({ ...idle, moveX: 1 }, 1 / 60);
+    sim.step({ ...idle, moveX: 1, dash: true }, 1 / 60);
+    sim.step({ ...idle, moveX: 1 }, 1 / 60);
+    expect(sim.getState().velX).toBeGreaterThan(SIM_CONFIG.moveSpeed + SIM_CONFIG.dashImpulse * 0.9);
+    for (let i = 0; i < 28; i += 1) sim.step({ ...idle, moveX: 1 }, 1 / 60);
+    expect(sim.getState().velX).toBeCloseTo(SIM_CONFIG.moveSpeed);
+  });
+
+  it('keeps ability cooldowns across reconciles, including fully acked ones', () => {
+    const prediction = new ClientPrediction();
+    prediction.recordInput(makeCmd(1, { shockwave: true, shield: true }));
+    prediction.recordInput(makeCmd(2, { shield: true }));
+    prediction.recordInput(makeCmd(3, { shield: true }));
+    const before = prediction.getAbilityCooldowns();
+    expect(before.shockwave).toBeGreaterThan(5);
+    expect(before.shieldActive).toBe(true);
+
+    for (const acked of [1, 2, 3, 3]) {
+      prediction.reconcile(makeSnapshot(acked, 0, 0));
+      expect(prediction.getAbilityCooldowns()).toEqual(before);
+    }
+  });
+
+  it('clears abilities and stops predicting movement while dead', () => {
+    const prediction = new ClientPrediction();
+    prediction.recordInput(makeCmd(1, { shockwave: true }));
+    const dead = { ...makeSnapshot(1, 4, 5), health: 0 };
+    prediction.reconcile(dead);
+    expect(prediction.getAbilityCooldowns().shockwave).toBe(0);
+    prediction.recordInput(makeCmd(2, { moveX: 1 }));
+    expect(prediction.getState().x).toBe(4);
+    prediction.reconcile(makeSnapshot(2, 1, 1));
+    prediction.recordInput(makeCmd(3, { moveX: 1 }));
+    expect(prediction.getState().x).toBeGreaterThan(1);
+  });
+
+  it('accepts restarted input sequences after a new session', () => {
+    const prediction = new ClientPrediction();
+    prediction.recordInput(makeCmd(500, { moveX: 1 }));
+    prediction.startSession();
+    expect(prediction.isActive()).toBe(false);
+    prediction.recordInput(makeCmd(1, { moveX: 1 }));
+    expect(prediction.isActive()).toBe(true);
+    expect(prediction.getState().x).toBeGreaterThan(0);
   });
 });

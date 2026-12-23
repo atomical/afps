@@ -4,6 +4,7 @@
 #include <deque>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,6 +44,7 @@ public:
   void SetMaxSamples(size_t max_samples);
   void Push(int server_tick, const afps::sim::PlayerState &state);
   bool SampleAtOrBefore(int server_tick, afps::sim::PlayerState &out) const;
+  void Clear();
   int OldestTick() const;
   size_t size() const;
 
@@ -52,6 +54,30 @@ private:
   size_t max_samples_ = 0;
   std::deque<PoseSample> samples_;
 };
+
+// Remembers which server tick each recent snapshot message to one client described, so an acked
+// message sequence can be turned back into the tick that client was looking at.
+class SnapshotAckHistory {
+public:
+  // Messages sent for the same tick collapse to the last one: the tick counts as seen once all of
+  // its snapshots are acked.
+  void Record(uint32_t msg_seq, int server_tick);
+  // Newest tick fully covered by the ack, or nullopt when the ack is 0 or predates the history.
+  std::optional<int> TickForAck(uint32_t acked_seq) const;
+
+private:
+  struct Entry {
+    uint32_t msg_seq = 0;
+    int server_tick = 0;
+  };
+  std::deque<Entry> entries_;
+};
+
+constexpr double kMaxRewindSeconds = 0.25;
+
+// Tick to rewind hitscan targets to. An unknown ack means no rewind.
+int ResolveRewindTick(const SnapshotAckHistory *history, int acked_seq, int server_tick,
+                      int tick_rate);
 
 struct HitResult {
   bool hit = false;
@@ -93,6 +119,12 @@ using ProjectileWorldImpactResolver = std::function<ProjectileWorldImpact(
     const ProjectileState &projectile, const Vec3 &delta, const afps::sim::SimConfig &config,
     const afps::sim::CollisionWorld *world)>;
 
+// Returns true when world geometry blocks the straight line between two points.
+using LineBlockedFn = std::function<bool(const Vec3 &from, const Vec3 &to)>;
+
+// Distance an explosion is moved off the surface it hit, so that surface does not block its own side.
+constexpr double kExplosionSurfaceOffset = 0.05;
+
 struct ExplosionHit {
   std::string target_id;
   double damage = 0.0;
@@ -119,16 +151,31 @@ bool ApplyDamageWithShield(CombatState &target, CombatState *attacker, double da
                            bool shield_active, double shield_multiplier);
 bool UpdateRespawn(CombatState &state, double dt);
 
+// Records a living player's pose. A dead player has no hit volume, so their history is dropped;
+// this also keeps rewinds from reaching back across a respawn.
+void RecordPose(PoseHistory &history, const CombatState &combat, int server_tick,
+                const afps::sim::PlayerState &state);
+
+// Fire requests arrive with up to a tick of jitter, so a shot may be up to one tick early. The time
+// it was early by is added to the next cooldown, which keeps the average rate at the weapon's.
+bool IsFireCooldownReady(double cooldown, double dt);
+void StartFireCooldown(double &cooldown, double weapon_cooldown);
+
+// Adds pickup ammo (amount <= 0 fills the magazine). A full magazine ends any reload in progress.
+void ApplyAmmoPickup(int &ammo_in_mag, double &reload_timer, int amount, int max_ammo);
+
 ViewAngles SanitizeViewAngles(double yaw, double pitch);
 Vec3 ViewDirection(const ViewAngles &angles);
 bool IsShieldFacing(const Vec3 &target_pos, const ViewAngles &target_view, const Vec3 &source_pos,
                     double min_dot = kShieldBlockDot);
 
+// Targets are sampled at rewind_tick, and so is the shooter unless shooter_tick is given.
 HitResult ResolveHitscan(const std::string &shooter_id,
                          const std::unordered_map<std::string, PoseHistory> &histories,
                          int rewind_tick, const ViewAngles &view,
                          const afps::sim::SimConfig &config, double range,
-                         const afps::sim::CollisionWorld *world = nullptr);
+                         const afps::sim::CollisionWorld *world = nullptr,
+                         std::optional<int> shooter_tick = std::nullopt);
 
 ProjectileImpact ResolveProjectileImpact(
     const ProjectileState &projectile, const Vec3 &delta, const afps::sim::SimConfig &config,
@@ -141,11 +188,15 @@ ComputeExplosionDamage(const Vec3 &center, double radius, double max_damage,
                        const std::unordered_map<std::string, afps::sim::PlayerState> &players,
                        const std::string &ignore_id);
 
+// With line_blocked set, a player is safe only when their feet, center and eyes are all behind cover.
 std::vector<ExplosionHit>
 ComputeExplosionDamage(const Vec3 &center, double radius, double max_damage,
                        const afps::sim::SimConfig &config,
                        const std::unordered_map<std::string, afps::sim::PlayerState> &players,
-                       const std::string &ignore_id);
+                       const std::string &ignore_id, const LineBlockedFn &line_blocked = {});
+
+// Where an explosion's blast starts: just off the surface for world hits.
+Vec3 ExplosionOrigin(const ProjectileImpact &impact);
 
 std::vector<ShockwaveHit>
 ComputeShockwaveHits(const Vec3 &center, double radius, double max_impulse, double max_damage,

@@ -36,9 +36,10 @@ All DataChannel messages use this header (little-endian), followed by a FlatBuff
 
 ### Sequencing
 
-- `msgSeq` must monotonically increase per client connection.
+- Clients must assign strictly increasing `msgSeq` values per connection.
 - `serverSeqAck` echoes the last seen server `msgSeq`.
-- The server rejects non-monotonic client sequences and logs abuse events.
+- On the reliable channel, a non-increasing `msgSeq` fails the handshake attempt.
+- On the unreliable channel, messages can arrive out of order. The server silently ignores a message older than the newest one it has seen, and does not count it as invalid. The exception is a `FireWeaponRequest` whose `clientShotSeq` is newer than the last accepted shot, which is still processed.
 
 ---
 
@@ -48,7 +49,7 @@ Base URL = `VITE_SIGNALING_URL` (HTTPS by default). All requests and responses a
 
 ### POST /session
 
-Creates a short-lived session token.
+Creates a short-lived session token. The token authorizes signaling only: a player who has completed the handshake stays connected after it expires.
 
 Headers:
 - `Authorization: Bearer <token>` (required when server auth token is configured)
@@ -132,6 +133,8 @@ Response:
 ```json
 { "status": "ok" }
 ```
+
+Send candidates only after `POST /webrtc/answer` succeeds. The server ignores candidates that arrive before the answer.
 
 ### GET /webrtc/candidates
 

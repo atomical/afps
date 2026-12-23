@@ -270,6 +270,8 @@ export interface App {
   getRenderTick: () => number | null;
   setWeaponViewmodel: (weaponId?: string) => void;
   setMapSeed: (seed: number) => void;
+  /** Clears prediction, snapshot and render-tick state for a new server connection. */
+  startSession: () => void;
   setTickRate: (tickRate: number) => void;
   setPredictionSim: (sim: PredictionSim) => void;
   applyLookDelta: (deltaX: number, deltaY: number) => void;

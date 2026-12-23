@@ -21,6 +21,10 @@ const EMPTY_MOUNT_CATALOG: WeaponMountCatalog = {
   byCharacter: {}
 };
 
+// True when the mount file was missing or unusable, as opposed to valid but empty.
+export const isFallbackMountCatalog = (catalog: WeaponMountCatalog) =>
+  catalog === EMPTY_MOUNT_CATALOG;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
@@ -100,7 +104,7 @@ const normalizeCatalog = (value: unknown): WeaponMountCatalog => {
   const entries = value.entries
     .map(normalizeEntry)
     .filter((entry): entry is WeaponMountEntry => Boolean(entry));
-  if (entries.length === 0) {
+  if (entries.length === 0 && value.entries.length > 0) {
     return EMPTY_MOUNT_CATALOG;
   }
   const byCharacter: Record<string, WeaponMountEntry> = {};

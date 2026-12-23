@@ -325,11 +325,12 @@ export const createAudioManager = (options: AudioManagerOptions = {}): AudioMana
         listener.forwardX.value = forward.x;
         listener.forwardY.value = forward.y;
         listener.forwardZ.value = forward.z;
+        // Positions are in three.js space, which is Y-up.
         listener.upX.value = 0;
-        listener.upY.value = 0;
-        listener.upZ.value = 1;
+        listener.upY.value = 1;
+        listener.upZ.value = 0;
       } else if (listener.setOrientation) {
-        listener.setOrientation(forward.x, forward.y, forward.z, 0, 0, 1);
+        listener.setOrientation(forward.x, forward.y, forward.z, 0, 1, 0);
       }
     }
   };

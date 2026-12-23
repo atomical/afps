@@ -88,6 +88,9 @@ struct SignalingResult {
 class SignalingStore {
 public:
   explicit SignalingStore(SignalingConfig config);
+  ~SignalingStore();
+  SignalingStore(const SignalingStore &) = delete;
+  SignalingStore &operator=(const SignalingStore &) = delete;
 
   SessionInfo CreateSession();
   SignalingResult<ConnectionOffer> CreateConnection(const std::string &session_token,
@@ -111,6 +114,8 @@ public:
 
   size_t SessionCount() const;
   size_t ConnectionCount() const;
+  // Connections that were closed but whose peer has not been destroyed yet.
+  size_t RetiredConnectionCount() const;
   static const char *ErrorCode(SignalingError error);
 
 private:
@@ -136,6 +141,7 @@ private:
     std::vector<FireWeaponRequest> pending_fire_requests;
     std::vector<SetLoadoutRequest> pending_loadout_requests;
     int last_input_seq = -1;
+    int last_client_shot_seq = -1;
     uint32_t last_client_msg_seq = 0;
     uint32_t last_client_seq_ack = 0;
     uint32_t next_server_msg_seq = 0;
@@ -147,7 +153,24 @@ private:
   };
 
   bool IsSessionValidLocked(const std::string &session_token, SignalingError &error) const;
-  void PruneExpiredSessionsLocked();
+  // Collects connections removed while mutex_ is held and shuts them down when it goes out of
+  // scope. Declare it before taking mutex_: peers must never be closed or destroyed under the lock.
+  class Reaper {
+  public:
+    explicit Reaper(SignalingStore &store) : store_(store) {}
+    ~Reaper();
+    Reaper(const Reaper &) = delete;
+    Reaper &operator=(const Reaper &) = delete;
+
+    std::vector<std::shared_ptr<ConnectionState>> removed;
+    std::vector<std::shared_ptr<ConnectionState>> finished;
+
+  private:
+    SignalingStore &store_;
+  };
+
+  void PruneLocked(Reaper &reaper);
+  static void ShutDown(const std::shared_ptr<ConnectionState> &connection);
   std::string GenerateToken(size_t bytes);
   static std::string FormatUtc(std::chrono::system_clock::time_point time_point);
   rtc::Configuration BuildRtcConfig(const std::vector<IceServerConfig> &ice_servers) const;
@@ -160,6 +183,10 @@ private:
   mutable std::mutex mutex_;
   std::unordered_map<std::string, Session> sessions_;
   std::unordered_map<std::string, std::shared_ptr<ConnectionState>> connections_;
+  // Shut-down connections waiting for in-flight libdatachannel callbacks to let go of them, so the
+  // peer is never destroyed from inside one of its own callbacks.
+  std::vector<std::shared_ptr<ConnectionState>> retired_;
   std::unordered_set<std::string> allowed_character_ids_;
+  std::mutex rng_mutex_;
   std::mt19937 rng_;
 };

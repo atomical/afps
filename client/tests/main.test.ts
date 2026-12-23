@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as flatbuffers from 'flatbuffers';
 import * as THREE from 'three';
 import { LOADOUT_BITS } from '../src/weapons/loadout';
+import { WEAPON_DEFS } from '../src/weapons/config';
 import { decodeEnvelope, MessageType } from '../src/net/protocol';
 import { FireWeaponRequest } from '../src/net/fbs/afps/protocol/fire-weapon-request';
 
@@ -49,6 +50,7 @@ const appInstance = {
   getRenderTick: vi.fn().mockReturnValue(0),
   setWeaponViewmodel: vi.fn(),
   setMapSeed: vi.fn(),
+  startSession: vi.fn(),
   setTickRate: vi.fn(),
   setPredictionSim: vi.fn(),
   applyLookDelta: vi.fn(),
@@ -306,6 +308,7 @@ describe('main entry', () => {
     appInstance.recordInput.mockReset();
     appInstance.recordWeaponFired.mockReset();
     appInstance.setMapSeed.mockReset();
+    appInstance.startSession.mockReset();
     appInstance.setTickRate.mockReset();
     appInstance.setPredictionSim.mockReset();
     appInstance.applyLookDelta.mockReset();
@@ -718,6 +721,7 @@ describe('main entry', () => {
     );
     expect(statusMock.setState).toHaveBeenCalledWith('connected', 'conn conn (kf 5)');
     expect(appInstance.setSnapshotRate).toHaveBeenCalledWith(20);
+    expect(appInstance.startSession).toHaveBeenCalledTimes(1);
     expect(appInstance.setTickRate).toHaveBeenCalledWith(60);
     expect(appInstance.ingestSnapshot).toHaveBeenCalledWith(snapshot, expect.any(Number));
     expect(hudMock.setVitals).toHaveBeenCalledWith({ health: 100, ammo: 12 });
@@ -2367,5 +2371,208 @@ describe('main entry', () => {
     expect(statusMock.setDetail).toHaveBeenCalledWith(expect.stringContaining('parity mismatch'));
     expect(warnSpy).toHaveBeenCalled();
     warnSpy.mockRestore();
+  });
+
+  describe('input, death and session state', () => {
+    const connectSession = async () => {
+      const send = vi.fn();
+      const channel = { label: 'afps_unreliable', readyState: 'open' as 'open' | 'closed', send };
+      connectMock.mockResolvedValue({
+        connectionId: 'conn',
+        serverHello: { serverTickRate: 60, snapshotRate: 20 },
+        unreliableChannel: channel,
+        nextClientMessageSeq: () => 1,
+        getServerSeqAck: () => 0,
+        close: vi.fn()
+      });
+      envMock.getSignalingUrl.mockReturnValue('https://example.test');
+      envMock.getSignalingAuthToken.mockReturnValue('token');
+      await import('../src/main');
+      await vi.waitFor(() => expect(createInputSenderMock).toHaveBeenCalled());
+      const config = connectMock.mock.calls[0]?.[0] as {
+        onSnapshot: (snapshot: Record<string, unknown>) => void;
+        onGameEvent: (batch: Record<string, unknown>) => void;
+        onPlayerProfile: (profile: Record<string, unknown>) => void;
+      };
+      const { onSend } = createInputSenderMock.mock.calls[0]?.[0] as {
+        onSend: (cmd: Record<string, unknown>) => void;
+      };
+      const sendCmd = (overrides: Record<string, unknown> = {}) => {
+        const cmd: Record<string, unknown> = { type: 'InputCmd', inputSeq: 1, moveX: 0, moveY: 0, weaponSlot: 0, ...overrides };
+        onSend(cmd);
+        return cmd;
+      };
+      const shotsSent = () =>
+        send.mock.calls.filter(
+          ([payload]) =>
+            typeof payload !== 'string' && decodeEnvelope(payload)?.header.msgType === MessageType.FireWeaponRequest
+        ).length;
+      const snapshot = (clientId: string, health = 100) =>
+        config.onSnapshot({ type: 'StateSnapshot', serverTick: 1, clientId, health, posX: 0, posY: 0, posZ: 0, kills: 0 });
+      return { channel, config, sendCmd, shotsSent, snapshot };
+    };
+
+    const withCameraRotation = (rotation: { x: number; y: number; z: number }, run: () => void) => {
+      const camera = appInstance.state.camera as { rotation?: typeof rotation };
+      camera.rotation = rotation;
+      try {
+        run();
+      } finally {
+        delete camera.rotation;
+      }
+    };
+
+    const scoreboardText = () => Array.from(document.querySelectorAll('.scoreboard-overlay')).at(-1)?.textContent ?? '';
+
+    it('activates mouse actions only while locked with settings closed', async () => {
+      pointerLockMock.supported = true;
+      pointerLockMock.isLocked.mockReturnValue(true);
+      await connectSession();
+      const { isMouseActive } = createInputSamplerMock.mock.calls[0]?.[0] as { isMouseActive: () => boolean };
+
+      expect(isMouseActive()).toBe(true);
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }));
+      expect(isMouseActive()).toBe(false);
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }));
+      expect(isMouseActive()).toBe(true);
+      pointerLockMock.isLocked.mockReturnValue(false);
+      expect(isMouseActive()).toBe(false);
+    });
+
+    it('ignores hotkeys typed into a text field', async () => {
+      envMock.getSignalingUrl.mockReturnValue(undefined);
+      await import('../src/main');
+      const overlay = Array.from(document.querySelectorAll<HTMLElement>('.scoreboard-overlay')).at(-1)!;
+      const input = document.createElement('input');
+      input.type = 'text';
+      document.body.append(input);
+      settingsMock.setVisible.mockClear();
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyP', bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      expect(overlay.dataset.visible).toBe('false');
+      expect(settingsMock.setVisible).not.toHaveBeenCalled();
+
+      // Focused settings sliders must not swallow Escape.
+      input.type = 'range';
+      input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      expect(settingsMock.setVisible).toHaveBeenCalledWith(true);
+      input.remove();
+    });
+
+    it('kicks the view upward and stops short of flipping over', async () => {
+      const { sendCmd } = await connectSession();
+      sendCmd({ fire: true });
+      withCameraRotation({ x: 0, y: 0, z: 0 }, () => {
+        beforeRenderHook?.(0, 1000);
+        expect(appInstance.state.camera).toMatchObject({ rotation: { x: expect.any(Number) } });
+        expect((appInstance.state.camera as unknown as { rotation: { x: number } }).rotation.x).toBeGreaterThan(0);
+      });
+
+      const maxPitch = Math.PI / 2 - 0.01;
+      appInstance.getLookAngles.mockReturnValue({ yaw: 0, pitch: -maxPitch });
+      withCameraRotation({ x: maxPitch, y: 0, z: 0 }, () => {
+        beforeRenderHook?.(0, 1000);
+        expect((appInstance.state.camera as unknown as { rotation: { x: number } }).rotation.x).toBeCloseTo(maxPitch);
+      });
+    });
+
+    it('keeps the death camera pose applied by the app', async () => {
+      await connectSession();
+      withCameraRotation({ x: -1.15, y: 0, z: -0.55 }, () => {
+        beforeRenderHook?.(0.016, 1000);
+        expect((appInstance.state.camera as unknown as { rotation: { x: number } }).rotation.x).toBeCloseTo(-1.15);
+      });
+    });
+
+    it('suppresses actions but not look while dead, and needs a new press after respawn', async () => {
+      const { sendCmd, shotsSent, snapshot } = await connectSession();
+      const semiSlot = WEAPON_DEFS.findIndex((weapon) => weapon.fireMode === 'SEMI');
+      const pressed = {
+        weaponSlot: semiSlot,
+        fire: true,
+        ads: true,
+        jump: true,
+        dash: true,
+        grapple: true,
+        shield: true,
+        shockwave: true,
+        lookDeltaX: 3
+      };
+
+      snapshot('conn', 0);
+      appInstance.applyLookDelta.mockClear();
+      const cmd = sendCmd(pressed);
+      expect(cmd).toMatchObject({
+        fire: false,
+        ads: false,
+        jump: false,
+        dash: false,
+        grapple: false,
+        shield: false,
+        shockwave: false
+      });
+      expect(appInstance.applyLookDelta.mock.calls[0]?.[0]).toBeGreaterThan(0);
+      expect(shotsSent()).toBe(0);
+
+      snapshot('conn', 100);
+      sendCmd(pressed);
+      expect(shotsSent()).toBe(0);
+      sendCmd({ weaponSlot: semiSlot, fire: false });
+      sendCmd(pressed);
+      expect(shotsSent()).toBe(1);
+    });
+
+    it('drops departed players from the scoreboard but keeps active ones', async () => {
+      vi.useFakeTimers();
+      try {
+        const { config, snapshot } = await connectSession();
+        for (const [clientId, nickname] of [
+          ['gone', 'Departed'],
+          ['here', 'Remaining']
+        ]) {
+          config.onPlayerProfile({ type: 'PlayerProfile', clientId, nickname, characterId: 'placeholder-a' });
+        }
+        snapshot('gone');
+        for (let i = 0; i < 12; i += 1) {
+          await vi.advanceTimersByTimeAsync(1000);
+          snapshot('here');
+          snapshot('conn');
+          if (i === 5) {
+            expect(scoreboardText()).toContain('Departed');
+          }
+        }
+        expect(scoreboardText()).not.toContain('Departed');
+        expect(scoreboardText()).toContain('Remaining');
+        expect(scoreboardText()).toContain('TestPilot');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clears pickups when the session ends', async () => {
+      vi.useFakeTimers();
+      try {
+        const { channel, config } = await connectSession();
+        sceneMock.add.mockClear();
+        config.onGameEvent({
+          type: 'GameEventBatch',
+          serverTick: 0,
+          events: [
+            { type: 'PickupSpawnedFx', pickupId: 7, kind: 0, posXQ: 0, posYQ: 0, posZQ: 0, weaponSlot: 0, amount: 25 }
+          ]
+        });
+        beforeRenderHook?.(0.016, 1000);
+        const pickupRoot = sceneMock.add.mock.calls[0]?.[0];
+        expect(pickupRoot).toBeTruthy();
+        expect(sceneMock.remove).not.toHaveBeenCalledWith(pickupRoot);
+
+        channel.readyState = 'closed';
+        await vi.advanceTimersByTimeAsync(600);
+        expect(sceneMock.remove).toHaveBeenCalledWith(pickupRoot);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

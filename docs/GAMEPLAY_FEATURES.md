@@ -116,6 +116,7 @@ Sources: `shared/sim/sim.h`, `server/src/tick.cpp`, `client/src/ui/hud.ts`, `cli
 - Weapon fire emits FX events used by clients for muzzle flash, tracer, impacts, decals, and casing ejection.
 - ADS changes local input sensitivity and affects weapon behavior/pose.
 - Projectile explosions support large grenade impact visuals.
+- Walls block explosion damage. A player takes damage if their feet, center, or eyes are exposed to the blast.
 - If the local player is directly hit by grenade impact, a full-screen explosion overlay is shown locally.
 
 Sources: `server/src/tick.cpp`, `client/src/main.ts`, `client/src/app.ts`, `docs/WEAPONS_V2.md`

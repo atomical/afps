@@ -13,13 +13,13 @@ type DoorSide = 'north' | 'east' | 'south' | 'west';
 
 const rotatePointByDoorSide = (x: number, y: number, doorSide: DoorSide): [number, number] => {
   if (doorSide === 'west') {
-    return [-y, x];
+    return [y, -x];
   }
   if (doorSide === 'north') {
     return [-x, -y];
   }
   if (doorSide === 'east') {
-    return [y, -x];
+    return [-y, x];
   }
   return [x, y];
 };
@@ -133,6 +133,48 @@ describe('procedural retro urban map', () => {
     const weapon = map.pickupSpawns.filter((entry) => entry.kind === 'weapon');
     expect(health.length).toBeGreaterThanOrEqual(4);
     expect(weapon.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('never stacks two pickups on the same spot', () => {
+    for (let seed = 0; seed < 40; seed += 1) {
+      const map = generateProceduralRetroUrbanMap({ seed, arenaHalfSize: 30 });
+      const spots = map.pickupSpawns.map((entry) => entry.position.join());
+      expect(new Set(spots).size).toBe(spots.length);
+      // Same positions as the server; see test_map_world.cpp.
+      expect(map.buildings).toHaveLength(4);
+      expect(
+        map.pickupSpawns.filter((entry) => entry.kind === 'weapon').map((entry) => entry.position)
+      ).toEqual([
+        [0, -8, 0.2],
+        [0, 8, 0.2]
+      ]);
+    }
+  });
+
+  it('only reuses buildings without a health pickup for static map weapons', () => {
+    const building = (x: number) => ({
+      file: 'building-type-a.glb',
+      position: [x, 0, 0] as [number, number, number]
+    });
+    const world = buildStaticWorldFromPlacements([4, 8, 12, 16, 20].map(building), 60);
+    const weapons = world.pickupSpawns.filter((entry) => entry.kind === 'weapon');
+    expect(weapons).toHaveLength(2);
+    expect(weapons[0]!.position[0]).toBeCloseTo(50);
+    expect(weapons[1]!.position).toEqual([0, 8, 0.2]);
+  });
+
+  it('fits advanced maps inside the arena', () => {
+    const arenaHalfSize = 30;
+    for (let seed = 0; seed < 10; seed += 1) {
+      const map = generateProceduralRetroUrbanMap({ seed, arenaHalfSize, generator: 'advanced' });
+      for (const pickup of map.pickupSpawns) {
+        const reach = Math.max(Math.abs(pickup.position[0]), Math.abs(pickup.position[1]));
+        expect(reach + pickup.radius).toBeLessThan(arenaHalfSize);
+      }
+      for (const { minX, maxX, minY, maxY } of map.colliders) {
+        expect(Math.max(-minX, maxX, -minY, maxY)).toBeLessThan(arenaHalfSize);
+      }
+    }
   });
 
   it('supports advanced suburban generation mode', () => {

@@ -110,6 +110,8 @@ const DEFAULTS = {
   tickRate: 60
 };
 
+type Disposable = { dispose?: () => void };
+
 type ProjectileVfx = {
   id?: number;
   mesh: AppState['cube'];
@@ -487,6 +489,21 @@ export const createApp = ({
     mesh.rotation.y = Math.PI;
     return mesh as unknown as Object3DLike;
   };
+  // Every viewmodel load creates its own geometry, materials and textures; only the toon ramp is shared.
+  const disposeViewmodel = (root: Object3DLike | null) => {
+    root?.traverse?.((node) => {
+      const { geometry, material } = node as { geometry?: Disposable; material?: Disposable | Disposable[] };
+      geometry?.dispose?.();
+      for (const entry of [material ?? []].flat()) {
+        for (const value of Object.values(entry)) {
+          if ((value as { isTexture?: boolean } | null)?.isTexture && value !== toonRamp) {
+            (value as Disposable).dispose?.();
+          }
+        }
+        entry.dispose?.();
+      }
+    });
+  };
   const setWeaponViewmodel = (weaponId?: string) => {
     if (!loadEnvironment) {
       return;
@@ -495,12 +512,14 @@ export const createApp = ({
     weaponViewmodelToken = token;
     void Promise.resolve(loadWeaponViewmodel({ scene, camera, weaponId, attach: false })).then((root) => {
       if (token !== weaponViewmodelToken) {
+        disposeViewmodel(root);
         return;
       }
       const nextRoot = root ?? createFallbackViewmodel();
       if (weaponViewmodelRoot && weaponViewmodelParent?.remove) {
         weaponViewmodelParent.remove(weaponViewmodelRoot);
       }
+      disposeViewmodel(weaponViewmodelRoot);
       weaponViewmodelParent = attachWeaponViewmodel(scene, camera, nextRoot);
       weaponViewmodelRoot = nextRoot;
       refreshViewmodelOutline();
@@ -693,6 +712,15 @@ export const createApp = ({
     return { yaw, pitch };
   };
 
+  /** Points the object's -Z axis along dir, then rolls it about that axis. */
+  const orientAlong = (object: Object3DLike, dir: { x: number; y: number; z: number }, roll = 0) => {
+    const angles = directionToAngles(dir);
+    object.rotation.order = 'YXZ';
+    object.rotation.y = -angles.yaw;
+    object.rotation.x = angles.pitch;
+    object.rotation.z = roll;
+  };
+
   const removeProjectile = (projectile: ProjectileVfx) => {
     scene.remove?.(projectile.mesh);
     if (projectile.id !== undefined) {
@@ -744,8 +772,6 @@ export const createApp = ({
   const spawnTracer = (
     origin: { x: number; y: number; z: number },
     dir: { x: number; y: number; z: number },
-    yaw: number,
-    pitch: number,
     length: number
   ) => {
     const safeLength = Number.isFinite(length) && length > 0 ? length : DEFAULTS.tracerLength;
@@ -759,8 +785,7 @@ export const createApp = ({
     if (needsAdd) {
       scene.add(mesh);
     }
-    mesh.rotation.y = yaw;
-    mesh.rotation.x = pitch;
+    orientAlong(mesh, dir);
     mesh.scale.set(1, 1, safeLength);
     mesh.position.set(
       origin.x + dir.x * safeLength * 0.5,
@@ -827,10 +852,7 @@ export const createApp = ({
       const jitter = 0.85 + rand() * 0.3;
       mesh.scale.set(size * jitter, size * jitter, 1);
     }
-    const angles = directionToAngles({ x: -safeDir.x, y: -safeDir.y, z: -safeDir.z });
-    mesh.rotation.y = angles.yaw;
-    mesh.rotation.x = angles.pitch;
-    mesh.rotation.z = rand() * Math.PI * 2;
+    orientAlong(mesh, { x: -safeDir.x, y: -safeDir.y, z: -safeDir.z }, rand() * Math.PI * 2);
     const forwardOffset = 0.05 + 0.05 * rand();
     mesh.position.set(position.x + safeDir.x * forwardOffset, position.y + safeDir.y * forwardOffset, position.z + safeDir.z * forwardOffset);
     if (needsAdd) {
@@ -873,10 +895,7 @@ export const createApp = ({
       const jitter = 0.8 + rand() * 0.4;
       mesh.scale.set(size * jitter, size * jitter, 1);
     }
-    const angles = directionToAngles({ x: -safeNormal.x, y: -safeNormal.y, z: -safeNormal.z });
-    mesh.rotation.y = angles.yaw;
-    mesh.rotation.x = angles.pitch;
-    mesh.rotation.z = rand() * Math.PI * 2;
+    orientAlong(mesh, { x: -safeNormal.x, y: -safeNormal.y, z: -safeNormal.z }, rand() * Math.PI * 2);
     const offset = 0.006;
     mesh.position.set(
       position.x + safeNormal.x * offset,
@@ -926,10 +945,7 @@ export const createApp = ({
       const jitter = 0.9 + rand() * 0.25;
       mesh.scale.set(size * jitter, size * jitter, 1);
     }
-    const angles = directionToAngles({ x: -safeNormal.x, y: -safeNormal.y, z: -safeNormal.z });
-    mesh.rotation.y = angles.yaw;
-    mesh.rotation.x = angles.pitch;
-    mesh.rotation.z = rand() * Math.PI * 2;
+    orientAlong(mesh, { x: -safeNormal.x, y: -safeNormal.y, z: -safeNormal.z }, rand() * Math.PI * 2);
     const offset = 0.004;
     mesh.position.set(
       position.x + safeNormal.x * offset,
@@ -1022,10 +1038,17 @@ export const createApp = ({
       y: Number.isFinite(payload.dir.y) ? payload.dir.y : 0,
       z: Number.isFinite(payload.dir.z) ? payload.dir.z : -1
     };
-    const angles = directionToAngles(safeDir);
-    spawnTracer(payload.origin, safeDir, angles.yaw, angles.pitch, payload.length ?? DEFAULTS.tracerLength);
+    spawnTracer(payload.origin, safeDir, payload.length ?? DEFAULTS.tracerLength);
   };
 
+
+  const startSession = () => {
+    prediction.startSession();
+    // A restarted server counts ticks from zero, which the old buffer would reject as stale.
+    snapshotBuffer.clear();
+    lastRenderTick = null;
+    lastSnapshotHealth = 100;
+  };
 
   const setTickRate = (tickRate: number) => {
     prediction.setTickRate(tickRate);
@@ -1201,6 +1224,8 @@ export const createApp = ({
     if (weaponViewmodelRoot && weaponViewmodelParent?.remove) {
       weaponViewmodelParent.remove(weaponViewmodelRoot);
     }
+    weaponViewmodelToken += 1;
+    disposeViewmodel(weaponViewmodelRoot);
     renderer.dispose?.();
   };
 
@@ -1226,6 +1251,7 @@ export const createApp = ({
     getRenderTick,
     setWeaponViewmodel,
     setMapSeed,
+    startSession,
     setTickRate,
     setPredictionSim,
     applyLookDelta,

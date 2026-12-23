@@ -19,6 +19,8 @@ const makeSim = () => ({
   })),
   setState: vi.fn(),
   reset: vi.fn(),
+  saveAbilities: vi.fn(),
+  restoreAbilities: vi.fn(),
   setConfig: vi.fn(),
   setColliders: vi.fn(),
   dispose: vi.fn()
@@ -136,6 +138,19 @@ describe('createWasmPredictionSim', () => {
 
     adapter.reset();
     expect(sim.reset).toHaveBeenCalled();
+  });
+
+  it('forwards ability slots and the crouched flag', () => {
+    const sim = makeSim();
+    const adapter = createWasmPredictionSim(sim);
+
+    adapter.saveAbilities(7);
+    adapter.restoreAbilities(9);
+    adapter.setState(1, 2, 3, 0, 0, 0, 0, true);
+
+    expect(sim.saveAbilities).toHaveBeenCalledWith(7);
+    expect(sim.restoreAbilities).toHaveBeenCalledWith(9);
+    expect(sim.setState).toHaveBeenCalledWith(1, 2, 3, 0, 0, 0, 0, true);
   });
 
   it('clamps non-finite shield timers', () => {

@@ -77,105 +77,63 @@ double RaycastObstacle(const Vec3 &origin, const Vec3 &dir, const afps::sim::Sim
                        config.obstacle_max_x, config.obstacle_min_y, config.obstacle_max_y);
 }
 
-bool RaycastCylinder(const Vec3 &origin, const Vec3 &dir, const Vec3 &base, double height,
-                     double radius, double &t) {
+// Parameter range over which the line origin + dir * t is inside a capped vertical cylinder.
+bool CylinderInterval(const Vec3 &origin, const Vec3 &dir, const Vec3 &base, double height,
+                      double radius, double &t_enter, double &t_exit) {
   const double epsilon = 1e-8;
+  t_enter = -std::numeric_limits<double>::infinity();
+  t_exit = std::numeric_limits<double>::infinity();
+
   const double a = dir.x * dir.x + dir.y * dir.y;
   const double ox = origin.x - base.x;
   const double oy = origin.y - base.y;
-  if (a <= epsilon) {
-    return false;
-  }
-  const double b = 2.0 * (ox * dir.x + oy * dir.y);
   const double c = ox * ox + oy * oy - radius * radius;
-  const double discriminant = b * b - 4.0 * a * c;
-  if (discriminant < 0.0) {
+  if (a <= epsilon) {
+    if (c > 0.0) {
+      return false;
+    }
+  } else {
+    const double b = 2.0 * (ox * dir.x + oy * dir.y);
+    const double discriminant = b * b - 4.0 * a * c;
+    if (discriminant < 0.0) {
+      return false;
+    }
+    const double sqrt_disc = std::sqrt(discriminant);
+    t_enter = (-b - sqrt_disc) / (2.0 * a);
+    t_exit = (-b + sqrt_disc) / (2.0 * a);
+  }
+
+  if (std::abs(dir.z) <= epsilon) {
+    if (origin.z < base.z || origin.z > base.z + height) {
+      return false;
+    }
+  } else {
+    double t0 = (base.z - origin.z) / dir.z;
+    double t1 = (base.z + height - origin.z) / dir.z;
+    if (t0 > t1) {
+      std::swap(t0, t1);
+    }
+    t_enter = std::max(t_enter, t0);
+    t_exit = std::min(t_exit, t1);
+  }
+  return std::isfinite(t_enter) && std::isfinite(t_exit) && t_enter <= t_exit;
+}
+
+// Reports t = 0 when the origin is already inside the cylinder.
+bool RaycastCylinder(const Vec3 &origin, const Vec3 &dir, const Vec3 &base, double height,
+                     double radius, double &t) {
+  double t_enter = 0.0;
+  double t_exit = 0.0;
+  if (!CylinderInterval(origin, dir, base, height, radius, t_enter, t_exit) || t_exit < 0.0) {
     return false;
   }
-  const double sqrt_disc = std::sqrt(discriminant);
-  double t0 = (-b - sqrt_disc) / (2.0 * a);
-  double t1 = (-b + sqrt_disc) / (2.0 * a);
-  if (t1 < 0.0) {
-    return false;
-  }
-  double candidate = t0 >= 0.0 ? t0 : t1;
-  double hit_z = origin.z + dir.z * candidate;
-  if (hit_z < base.z || hit_z > base.z + height) {
-    if (candidate == t1) {
-      return false;
-    }
-    candidate = t1;
-    if (candidate < 0.0) {
-      return false;
-    }
-    hit_z = origin.z + dir.z * candidate;
-    if (hit_z < base.z || hit_z > base.z + height) {
-      return false;
-    }
-  }
-  t = candidate;
+  t = std::max(0.0, t_enter);
   return true;
 }
 
 bool SegmentCylinder(const Vec3 &origin, const Vec3 &delta, const Vec3 &base, double height,
                      double radius, double &t) {
-  const double epsilon = 1e-8;
-  const double a = delta.x * delta.x + delta.y * delta.y;
-  const double ox = origin.x - base.x;
-  const double oy = origin.y - base.y;
-
-  if (a <= epsilon) {
-    const double dist_sq = ox * ox + oy * oy;
-    if (dist_sq > radius * radius) {
-      return false;
-    }
-    if (std::abs(delta.z) <= epsilon) {
-      return false;
-    }
-    double t0 = (base.z - origin.z) / delta.z;
-    double t1 = (base.z + height - origin.z) / delta.z;
-    if (t0 > t1) {
-      std::swap(t0, t1);
-    }
-    if (t1 < 0.0 || t0 > 1.0) {
-      return false;
-    }
-    t = std::max(0.0, t0);
-    return true;
-  }
-
-  const double b = 2.0 * (ox * delta.x + oy * delta.y);
-  const double c = ox * ox + oy * oy - radius * radius;
-  const double discriminant = b * b - 4.0 * a * c;
-  if (discriminant < 0.0) {
-    return false;
-  }
-  const double sqrt_disc = std::sqrt(discriminant);
-  double t0 = (-b - sqrt_disc) / (2.0 * a);
-  double t1 = (-b + sqrt_disc) / (2.0 * a);
-  if (t0 > t1) {
-    std::swap(t0, t1);
-  }
-  if (t1 < 0.0 || t0 > 1.0) {
-    return false;
-  }
-  double candidate = t0 >= 0.0 ? t0 : t1;
-  double hit_z = origin.z + delta.z * candidate;
-  if (hit_z < base.z || hit_z > base.z + height) {
-    if (candidate == t1) {
-      return false;
-    }
-    candidate = t1;
-    if (candidate < 0.0 || candidate > 1.0) {
-      return false;
-    }
-    hit_z = origin.z + delta.z * candidate;
-    if (hit_z < base.z || hit_z > base.z + height) {
-      return false;
-    }
-  }
-  t = candidate;
-  return true;
+  return RaycastCylinder(origin, delta, base, height, radius, t) && t <= 1.0;
 }
 
 double ResolveRadius(const afps::sim::SimConfig &config) {
@@ -242,6 +200,10 @@ bool PoseHistory::SampleAtOrBefore(int server_tick, afps::sim::PlayerState &out)
   return false;
 }
 
+void PoseHistory::Clear() {
+  samples_.clear();
+}
+
 int PoseHistory::OldestTick() const {
   if (samples_.empty()) {
     return 0;
@@ -257,6 +219,43 @@ void PoseHistory::Trim() {
   while (samples_.size() > max_samples_) {
     samples_.pop_front();
   }
+}
+
+void SnapshotAckHistory::Record(uint32_t msg_seq, int server_tick) {
+  constexpr size_t kMaxEntries = 64;
+  if (!entries_.empty() && entries_.back().server_tick == server_tick) {
+    entries_.back().msg_seq = msg_seq;
+    return;
+  }
+  entries_.push_back({msg_seq, server_tick});
+  if (entries_.size() > kMaxEntries) {
+    entries_.pop_front();
+  }
+}
+
+std::optional<int> SnapshotAckHistory::TickForAck(uint32_t acked_seq) const {
+  if (acked_seq == 0) {
+    return std::nullopt;
+  }
+  for (auto iter = entries_.rbegin(); iter != entries_.rend(); ++iter) {
+    if (iter->msg_seq <= acked_seq) {
+      return iter->server_tick;
+    }
+  }
+  return std::nullopt;
+}
+
+int ResolveRewindTick(const SnapshotAckHistory *history, int acked_seq, int server_tick,
+                      int tick_rate) {
+  if (!history || acked_seq <= 0) {
+    return server_tick;
+  }
+  const auto seen_tick = history->TickForAck(static_cast<uint32_t>(acked_seq));
+  if (!seen_tick) {
+    return server_tick;
+  }
+  const int max_rewind = static_cast<int>(kMaxRewindSeconds * std::max(1, tick_rate));
+  return std::max(server_tick - max_rewind, std::min(server_tick, *seen_tick));
 }
 
 CombatState CreateCombatState() {
@@ -323,6 +322,34 @@ bool UpdateRespawn(CombatState &state, double dt) {
   return true;
 }
 
+void RecordPose(PoseHistory &history, const CombatState &combat, int server_tick,
+                const afps::sim::PlayerState &state) {
+  if (!combat.alive) {
+    history.Clear();
+    return;
+  }
+  history.Push(server_tick, state);
+}
+
+bool IsFireCooldownReady(double cooldown, double dt) {
+  constexpr double kEpsilon = 1e-6;
+  return cooldown <= std::max(0.0, dt) + kEpsilon;
+}
+
+void StartFireCooldown(double &cooldown, double weapon_cooldown) {
+  cooldown = std::max(0.0, cooldown) + weapon_cooldown;
+}
+
+void ApplyAmmoPickup(int &ammo_in_mag, double &reload_timer, int amount, int max_ammo) {
+  if (max_ammo <= 0) {
+    return;
+  }
+  ammo_in_mag = amount > 0 ? std::min(max_ammo, ammo_in_mag + amount) : max_ammo;
+  if (ammo_in_mag >= max_ammo) {
+    reload_timer = 0.0;
+  }
+}
+
 ViewAngles SanitizeViewAngles(double yaw, double pitch) {
   ViewAngles result;
   result.yaw = WrapAngle(yaw);
@@ -331,10 +358,11 @@ ViewAngles SanitizeViewAngles(double yaw, double pitch) {
   return result;
 }
 
+// View pitch is positive when looking down, matching the client camera and wire format.
 Vec3 ViewDirection(const ViewAngles &angles) {
   const double cos_pitch = std::cos(angles.pitch);
   Vec3 dir{std::sin(angles.yaw) * cos_pitch, -std::cos(angles.yaw) * cos_pitch,
-           std::sin(angles.pitch)};
+           -std::sin(angles.pitch)};
   const double len = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
   if (len <= 0.0 || !std::isfinite(len)) {
     return {0.0, -1.0, 0.0};
@@ -370,14 +398,14 @@ HitResult ResolveHitscan(const std::string &shooter_id,
                          const std::unordered_map<std::string, PoseHistory> &histories,
                          int rewind_tick, const ViewAngles &view,
                          const afps::sim::SimConfig &config, double range,
-                         const afps::sim::CollisionWorld *world) {
+                         const afps::sim::CollisionWorld *world, std::optional<int> shooter_tick) {
   HitResult result;
   const auto shooter_iter = histories.find(shooter_id);
   if (shooter_iter == histories.end()) {
     return result;
   }
   afps::sim::PlayerState shooter_state;
-  if (!shooter_iter->second.SampleAtOrBefore(rewind_tick, shooter_state)) {
+  if (!shooter_iter->second.SampleAtOrBefore(shooter_tick.value_or(rewind_tick), shooter_state)) {
     return result;
   }
 
@@ -557,11 +585,20 @@ ComputeExplosionDamage(const Vec3 &center, double radius, double max_damage,
                                 ignore_id);
 }
 
+Vec3 ExplosionOrigin(const ProjectileImpact &impact) {
+  if (!impact.hit_world) {
+    return impact.position;
+  }
+  return {impact.position.x + impact.normal.x * kExplosionSurfaceOffset,
+          impact.position.y + impact.normal.y * kExplosionSurfaceOffset,
+          impact.position.z + impact.normal.z * kExplosionSurfaceOffset};
+}
+
 std::vector<ExplosionHit>
 ComputeExplosionDamage(const Vec3 &center, double radius, double max_damage,
                        const afps::sim::SimConfig &config,
                        const std::unordered_map<std::string, afps::sim::PlayerState> &players,
-                       const std::string &ignore_id) {
+                       const std::string &ignore_id, const LineBlockedFn &line_blocked) {
   std::vector<ExplosionHit> hits;
   if (!std::isfinite(max_damage) || max_damage <= 0.0) {
     return hits;
@@ -588,6 +625,15 @@ ComputeExplosionDamage(const Vec3 &center, double radius, double max_damage,
     const double damage = max_damage * falloff;
     if (!std::isfinite(damage) || damage <= 0.0) {
       continue;
+    }
+    if (line_blocked) {
+      constexpr double kFeetClearance = 0.1;
+      const Vec3 feet{state.x, state.y, state.z + kFeetClearance};
+      const Vec3 eyes{state.x, state.y, state.z + ResolveEyeHeight(config, state)};
+      if (line_blocked(center, target) && line_blocked(center, eyes) &&
+          line_blocked(center, feet)) {
+        continue;
+      }
     }
     hits.push_back({entry.first, damage, dist});
   }

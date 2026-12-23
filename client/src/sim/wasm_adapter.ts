@@ -38,6 +38,8 @@ export const createWasmPredictionSim = (sim: WasmSimInstance): PredictionSim => 
     sim.setState(x, y, z, velX, velY, velZ, dashCooldown);
   },
   reset: () => sim.reset(),
+  saveAbilities: (slot) => sim.saveAbilities(slot),
+  restoreAbilities: (slot) => sim.restoreAbilities(slot),
   setConfig: (config) => sim.setConfig(config),
   setColliders: (colliders) => sim.setColliders(colliders)
 });

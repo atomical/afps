@@ -116,3 +116,77 @@ TEST_CASE("mesh_only world raycast returns detailed mesh hit") {
   CHECK(hit.face_id == 0);
   CHECK(hit.prefab_id == kPrefabId);
 }
+
+TEST_CASE("mesh raycast hits geometry when the ray starts inside the building bounds") {
+  const auto registry = MakeCollisionMeshRegistry(true);
+  const auto instances = MakeInstances();
+  const auto prefab_lookup = MakePrefabLookup();
+
+  // The wall is at x = 1 and the bounds end at x = 3, so the exit is well past max_range.
+  const auto hit = afps::server::ResolveDetailedWorldRaycast({0.8, 0.0, 1.0}, {1.0, 0.0, 0.0}, 0.37,
+                                                             instances, registry, prefab_lookup);
+  REQUIRE(hit.hit);
+  CHECK(hit.distance == doctest::Approx(0.2));
+
+  // Step a projectile-sized trace across the whole building.
+  double x = -1.0;
+  bool stopped = false;
+  for (int i = 0; i < 20 && !stopped; ++i) {
+    const auto step = afps::server::ResolveDetailedWorldRaycast(
+        {x, 0.0, 1.0}, {1.0, 0.0, 0.0}, 0.37, instances, registry, prefab_lookup);
+    stopped = step.hit;
+    x += step.hit ? step.distance : 0.37;
+  }
+  CHECK(stopped);
+  CHECK(x == doctest::Approx(1.0));
+}
+
+TEST_CASE("mesh_only world raycast finds the floor behind a missed building AABB") {
+  const auto registry = MakeCollisionMeshRegistry(false);
+  const auto instances = MakeInstances();
+  const auto prefab_lookup = MakePrefabLookup();
+  const auto world = MakeCoarseWorldCollider();
+  auto config = MakeWorldHitConfig();
+  config.arena_half_size = 30.0;
+
+  const double inv = 1.0 / std::sqrt(2.0);
+  const auto hit = afps::server::ResolveWorldRaycast(
+      {-1.0, 0.0, 1.5}, {inv, 0.0, -inv}, config, &world, instances, registry, prefab_lookup, true,
+      10.0, afps::server::WorldHitBackendMode::MeshOnly);
+  REQUIRE(hit.hit);
+  CHECK(hit.collider_id == -1);
+  CHECK(hit.position.x == doctest::Approx(0.5));
+  CHECK(hit.position.z == doctest::Approx(0.0));
+  CHECK(hit.normal.z == doctest::Approx(1.0));
+}
+
+TEST_CASE("hybrid world raycast keeps a boundary in front of a mesh hit") {
+  const auto registry = MakeCollisionMeshRegistry(true);
+  auto instances = MakeInstances();
+  instances[0].center_x = 6.0; // Mesh wall at x = 7, beyond the arena side at x = 5.
+  const auto prefab_lookup = MakePrefabLookup();
+  const auto world = MakeCoarseWorldCollider(); // Coarse box at x = 0..3 with no mesh behind it.
+  auto config = MakeWorldHitConfig();
+  config.arena_half_size = 5.0;
+
+  const auto hit = afps::server::ResolveWorldRaycast(
+      {-1.0, 0.0, 1.0}, {1.0, 0.0, 0.0}, config, &world, instances, registry, prefab_lookup, true,
+      20.0, afps::server::WorldHitBackendMode::Hybrid);
+  REQUIRE(hit.hit);
+  CHECK(hit.collider_id == -1);
+  CHECK(hit.distance == doctest::Approx(6.0));
+}
+
+TEST_CASE("hybrid world raycast still falls back to the building AABB when the mesh misses") {
+  const auto registry = MakeCollisionMeshRegistry(false);
+  const auto instances = MakeInstances();
+  const auto prefab_lookup = MakePrefabLookup();
+  const auto world = MakeCoarseWorldCollider();
+  const auto config = MakeWorldHitConfig();
+
+  const auto hit = afps::server::ResolveWorldRaycast(
+      {-1.0, 0.0, 1.0}, {1.0, 0.0, 0.0}, config, &world, instances, registry, prefab_lookup, true,
+      5.0, afps::server::WorldHitBackendMode::Hybrid);
+  REQUIRE(hit.hit);
+  CHECK(hit.collider_id == 42);
+}

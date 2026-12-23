@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <fstream>
 #include <limits>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -134,11 +135,11 @@ TEST_CASE("Shared sim golden input script") {
     afps::sim::StepPlayer(state, input, afps::sim::kDefaultSimConfig, dt);
   }
 
-  CHECK(state.x == doctest::Approx(1.808673303244431));
-  CHECK(state.y == doctest::Approx(-0.5097455848670577));
+  CHECK(state.x == doctest::Approx(1.868672696690456));
+  CHECK(state.y == doctest::Approx(-0.4932495605180454));
   CHECK(state.z == doctest::Approx(0.7916666666666666));
-  CHECK(state.vel_x == doctest::Approx(2.049335142362279));
-  CHECK(state.vel_y == doctest::Approx(-4.560726419582628));
+  CHECK(state.vel_x == doctest::Approx(2.164554114056946));
+  CHECK(state.vel_y == doctest::Approx(-4.507183764538468));
   CHECK(state.vel_z == doctest::Approx(2.5));
 }
 
@@ -362,7 +363,7 @@ TEST_CASE("Shared sim grapple respects min attach normal on floor hits") {
   config.grapple_rope_slack = 0.0;
 
   const double dt = 1.0 / 60.0;
-  const double pitch = -0.5 * 3.14159265358979323846;
+  const double pitch = 0.5 * 3.14159265358979323846;
 
   afps::sim::PlayerState allowed{};
   config.grapple_min_attach_normal_y = 0.5;
@@ -581,7 +582,7 @@ TEST_CASE("Shared sim resolves obstacle collisions and preserves tangential velo
   config.obstacle_max_y = 0.25;
   config.player_radius = 0.1;
 
-  afps::sim::PlayerState state{0.55, 0.0, 0.0, 0.02, 0.05};
+  afps::sim::PlayerState state{0.55, 0.0, 0.0, -0.02, 0.05};
   const auto input = afps::sim::MakeInput(0.0, 0.0, false, false, false, false, false, false);
   afps::sim::StepPlayer(state, input, config, 1.0);
 
@@ -701,4 +702,147 @@ TEST_CASE("Shared sim remains finite and inside bounds under random inputs") {
     CHECK(state.y >= doctest::Approx(min_bound).epsilon(1e-6));
     CHECK(state.y <= doctest::Approx(max_bound).epsilon(1e-6));
   }
+}
+
+namespace {
+constexpr double kStepDt = 1.0 / 60.0;
+
+afps::sim::SimInput Walk(double x, double y, bool jump = false, bool dash = false) {
+  return afps::sim::MakeInput(x, y, false, jump, dash, false, false, false);
+}
+
+afps::sim::CollisionWorld MakeWorld(const std::vector<afps::sim::AabbCollider> &colliders) {
+  afps::sim::CollisionWorld world;
+  afps::sim::SetAabbColliders(world, colliders);
+  return world;
+}
+} // namespace
+
+TEST_CASE("Shared sim keeps outward velocity when ejected from an obstacle") {
+  afps::sim::SimConfig config = afps::sim::kDefaultSimConfig;
+  config.accel = 0.0;
+  config.friction = 0.0;
+  const auto world = MakeWorld({{1, -1.0, -1.0, 0.0, 1.0, 1.0, 2.0, 1, 0}});
+  afps::sim::PlayerState state{1.4, 0.0, 0.0, 1.0, 0.0};
+  afps::sim::StepPlayer(state, Walk(0.0, 0.0), config, 0.1, &world);
+  CHECK(state.x == doctest::Approx(1.6));
+  CHECK(state.vel_x == doctest::Approx(1.0));
+}
+
+TEST_CASE("Shared sim can walk away from a wall and is not forced to crouch by touching it") {
+  const auto world = MakeWorld({{1, 2.0, -2.0, 0.0, 4.0, 2.0, 2.0, 1, 0}});
+  for (const double side : {-1.0, 1.0}) {
+    afps::sim::PlayerState state{};
+    state.x = side < 0.0 ? 1.0 : 5.0;
+    for (int i = 0; i < 30; ++i) {
+      afps::sim::StepPlayer(state, Walk(-side, 0.0), afps::sim::kDefaultSimConfig, kStepDt, &world);
+    }
+    const double contact = side < 0.0 ? 1.5 : 4.5;
+    CHECK(state.x == doctest::Approx(contact));
+    CHECK_FALSE(state.crouched);
+    for (int i = 0; i < 30; ++i) {
+      afps::sim::StepPlayer(state, Walk(side, 0.0), afps::sim::kDefaultSimConfig, kStepDt, &world);
+    }
+    CHECK(std::abs(state.x - contact) > 1.5);
+  }
+}
+
+TEST_CASE("Shared sim slides across the seam between flush colliders") {
+  const auto world = MakeWorld({{1, 2.0, -4.0, 0.0, 4.0, 0.0, 2.0, 1, 0}, {2, 2.0, 0.0, 0.0, 4.0, 4.0, 2.0, 1, 0}});
+  afps::sim::PlayerState state{1.5, -3.0};
+  for (int i = 0; i < 60; ++i) {
+    afps::sim::StepPlayer(state, Walk(1.0, 1.0), afps::sim::kDefaultSimConfig, kStepDt, &world);
+  }
+  CHECK(state.x == doctest::Approx(1.5));
+  CHECK(state.y > 1.0);
+}
+
+TEST_CASE("Shared sim lands on, jumps from and walks off collider tops") {
+  const auto world = MakeWorld({{1, 2.0, -2.0, 0.0, 6.0, 2.0, 2.0, 1, 0}});
+  afps::sim::PlayerState state{3.0, 0.3, 3.0};
+  state.grounded = false;
+  for (int i = 0; i < 60; ++i) {
+    afps::sim::StepPlayer(state, Walk(0.0, 0.0), afps::sim::kDefaultSimConfig, kStepDt, &world);
+  }
+  CHECK(state.x == doctest::Approx(3.0));
+  CHECK(state.z == doctest::Approx(2.0));
+  CHECK(state.grounded);
+  CHECK_FALSE(state.crouched);
+
+  afps::sim::StepPlayer(state, Walk(0.0, 0.0, true), afps::sim::kDefaultSimConfig, kStepDt, &world);
+  CHECK(state.z > 2.0);
+  CHECK_FALSE(state.grounded);
+
+  for (int i = 0; i < 180; ++i) {
+    afps::sim::StepPlayer(state, Walk(-1.0, 0.0), afps::sim::kDefaultSimConfig, kStepDt, &world);
+  }
+  CHECK(state.x < 1.5);
+  CHECK(state.z == doctest::Approx(0.0));
+  CHECK(state.grounded);
+}
+
+TEST_CASE("Shared sim does not tunnel through a thin platform at high fall speed") {
+  const auto world = MakeWorld({{1, -2.0, -2.0, 2.0, 2.0, 2.0, 2.1, 1, 0}});
+  afps::sim::PlayerState state{0.0, 0.0, 10.0};
+  state.vel_z = -200.0;
+  state.grounded = false;
+  afps::sim::StepPlayer(state, Walk(0.0, 0.0), afps::sim::kDefaultSimConfig, 0.1, &world);
+  CHECK(state.z == doctest::Approx(2.1));
+}
+
+TEST_CASE("Shared sim stops jumps at collider undersides without sideways ejection") {
+  const auto world = MakeWorld({{1, -2.0, -2.0, 2.0, 2.0, 2.0, 3.0, 1, 0}});
+  afps::sim::PlayerState state{};
+  double max_z = 0.0;
+  for (int i = 0; i < 40; ++i) {
+    afps::sim::StepPlayer(state, Walk(0.0, 0.0, i == 0), afps::sim::kDefaultSimConfig, kStepDt, &world);
+    max_z = std::max(max_z, state.z);
+  }
+  CHECK(max_z == doctest::Approx(0.3));
+  CHECK(state.x == doctest::Approx(0.0));
+  CHECK(state.y == doctest::Approx(0.0));
+  CHECK(state.grounded);
+}
+
+TEST_CASE("Shared sim stays crouched under a low ceiling and stands once clear") {
+  const auto world = MakeWorld({{1, -1.0, -1.0, 1.2, 1.0, 1.0, 3.0, 1, 0}});
+  afps::sim::PlayerState state{};
+  state.crouched = true;
+  afps::sim::StepPlayer(state, Walk(0.0, 0.0), afps::sim::kDefaultSimConfig, kStepDt, &world);
+  CHECK(state.crouched);
+  for (int i = 0; i < 120; ++i) {
+    afps::sim::StepPlayer(state, Walk(1.0, 0.0), afps::sim::kDefaultSimConfig, kStepDt, &world);
+  }
+  CHECK(state.x > 1.5);
+  CHECK_FALSE(state.crouched);
+}
+
+TEST_CASE("Shared sim dash momentum bleeds off instead of vanishing while input is held") {
+  afps::sim::PlayerState state{};
+  const auto &config = afps::sim::kDefaultSimConfig;
+  for (int i = 0; i < 20; ++i) {
+    afps::sim::StepPlayer(state, Walk(1.0, 0.0), config, kStepDt);
+  }
+  CHECK(state.vel_x == doctest::Approx(config.move_speed));
+  const double start_x = state.x;
+  afps::sim::StepPlayer(state, Walk(1.0, 0.0, false, true), config, kStepDt);
+  afps::sim::StepPlayer(state, Walk(1.0, 0.0), config, kStepDt);
+  CHECK(state.vel_x > config.move_speed + config.dash_impulse * 0.9);
+  for (int i = 0; i < 28; ++i) {
+    afps::sim::StepPlayer(state, Walk(1.0, 0.0), config, kStepDt);
+  }
+  CHECK(state.vel_x == doctest::Approx(config.move_speed));
+  CHECK(state.x - start_x > config.move_speed * 0.5 + 1.0);
+}
+
+TEST_CASE("Restored motion is grounded on collider tops") {
+  const auto world = MakeWorld({{1, -2.0, -2.0, 0.0, 2.0, 2.0, 2.0839, 1, 0}});
+  afps::sim::PlayerState state{};
+  afps::sim::RestorePlayerMotion(state, afps::sim::kDefaultSimConfig, &world, 0.0, 0.0, 2.0839, 0.0, 0.0, 0.0, 0.0,
+                                 false);
+  CHECK(state.grounded);
+  CHECK_FALSE(state.crouched);
+  afps::sim::RestorePlayerMotion(state, afps::sim::kDefaultSimConfig, &world, 0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 0.0,
+                                 false);
+  CHECK_FALSE(state.grounded);
 }

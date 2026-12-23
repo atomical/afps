@@ -304,9 +304,10 @@ inline ViewAngles SanitizeViewAngles(double yaw, double pitch) {
   return result;
 }
 
+// View pitch is positive when looking down, matching the client camera and wire format.
 inline Vec3 ViewDirection(const ViewAngles &angles) {
   const double cos_pitch = std::cos(angles.pitch);
-  Vec3 dir{std::sin(angles.yaw) * cos_pitch, -std::cos(angles.yaw) * cos_pitch, std::sin(angles.pitch)};
+  Vec3 dir{std::sin(angles.yaw) * cos_pitch, -std::cos(angles.yaw) * cos_pitch, -std::sin(angles.pitch)};
   const double len = std::sqrt(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
   if (len <= 0.0 || !std::isfinite(len)) {
     return {0.0, -1.0, 0.0};
@@ -633,6 +634,36 @@ inline double ResolveEyeHeight(const SimConfig &config, bool crouched = false) {
   return std::min(player_height, kDefaultEyeHeight);
 }
 
+// Tolerance for treating a player's feet/head as resting on a horizontal surface.
+inline constexpr double kVerticalContactEpsilon = 1e-6;
+
+inline double ResolveCollisionRadius(const SimConfig &config) {
+  return (std::isfinite(config.player_radius) && config.player_radius > 0.0) ? config.player_radius : 0.0;
+}
+
+// Touching a face is contact, not overlap: collision response clamps players exactly onto faces.
+inline bool OverlapsColliderFootprint(const PlayerState &state, const AabbCollider &collider, double radius) {
+  return state.x > collider.min_x - radius && state.x < collider.max_x + radius &&
+         state.y > collider.min_y - radius && state.y < collider.max_y + radius;
+}
+
+inline bool HasGroundSupport(const PlayerState &state, const SimConfig &config, const CollisionWorld *world) {
+  if (state.z <= 0.0) {
+    return true;
+  }
+  if (!world) {
+    return false;
+  }
+  const double radius = ResolveCollisionRadius(config);
+  for (const auto &collider : world->colliders) {
+    if (IsValidAabbCollider(collider) && std::abs(state.z - collider.max_z) <= kVerticalContactEpsilon &&
+        OverlapsColliderFootprint(state, collider, radius)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 inline bool CanOccupyHeight(const PlayerState &state,
                             const SimConfig &config,
                             const CollisionWorld *world,
@@ -640,7 +671,7 @@ inline bool CanOccupyHeight(const PlayerState &state,
   if (!std::isfinite(test_height) || test_height <= 0.0) {
     return false;
   }
-  const double radius = (std::isfinite(config.player_radius) && config.player_radius > 0.0) ? config.player_radius : 0.0;
+  const double radius = ResolveCollisionRadius(config);
   const double min_z = state.z;
   const double max_z = state.z + test_height;
   if (world) {
@@ -648,16 +679,12 @@ inline bool CanOccupyHeight(const PlayerState &state,
       if (!IsValidAabbCollider(collider)) {
         continue;
       }
-      if (max_z <= collider.min_z || min_z >= collider.max_z) {
+      if (max_z <= collider.min_z + kVerticalContactEpsilon || min_z >= collider.max_z - kVerticalContactEpsilon) {
         continue;
       }
-      if (state.x < collider.min_x - radius || state.x > collider.max_x + radius) {
-        continue;
+      if (OverlapsColliderFootprint(state, collider, radius)) {
+        return false;
       }
-      if (state.y < collider.min_y - radius || state.y > collider.max_y + radius) {
-        continue;
-      }
-      return false;
     }
   }
   if (std::isfinite(config.arena_half_size) && config.arena_half_size > 0.0) {
@@ -693,26 +720,26 @@ inline void ResolveAabbPenetration(PlayerState &state, double min_x, double max_
   switch (axis) {
     case 0:
       state.x = min_x;
-      if (state.vel_x < 0.0) {
+      if (state.vel_x > 0.0) {
         state.vel_x = 0.0;
       }
       break;
     case 1:
       state.x = max_x;
-      if (state.vel_x > 0.0) {
+      if (state.vel_x < 0.0) {
         state.vel_x = 0.0;
       }
       break;
     case 2:
       state.y = min_y;
-      if (state.vel_y < 0.0) {
+      if (state.vel_y > 0.0) {
         state.vel_y = 0.0;
       }
       break;
     case 3:
     default:
       state.y = max_y;
-      if (state.vel_y > 0.0) {
+      if (state.vel_y < 0.0) {
         state.vel_y = 0.0;
       }
       break;
@@ -722,17 +749,14 @@ inline void ResolveAabbPenetration(PlayerState &state, double min_x, double max_
 inline bool SweepSegmentAabb(double start_x, double start_y, double delta_x, double delta_y, double min_x,
                              double max_x, double min_y, double max_y, double &hit_t, double &normal_x,
                              double &normal_y) {
-  double t_entry = 0.0;
-  double t_exit = 1.0;
+  double t_entry = -std::numeric_limits<double>::infinity();
+  double t_exit = std::numeric_limits<double>::infinity();
   normal_x = 0.0;
   normal_y = 0.0;
 
   auto update_axis = [&](double start, double delta, double min, double max, bool axis_x) -> bool {
     if (delta == 0.0) {
-      if (start < min || start > max) {
-        return false;
-      }
-      return true;
+      return start > min && start < max;
     }
     const double inv = 1.0 / delta;
     const double t1 = (min - start) * inv;
@@ -752,10 +776,7 @@ inline bool SweepSegmentAabb(double start_x, double start_y, double delta_x, dou
     if (axis_exit < t_exit) {
       t_exit = axis_exit;
     }
-    if (t_entry > t_exit) {
-      return false;
-    }
-    return true;
+    return t_entry < t_exit;
   };
 
   if (!update_axis(start_x, delta_x, min_x, max_x, true)) {
@@ -764,7 +785,11 @@ inline bool SweepSegmentAabb(double start_x, double start_y, double delta_x, dou
   if (!update_axis(start_y, delta_y, min_y, max_y, false)) {
     return false;
   }
-  hit_t = std::max(0.0, t_entry);
+  // Entry behind the start means the segment is leaving (or already past) the box.
+  if (t_entry < 0.0 || t_entry > 1.0) {
+    return false;
+  }
+  hit_t = t_entry;
   return true;
 }
 
@@ -857,7 +882,8 @@ inline bool BuildExpandedAabbFromCollider(const AabbCollider &collider,
   }
   const double player_min_z = state.z;
   const double player_max_z = state.z + ResolveCollisionPlayerHeight(config, &state);
-  if (player_max_z <= collider.min_z || player_min_z >= collider.max_z) {
+  if (player_max_z <= collider.min_z + kVerticalContactEpsilon ||
+      player_min_z >= collider.max_z - kVerticalContactEpsilon) {
     return false;
   }
   const double radius = (std::isfinite(config.player_radius) && config.player_radius > 0.0) ? config.player_radius : 0.0;
@@ -873,7 +899,7 @@ inline void ResolveOverlaps(PlayerState &state, const std::vector<ExpandedAabb2D
   for (int pass = 0; pass < kMaxOverlapPasses; ++pass) {
     bool any_overlap = false;
     for (const auto &aabb : expanded_aabbs) {
-      if (state.x >= aabb.min_x && state.x <= aabb.max_x && state.y >= aabb.min_y && state.y <= aabb.max_y) {
+      if (state.x > aabb.min_x && state.x < aabb.max_x && state.y > aabb.min_y && state.y < aabb.max_y) {
         ResolveAabbPenetration(state, aabb.min_x, aabb.max_x, aabb.min_y, aabb.max_y);
         any_overlap = true;
       }
@@ -934,7 +960,7 @@ inline void AdvanceWithCollisions(PlayerState &state,
       SweepArenaBounds(prev_x, prev_y, delta_x, delta_y, arena_min, arena_max, best);
     }
     for (const auto &aabb : expanded_aabbs) {
-      const bool prev_inside = prev_x >= aabb.min_x && prev_x <= aabb.max_x && prev_y >= aabb.min_y && prev_y <= aabb.max_y;
+      const bool prev_inside = prev_x > aabb.min_x && prev_x < aabb.max_x && prev_y > aabb.min_y && prev_y < aabb.max_y;
       if (!prev_inside) {
         SweepAabb(prev_x, prev_y, delta_x, delta_y, aabb.min_x, aabb.max_x, aabb.min_y, aabb.max_y, best);
       }
@@ -990,6 +1016,81 @@ inline void AdvanceWithCollisions(PlayerState &state,
   }
 }
 
+// Moves the player vertically, landing on collider tops and stopping under collider undersides.
+// Returns true when the player ends the move standing on a collider.
+inline bool AdvanceVertical(PlayerState &state, const SimConfig &config, double dt, const CollisionWorld *world) {
+  const double prev_z = state.z;
+  double next_z = prev_z + state.vel_z * dt;
+  bool landed = false;
+  bool bumped = false;
+  if (world && std::isfinite(next_z)) {
+    const double radius = ResolveCollisionRadius(config);
+    const double height = ResolveCollisionPlayerHeight(config, &state);
+    for (const auto &collider : world->colliders) {
+      if (!IsValidAabbCollider(collider) || !OverlapsColliderFootprint(state, collider, radius)) {
+        continue;
+      }
+      if (state.vel_z > 0.0) {
+        if (collider.min_z >= prev_z + height - kVerticalContactEpsilon && next_z + height > collider.min_z) {
+          next_z = std::max(0.0, collider.min_z - height);
+          bumped = true;
+        }
+      } else if (collider.max_z <= prev_z + kVerticalContactEpsilon && next_z <= collider.max_z) {
+        next_z = collider.max_z;
+        landed = true;
+      }
+    }
+  }
+  if (landed || bumped) {
+    state.vel_z = 0.0;
+  }
+  state.z = next_z;
+  return landed;
+}
+
+// Restores authoritative motion (e.g. from a snapshot), rederiving grounded/crouched from the world.
+inline void RestorePlayerMotion(PlayerState &state, const SimConfig &config, const CollisionWorld *world, double x,
+                                double y, double z, double vel_x, double vel_y, double vel_z, double dash_cooldown,
+                                bool crouched) {
+  const auto finite_or_zero = [](double value) { return std::isfinite(value) ? value : 0.0; };
+  state.x = finite_or_zero(x);
+  state.y = finite_or_zero(y);
+  state.z = std::max(0.0, finite_or_zero(z));
+  state.vel_x = finite_or_zero(vel_x);
+  state.vel_y = finite_or_zero(vel_y);
+  state.vel_z = finite_or_zero(vel_z);
+  state.crouched = crouched;
+  if (!state.crouched && !CanOccupyHeight(state, config, world, ResolveStandingHeight(config)) &&
+      CanOccupyHeight(state, config, world, ResolveCrouchHeight(config))) {
+    state.crouched = true;
+  }
+  if (std::isfinite(config.arena_half_size) && config.arena_half_size > 0.0) {
+    state.z = std::min(state.z, std::max(0.0, config.arena_half_size - ResolveCollisionPlayerHeight(config, &state)));
+  }
+  state.grounded = HasGroundSupport(state, config, world);
+  state.dash_cooldown = std::max(0.0, finite_or_zero(dash_cooldown));
+}
+
+// Copies ability state that snapshots do not carry.
+inline void CopyAbilityState(PlayerState &target, const PlayerState &source) {
+  target.grapple_cooldown = source.grapple_cooldown;
+  target.grapple_active = source.grapple_active;
+  target.grapple_input = source.grapple_input;
+  target.grapple_anchor_x = source.grapple_anchor_x;
+  target.grapple_anchor_y = source.grapple_anchor_y;
+  target.grapple_anchor_z = source.grapple_anchor_z;
+  target.grapple_anchor_nx = source.grapple_anchor_nx;
+  target.grapple_anchor_ny = source.grapple_anchor_ny;
+  target.grapple_anchor_nz = source.grapple_anchor_nz;
+  target.grapple_length = source.grapple_length;
+  target.shield_timer = source.shield_timer;
+  target.shield_cooldown = source.shield_cooldown;
+  target.shield_active = source.shield_active;
+  target.shield_input = source.shield_input;
+  target.shockwave_cooldown = source.shockwave_cooldown;
+  target.shockwave_input = source.shockwave_input;
+}
+
 inline void StepPlayer(PlayerState &state,
                        const SimInput &input,
                        const SimConfig &config,
@@ -1006,7 +1107,8 @@ inline void StepPlayer(PlayerState &state,
   } else if (state.crouched && CanOccupyHeight(state, config, world, standing_height)) {
     state.crouched = false;
   }
-  if (!state.crouched && !CanOccupyHeight(state, config, world, standing_height)) {
+  if (!state.crouched && !CanOccupyHeight(state, config, world, standing_height) &&
+      CanOccupyHeight(state, config, world, ResolveCrouchHeight(config))) {
     state.crouched = true;
   }
 
@@ -1040,11 +1142,14 @@ inline void StepPlayer(PlayerState &state,
   if (wish_mag > 0.0 && max_speed > 0.0 && accel > 0.0) {
     const double dir_x = wish_x / wish_mag;
     const double dir_y = wish_y / wish_mag;
+    const double prev_speed = std::sqrt(state.vel_x * state.vel_x + state.vel_y * state.vel_y);
+    // Input never adds speed past the limit, but momentum from dashes/knockback bleeds off rather than vanishing.
+    const double speed_limit = std::max(max_speed, prev_speed - accel * dt);
     state.vel_x += dir_x * accel * dt;
     state.vel_y += dir_y * accel * dt;
     const double speed = std::sqrt(state.vel_x * state.vel_x + state.vel_y * state.vel_y);
-    if (speed > max_speed) {
-      const double scale = max_speed / speed;
+    if (speed > speed_limit) {
+      const double scale = speed_limit / speed;
       state.vel_x *= scale;
       state.vel_y *= scale;
     }
@@ -1277,7 +1382,7 @@ inline void StepPlayer(PlayerState &state,
     ceiling_z = std::max(0.0, half_size - player_height);
   }
 
-  state.z += state.vel_z * dt;
+  const bool on_collider = AdvanceVertical(state, config, dt, world);
   if (!std::isfinite(state.z)) {
     state.z = 0.0;
     state.vel_z = 0.0;
@@ -1295,7 +1400,7 @@ inline void StepPlayer(PlayerState &state,
     const double ground_normal_z = 1.0;
     state.grounded = ground_normal_z >= kWalkableNormalZ;
   } else {
-    state.grounded = false;
+    state.grounded = on_collider;
   }
 }
 

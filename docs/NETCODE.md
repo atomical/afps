@@ -26,7 +26,8 @@ See also:
 
 4. **Gameplay**
    - Client sends `InputCmd`, `FireWeaponRequest`, `SetLoadoutRequest`, and `Ping` on **unreliable**.
-   - Server sends `StateSnapshot` keyframes, `StateSnapshotDelta` updates, `GameEvent` (including pickup spawn/taken FX), and `Pong` on **unreliable**.
+   - Server sends `StateSnapshot` keyframes, `StateSnapshotDelta` updates, `GameEvent` FX, and `Pong` on **unreliable**.
+   - Server sends pickup spawn/taken, kill feed, and world-impact `GameEvent`s on **reliable**.
 
 ---
 
@@ -48,6 +49,15 @@ The server rejects non-monotonic sequences and logs abuse events.
 - Client prediction uses the server tick rate after `ServerHello`.
 - Clients can read `snapshotKeyframeInterval` from `ServerHello` for diagnostics.
 - `ServerHello.mapSeed` is used to select/generate the deterministic map so collision and pickup layout match the server world.
+
+## Hitscan lag compensation
+
+- The client draws other players at the newest snapshot it has received, so the server rewinds hitscan targets to that snapshot.
+- Each `FireWeaponRequest` carries `serverSeqAck` in its envelope. The server records which tick each recent snapshot message described and maps the ack back to that tick.
+- Rewind is capped at 250 ms. If the ack is 0 or older than the recorded snapshots, targets are not rewound.
+- Only targets are rewound. The shooter fires from their current server position, and projectiles, explosions, and shockwaves use current positions.
+- Shield state and facing are checked at the current tick.
+- Dead players have no pose history, so they do not block shots, and a rewind never reaches back past a respawn.
 
 ## Hitscan world resolution
 

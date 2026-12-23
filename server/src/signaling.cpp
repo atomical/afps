@@ -8,7 +8,10 @@
 #include <exception>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <sstream>
+#include <thread>
+#include <utility>
 
 #ifdef AFPS_ENABLE_OPENSSL
 #include <openssl/evp.h>
@@ -249,6 +252,55 @@ SignalingStore::SignalingStore(SignalingConfig config)
   allowed_character_ids_ = BuildAllowedCharacterIds(config_.allowed_character_ids);
 }
 
+SignalingStore::~SignalingStore() {
+  std::vector<std::shared_ptr<ConnectionState>> remaining;
+  {
+    std::scoped_lock lock(mutex_);
+    remaining.swap(retired_);
+    for (auto &entry : connections_) {
+      remaining.push_back(std::move(entry.second));
+    }
+    connections_.clear();
+  }
+  for (const auto &connection : remaining) {
+    ShutDown(connection);
+  }
+  // Message callbacks use this store, so give any that are still running time to return.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  for (const auto &connection : remaining) {
+    while (connection.use_count() > 1 && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+}
+
+SignalingStore::Reaper::~Reaper() {
+  if (removed.empty()) {
+    return;
+  }
+  for (const auto &connection : removed) {
+    ShutDown(connection);
+  }
+  std::scoped_lock lock(store_.mutex_);
+  for (auto &connection : removed) {
+    store_.retired_.push_back(std::move(connection));
+  }
+}
+
+void SignalingStore::ShutDown(const std::shared_ptr<ConnectionState> &connection) {
+  {
+    std::scoped_lock lock(connection->mutex);
+    connection->closed = true;
+  }
+  // The callbacks own the connection, which owns the peer; clearing them breaks that cycle.
+  connection->peer->SetCallbacks({});
+  try {
+    connection->peer->Close();
+  } catch (const std::exception &) {
+    // Already torn down.
+  }
+}
+
 SessionInfo SignalingStore::CreateSession() {
   const auto now = std::chrono::system_clock::now();
   const auto expires_at = now + config_.session_ttl;
@@ -257,9 +309,10 @@ SessionInfo SignalingStore::CreateSession() {
   session.token = GenerateToken(16);
   session.expires_at = expires_at;
 
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     sessions_[session.token] = session;
   }
 
@@ -275,23 +328,21 @@ SignalingResult<ConnectionOffer> SignalingStore::CreateConnection(const std::str
                                                                   std::chrono::milliseconds wait) {
   std::shared_ptr<ConnectionState> connection;
   std::chrono::system_clock::time_point expires_at;
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     SignalingError error = SignalingError::None;
     if (!IsSessionValidLocked(session_token, error)) {
       return {false, std::nullopt, error};
     }
 
-    auto session_iter = sessions_.find(session_token);
-    expires_at = session_iter->second.expires_at;
-
-    connection = std::make_shared<ConnectionState>();
-    connection->id = GenerateToken(12);
-    connection->session = session_token;
-    connections_[connection->id] = connection;
+    expires_at = sessions_.find(session_token)->second.expires_at;
   }
 
+  connection = std::make_shared<ConnectionState>();
+  connection->id = GenerateToken(12);
+  connection->session = session_token;
   connection->connection_nonce = GenerateToken(8);
 
   const auto now = std::chrono::system_clock::now();
@@ -328,6 +379,12 @@ SignalingResult<ConnectionOffer> SignalingStore::CreateConnection(const std::str
         HandleClientMessage(connection, label, message);
       }});
 
+  // Publish only once the peer exists, because other threads may shut the connection down.
+  {
+    std::scoped_lock lock(mutex_);
+    connections_[connection->id] = connection;
+  }
+
   connection->peer->CreateDataChannel(kReliableChannelLabel);
   rtc::DataChannelInit unreliable_init;
   unreliable_init.reliability.unordered = true;
@@ -338,15 +395,18 @@ SignalingResult<ConnectionOffer> SignalingStore::CreateConnection(const std::str
   std::optional<rtc::Description> description;
   {
     std::unique_lock lock(connection->mutex);
-    const bool ready = connection->cv.wait_for(lock, wait, [&connection] {
+    connection->cv.wait_for(lock, wait, [&connection] {
       return connection->local_description.has_value();
     });
-    if (!ready) {
-      std::scoped_lock store_lock(mutex_);
-      connections_.erase(connection->id);
-      return {false, std::nullopt, SignalingError::OfferTimeout};
-    }
     description = connection->local_description;
+  }
+  if (!description.has_value()) {
+    // connection->mutex is released first: pruning takes mutex_ before connection->mutex.
+    std::scoped_lock lock(mutex_);
+    if (connections_.erase(connection->id) > 0) {
+      reaper.removed.push_back(connection);
+    }
+    return {false, std::nullopt, SignalingError::OfferTimeout};
   }
 
   ConnectionOffer offer{connection->id, *description, std::move(ice_servers), FormatUtc(expires_at)};
@@ -357,9 +417,10 @@ SignalingError SignalingStore::ApplyAnswer(const std::string &session_token,
                                           const std::string &connection_id,
                                           const std::string &sdp, const std::string &type) {
   std::shared_ptr<ConnectionState> connection;
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     SignalingError error = SignalingError::None;
     if (!IsSessionValidLocked(session_token, error)) {
       return error;
@@ -382,9 +443,10 @@ SignalingError SignalingStore::AddRemoteCandidate(const std::string &session_tok
                                                   const std::string &candidate,
                                                   const std::string &mid) {
   std::shared_ptr<ConnectionState> connection;
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     SignalingError error = SignalingError::None;
     if (!IsSessionValidLocked(session_token, error)) {
       return error;
@@ -421,9 +483,10 @@ SignalingError SignalingStore::AddRemoteCandidate(const std::string &session_tok
 SignalingResult<std::vector<IceCandidate>> SignalingStore::DrainLocalCandidates(
     const std::string &session_token, const std::string &connection_id) {
   std::shared_ptr<ConnectionState> connection;
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     SignalingError error = SignalingError::None;
     if (!IsSessionValidLocked(session_token, error)) {
       return {false, std::nullopt, error};
@@ -448,9 +511,10 @@ SignalingResult<std::vector<IceCandidate>> SignalingStore::DrainLocalCandidates(
 SignalingResult<std::vector<InputCmd>> SignalingStore::DrainInputs(
     const std::string &session_token, const std::string &connection_id) {
   std::shared_ptr<ConnectionState> connection;
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     SignalingError error = SignalingError::None;
     if (!IsSessionValidLocked(session_token, error)) {
       return {false, std::nullopt, error};
@@ -474,9 +538,10 @@ SignalingResult<std::vector<InputCmd>> SignalingStore::DrainInputs(
 
 std::vector<InputBatch> SignalingStore::DrainAllInputs() {
   std::vector<std::shared_ptr<ConnectionState>> connections;
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     connections.reserve(connections_.size());
     for (const auto &entry : connections_) {
       connections.push_back(entry.second);
@@ -502,9 +567,10 @@ std::vector<InputBatch> SignalingStore::DrainAllInputs() {
 
 std::vector<FireRequestBatch> SignalingStore::DrainAllFireRequests() {
   std::vector<std::shared_ptr<ConnectionState>> connections;
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     connections.reserve(connections_.size());
     for (const auto &entry : connections_) {
       connections.push_back(entry.second);
@@ -530,9 +596,10 @@ std::vector<FireRequestBatch> SignalingStore::DrainAllFireRequests() {
 
 std::vector<LoadoutRequestBatch> SignalingStore::DrainAllLoadoutRequests() {
   std::vector<std::shared_ptr<ConnectionState>> connections;
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     connections.reserve(connections_.size());
     for (const auto &entry : connections_) {
       connections.push_back(entry.second);
@@ -558,9 +625,10 @@ std::vector<LoadoutRequestBatch> SignalingStore::DrainAllLoadoutRequests() {
 
 std::vector<std::string> SignalingStore::ReadyConnectionIds() {
   std::vector<std::shared_ptr<ConnectionState>> connections;
+  Reaper reaper(*this);
   {
     std::scoped_lock lock(mutex_);
-    PruneExpiredSessionsLocked();
+    PruneLocked(reaper);
     connections.reserve(connections_.size());
     for (const auto &entry : connections_) {
       connections.push_back(entry.second);
@@ -659,6 +727,11 @@ size_t SignalingStore::ConnectionCount() const {
   return connections_.size();
 }
 
+size_t SignalingStore::RetiredConnectionCount() const {
+  std::scoped_lock lock(mutex_);
+  return retired_.size();
+}
+
 const char *SignalingStore::ErrorCode(SignalingError error) {
   switch (error) {
     case SignalingError::None:
@@ -695,35 +768,40 @@ bool SignalingStore::IsSessionValidLocked(const std::string &session_token,
   return true;
 }
 
-void SignalingStore::PruneExpiredSessionsLocked() {
+void SignalingStore::PruneLocked(Reaper &reaper) {
   const auto now = std::chrono::system_clock::now();
-  std::vector<std::string> expired_tokens;
-  expired_tokens.reserve(sessions_.size());
-
-  for (const auto &entry : sessions_) {
-    if (now >= entry.second.expires_at) {
-      expired_tokens.push_back(entry.first);
+  for (auto iter = sessions_.begin(); iter != sessions_.end();) {
+    if (now >= iter->second.expires_at) {
+      iter = sessions_.erase(iter);
+    } else {
+      ++iter;
     }
-  }
-
-  if (expired_tokens.empty()) {
-    return;
-  }
-
-  for (const auto &token : expired_tokens) {
-    sessions_.erase(token);
   }
 
   for (auto iter = connections_.begin(); iter != connections_.end();) {
-    const bool expired = std::find(expired_tokens.begin(), expired_tokens.end(),
-                                   iter->second->session) != expired_tokens.end();
     bool closed = false;
+    bool handshake_complete = false;
     {
       std::scoped_lock lock(iter->second->mutex);
       closed = iter->second->closed;
+      handshake_complete = iter->second->handshake_complete;
     }
-    if (expired || closed) {
+    // The session only authorizes signaling. A player who finished the handshake stays connected
+    // after the session expires.
+    const bool abandoned =
+        !handshake_complete && sessions_.find(iter->second->session) == sessions_.end();
+    if (closed || abandoned) {
+      reaper.removed.push_back(std::move(iter->second));
       iter = connections_.erase(iter);
+    } else {
+      ++iter;
+    }
+  }
+
+  for (auto iter = retired_.begin(); iter != retired_.end();) {
+    if (iter->use_count() == 1) {
+      reaper.finished.push_back(std::move(*iter));
+      iter = retired_.erase(iter);
     } else {
       ++iter;
     }
@@ -731,6 +809,7 @@ void SignalingStore::PruneExpiredSessionsLocked() {
 }
 
 std::string SignalingStore::GenerateToken(size_t bytes) {
+  std::scoped_lock lock(rng_mutex_);
   std::uniform_int_distribution<int> dist(0, 255);
   std::ostringstream out;
   out << std::hex << std::setfill('0');
@@ -794,7 +873,7 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
              detail);
   };
 
-  auto close_connection = [&connection, &log_event, this](const std::string &reason) {
+  auto close_connection = [&connection, &log_event](const std::string &reason) {
     bool do_close = false;
     {
       std::scoped_lock lock(connection->mutex);
@@ -805,9 +884,8 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
     }
     if (do_close) {
       log_event("connection_closed", reason);
+      // This runs inside a peer callback, so leave removal to the next prune.
       connection->peer->Close();
-      std::scoped_lock lock(mutex_);
-      connections_.erase(connection->id);
     }
   };
 
@@ -1085,20 +1163,6 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
     return;
   }
 
-  bool valid_seq = false;
-  {
-    std::scoped_lock lock(connection->mutex);
-    if (envelope.header.msg_seq > connection->last_client_msg_seq) {
-      connection->last_client_msg_seq = envelope.header.msg_seq;
-      connection->last_client_seq_ack = envelope.header.server_seq_ack;
-      valid_seq = true;
-    }
-  }
-  if (!valid_seq) {
-    record_invalid("invalid_sequence");
-    return;
-  }
-
   if (envelope.header.protocol_version != kProtocolVersion) {
     record_invalid("protocol_mismatch");
     return;
@@ -1106,6 +1170,21 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
 
   if (!input_limiter_.AllowNow(connection->id)) {
     record_rate_limit("input_rate_limit");
+    return;
+  }
+
+  // The channel is unordered, so an older msgSeq is normal packet reordering, not abuse.
+  bool stale = false;
+  {
+    std::scoped_lock lock(connection->mutex);
+    if (envelope.header.msg_seq > connection->last_client_msg_seq) {
+      connection->last_client_msg_seq = envelope.header.msg_seq;
+      connection->last_client_seq_ack = envelope.header.server_seq_ack;
+    } else {
+      stale = true;
+    }
+  }
+  if (stale && envelope.header.msg_type != MessageType::FireWeaponRequest) {
     return;
   }
 
@@ -1131,8 +1210,16 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
       record_invalid("invalid_fire_weapon_request");
       return;
     }
+    request.server_seq_ack = static_cast<int>(
+        std::min<uint32_t>(envelope.header.server_seq_ack, std::numeric_limits<int>::max()));
     {
       std::scoped_lock lock(connection->mutex);
+      // A shot overtaken by a later input still counts, but only once.
+      if (stale && request.client_shot_seq <= connection->last_client_shot_seq) {
+        return;
+      }
+      connection->last_client_shot_seq =
+          std::max(connection->last_client_shot_seq, request.client_shot_seq);
       if (connection->pending_fire_requests.size() >= kMaxPendingFireRequests) {
         connection->pending_fire_requests.erase(connection->pending_fire_requests.begin());
       }
