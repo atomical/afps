@@ -2416,7 +2416,7 @@ describe('main entry', () => {
         ).length;
       const snapshot = (clientId: string, health = 100) =>
         config.onSnapshot({ type: 'StateSnapshot', serverTick: 1, clientId, health, posX: 0, posY: 0, posZ: 0, kills: 0 });
-      return { channel, config, sendCmd, shotsSent, snapshot };
+      return { channel, config, send, sendCmd, shotsSent, snapshot };
     };
 
     const withCameraRotation = (rotation: { x: number; y: number; z: number }, run: () => void) => {

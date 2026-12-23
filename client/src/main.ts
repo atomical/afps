@@ -59,6 +59,7 @@ import { resolveViewmodelTracer } from './environment/viewmodel_muzzle';
 import { createRetryPolicy, MAX_RETRY_ATTEMPTS } from './net/retry_policy';
 import { resolveStorage } from './profile/safe_storage';
 import { createConnectionActions } from './ui/connection_actions';
+import { createLoadoutSync, type LoadoutSync } from './weapons/loadout_sync';
 
 const three = {
   ...THREE,
@@ -1450,7 +1451,7 @@ let adsBlend = 0;
 let recoilPitch = 0;
 let recoilYaw = 0;
 let recoilRecovery = 0;
-let sendLoadoutBits: ((bits: number) => void) | null = null;
+let loadoutSync: LoadoutSync | null = null;
 let footstepDistance = 0;
 let lastFootstepAt = 0;
 let lastFootstepPos: { x: number; y: number } | null = null;
@@ -1496,7 +1497,7 @@ const settings = createSettingsOverlay(document, {
   onLoadoutBitsChange: (nextBits) => {
     localLoadoutBits = nextBits;
     saveLoadoutBits(nextBits, localStorageRef);
-    sendLoadoutBits?.(nextBits);
+    loadoutSync?.request(nextBits, window.performance.now());
   }
 });
 settings.setAudioSettings(savedAudioSettings);
@@ -1941,7 +1942,12 @@ if (!signalingUrl) {
       if (snapshot.clientId) {
         lastSnapshots.set(snapshot.clientId, snapshot);
         playerLastSeenAt.set(snapshot.clientId, now);
-        refreshScoreboard();
+        if (!previous || previous.kills !== snapshot.kills) {
+          refreshScoreboard();
+        }
+      }
+      if (isLocalSnapshot) {
+        loadoutSync?.observe(snapshot.loadoutBits, now);
       }
       if (snapshot.clientId && !isLocalSnapshot) {
         remoteAvatars.upsertSnapshot(snapshot, now);
@@ -2858,14 +2864,14 @@ const debugFxLog = (...args: unknown[]) => {
         hudStore.dispatch({ type: 'weaponCooldown', value: app.getWeaponCooldown(currentWeaponSlot) });
         hudStore.dispatch({ type: 'abilityCooldowns', value: app.getAbilityCooldowns() });
 
-        sendLoadoutBits = (bits: number) => {
+        loadoutSync = createLoadoutSync((bits: number) => {
           const channel = session.unreliableChannel;
           if (!channel || channel.readyState !== 'open') {
             return;
           }
           channel.send(encodeSetLoadoutRequest(bits, session.nextClientMessageSeq(), session.getServerSeqAck()));
-        };
-        sendLoadoutBits(localLoadoutBits);
+        });
+        loadoutSync.request(localLoadoutBits, window.performance.now());
 
         sampler = createInputSampler({
           target: window,
@@ -3063,7 +3069,7 @@ const debugFxLog = (...args: unknown[]) => {
             window.clearInterval(remotePruneInterval);
             remotePruneInterval = null;
           }
-          sendLoadoutBits = null;
+          loadoutSync = null;
           remoteAvatars.dispose();
           casingPool.dispose();
           // The next join only announces pickups that are active at that time.
