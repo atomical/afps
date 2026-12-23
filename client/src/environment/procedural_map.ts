@@ -1,5 +1,7 @@
 import { SIM_CONFIG } from '../sim/config';
 import type { AabbCollider } from '../world/collision';
+import { ARENA_TILE_SIZE, HOUSE_SCALE, planArena } from './arena_layout';
+import { appendPropColliders, getPropProfile, toQuarterTurns } from './map_props';
 import {
   ADVANCED_TILE_SIZE,
   DEFAULT_ADVANCED_SUBURBAN_CONFIG,
@@ -17,6 +19,8 @@ export interface RetroMapPlacement {
   position: [number, number, number];
   rotation?: [number, number, number];
   scale?: number;
+  /** Vertical scale when it differs, e.g. for road tiles stretched over a whole cell. */
+  scaleY?: number;
   randomYaw?: boolean;
   kind?: 'road' | 'building' | 'prop';
   roadMask?: number;
@@ -82,7 +86,7 @@ export interface ProceduralMapOptions {
   advancedConfig?: Partial<MapGenConfig>;
 }
 
-const TILE_SIZE = 4;
+const TILE_SIZE = ARENA_TILE_SIZE;
 const MAP_SCALE = 2.5;
 // Building GLB footprints are ~4.6m max at map scale; keep collision walls
 // close to visual walls so impacts and movement contact feel grounded.
@@ -306,42 +310,7 @@ export const getBuildingColliderProfile = (file: string): BuildingColliderProfil
 const toCellKey = (x: number, y: number) => `${x}:${y}`;
 const isRoadCell = (roads: Set<string>, x: number, y: number) => roads.has(toCellKey(x, y));
 
-class XorShift32 {
-  private state: number;
-
-  constructor(seed: number) {
-    const safeSeed = Number.isFinite(seed) ? Math.floor(seed) : 0;
-    this.state = safeSeed >>> 0 || 1;
-  }
-
-  nextU32() {
-    let x = this.state >>> 0;
-    x ^= x << 13;
-    x ^= x >>> 17;
-    x ^= x << 5;
-    x >>>= 0;
-    if (x === 0) {
-      x = 1;
-    }
-    this.state = x;
-    return this.state;
-  }
-
-  shuffle<T>(values: T[]) {
-    for (let i = values.length - 1; i > 0; i -= 1) {
-      const j = this.nextU32() % (i + 1);
-      [values[i], values[j]] = [values[j], values[i]];
-    }
-  }
-}
-
 const isInside = (value: number, radius: number) => value >= -radius && value <= radius;
-
-const hasAdjacentRoad = (roads: Set<string>, x: number, y: number) =>
-  isRoadCell(roads, x + 1, y) ||
-  isRoadCell(roads, x - 1, y) ||
-  isRoadCell(roads, x, y + 1) ||
-  isRoadCell(roads, x, y - 1);
 
 const hashCell = (seed: number, cellX: number, cellY: number) => {
   const x = Math.imul(cellX + 97, 73856093) >>> 0;
@@ -883,11 +852,37 @@ export const buildStaticWorldFromPlacements = (
     );
   }
 
+  appendPlacedPropColliders(colliders, nextColliderId, placements);
+
   return {
     buildings: sortedBuildings,
     colliders,
     pickupSpawns: buildPickupSpawnsFromWorld(sortedBuildings, safeTickRate)
   };
+};
+
+/** Boxes for every solid prop among the placements, in placement order (server: AppendProps). */
+const appendPlacedPropColliders = (
+  colliders: AabbCollider[],
+  nextId: number,
+  placements: readonly RetroMapPlacement[]
+) => {
+  let id = nextId;
+  for (const placement of placements) {
+    if (!getPropProfile(placement.file)) {
+      continue;
+    }
+    const scale = placement.scale ?? 1;
+    id = appendPropColliders(colliders, id, {
+      file: placement.file,
+      centerX: placement.position[0] * MAP_SCALE,
+      centerY: placement.position[2] * MAP_SCALE,
+      baseZ: placement.position[1] * MAP_SCALE,
+      quarterTurns: toQuarterTurns(placement.rotation?.[1] ?? 0),
+      scale: (Number.isFinite(scale) && scale > 0 ? scale : 1) * MAP_SCALE
+    });
+  }
+  return id;
 };
 
 const generateLegacyProceduralRetroUrbanMap = (
@@ -901,39 +896,14 @@ const generateLegacyProceduralRetroUrbanMap = (
   const tickRate =
     Number.isFinite(options.tickRate) && options.tickRate! > 0 ? options.tickRate! : 60;
 
-  let gridRadius = Math.floor(arenaHalfSize / (TILE_SIZE * MAP_SCALE));
-  gridRadius = Math.max(2, Math.min(gridRadius, 12));
-
+  const layout = planArena(seed, arenaHalfSize);
+  const { gridRadius } = layout;
   const roads = new Set<string>();
-  for (let i = -gridRadius; i <= gridRadius; i += 1) {
-    roads.add(toCellKey(i, 0));
-    roads.add(toCellKey(0, i));
-    roads.add(toCellKey(i, -gridRadius));
-    roads.add(toCellKey(i, gridRadius));
-    roads.add(toCellKey(-gridRadius, i));
-    roads.add(toCellKey(gridRadius, i));
-  }
-
-  const rng = new XorShift32(seed);
-  const lineCandidates: number[] = [];
-  for (let i = -gridRadius + 1; i <= gridRadius - 1; i += 1) {
-    if (i !== 0) {
-      lineCandidates.push(i);
-    }
-  }
-  const extraLines = Math.min(2, lineCandidates.length);
-  rng.shuffle(lineCandidates);
-  for (let i = 0; i < extraLines; i += 1) {
-    const x = lineCandidates[i]!;
-    for (let y = -gridRadius; y <= gridRadius; y += 1) {
-      roads.add(toCellKey(x, y));
-    }
-  }
-  rng.shuffle(lineCandidates);
-  for (let i = 0; i < extraLines; i += 1) {
-    const y = lineCandidates[i]!;
+  for (let y = -gridRadius; y <= gridRadius; y += 1) {
     for (let x = -gridRadius; x <= gridRadius; x += 1) {
-      roads.add(toCellKey(x, y));
+      if (layout.isRoad(x, y)) {
+        roads.add(toCellKey(x, y));
+      }
     }
   }
 
@@ -960,65 +930,57 @@ const generateLegacyProceduralRetroUrbanMap = (
         cellX: x,
         cellY: y,
         position: [x * TILE_SIZE, 0, y * TILE_SIZE],
-        rotation: [0, road.rotationY, 0]
+        rotation: [0, road.rotationY, 0],
+        scale: TILE_SIZE,
+        scaleY: 1
       });
     }
   }
 
   const buildings: RetroMapBuilding[] = [];
-  for (let y = -gridRadius; y <= gridRadius; y += 1) {
-    for (let x = -gridRadius; x <= gridRadius; x += 1) {
-      if (isRoadCell(roads, x, y) || !hasAdjacentRoad(roads, x, y)) {
-        continue;
-      }
-      const doorSide = resolveDoorSide(roads, gridRadius, x, y, seed);
-      const buildingIndex = hashCell(seed, x, y) % BUILDING_FILES.length;
-      const file = BUILDING_FILES[buildingIndex] ?? BUILDING_FILES[0]!;
-      const rotationY = resolveBuildingRotation(doorSide);
-      buildings.push({
-        cellX: x,
-        cellY: y,
-        doorSide,
-        file,
-        rotationY,
-        position: [x * TILE_SIZE, 0, y * TILE_SIZE]
-      });
-      placements.push({
-        file,
-        kind: 'building',
-        cellX: x,
-        cellY: y,
-        doorSide,
-        position: [x * TILE_SIZE, 0, y * TILE_SIZE],
-        rotation: [0, rotationY, 0]
-      });
-    }
+  for (const [x, y] of layout.houses) {
+    const doorSide = resolveDoorSide(roads, gridRadius, x, y, seed);
+    const buildingIndex = hashCell(seed, x, y) % BUILDING_FILES.length;
+    const file = BUILDING_FILES[buildingIndex] ?? BUILDING_FILES[0]!;
+    const rotationY = resolveBuildingRotation(doorSide);
+    buildings.push({
+      cellX: x,
+      cellY: y,
+      doorSide,
+      file,
+      rotationY,
+      position: [x * TILE_SIZE, 0, y * TILE_SIZE],
+      scale: HOUSE_SCALE
+    });
+    placements.push({
+      file,
+      kind: 'building',
+      cellX: x,
+      cellY: y,
+      doorSide,
+      position: [x * TILE_SIZE, 0, y * TILE_SIZE],
+      rotation: [0, rotationY, 0],
+      scale: HOUSE_SCALE
+    });
   }
+
+  const cover: RetroMapPlacement[] = layout.cover.map((piece) => ({
+    file: piece.file,
+    kind: 'prop',
+    position: [piece.x, 0, piece.y],
+    rotation: [0, piece.quarterTurns * HALF_PI, 0],
+    scale: piece.scale
+  }));
+  placements.push(...cover);
 
   const colliders: AabbCollider[] = [];
   let nextColliderId = 1;
   for (const building of buildings) {
     nextColliderId = appendBuildingColliders(colliders, nextColliderId, building);
   }
+  appendPlacedPropColliders(colliders, nextColliderId, cover);
 
   const pickupSpawns = buildPickupSpawns(buildings, tickRate);
-
-  const maybeTreeCells = buildings.filter((_entry, index) => index % 3 === 0).slice(0, 18);
-  for (let i = 0; i < maybeTreeCells.length; i += 1) {
-    const lot = maybeTreeCells[i]!;
-    const file = i % 2 === 0 ? 'tree-large.glb' : 'tree-small.glb';
-    const offsetX = i % 2 === 0 ? -TILE_SIZE * 0.25 : TILE_SIZE * 0.2;
-    const offsetY = i % 3 === 0 ? TILE_SIZE * 0.25 : -TILE_SIZE * 0.2;
-    placements.push({
-      file,
-      kind: 'prop',
-      cellX: lot.cellX,
-      cellY: lot.cellY,
-      position: [lot.position[0] + offsetX, 0, lot.position[2] + offsetY],
-      rotation: [0, ((i % 4) * HALF_PI) % (Math.PI * 2), 0],
-      scale: 0.9
-    });
-  }
 
   return {
     seed,
@@ -1062,27 +1024,8 @@ const generateAdvancedProceduralRetroUrbanMap = (
   const roads = [...generated.roads];
   const buildings = [...generated.buildings];
 
-  const colliders: AabbCollider[] = [];
-  let nextColliderId = 1;
-  for (const building of buildings) {
-    const cx = building.position[0] * MAP_SCALE;
-    const cy = building.position[2] * MAP_SCALE;
-    nextColliderId = appendBuildingCollidersAtCenter(
-      colliders,
-      nextColliderId,
-      cx,
-      cy,
-      building.file,
-      building.doorSide
-    );
-  }
-
-  const sortedByCenter = [...buildings].sort((a, b) => {
-    const da = a.cellX * a.cellX + a.cellY * a.cellY;
-    const db = b.cellX * b.cellX + b.cellY * b.cellY;
-    return da - db;
-  });
-  const pickupSpawns = buildPickupSpawnsFromWorld(sortedByCenter, tickRate);
+  // Built like a static map, because that is how servers load advanced maps.
+  const { colliders, pickupSpawns } = buildStaticWorldFromPlacements(placements, tickRate);
 
   return {
     seed,

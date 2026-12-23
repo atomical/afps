@@ -4,7 +4,7 @@
 
 `AdvancedSuburbanGenerator` is a new procedural map pipeline for dense, coherent suburban layouts using Kenney City Kit Suburban assets. It is additive and keeps the legacy generator intact.
 
-- Legacy generator: `generator = "legacy"`
+- Default generator, called `legacy` in flags (`client/src/environment/arena_layout.ts`, `server/src/arena_layout.cpp`): `generator = "legacy"`
 - Advanced generator: `generator = "advanced"`
 
 Implementation entrypoints:
@@ -104,7 +104,7 @@ Hard checks:
 
 - road connectivity (single component)
 - no orphan road tiles (no degree-0 road cells)
-- no overlaps (roads/buildings/buildings)
+- no overlaps (roads/buildings/buildings); cells under the elevated highway stay empty
 - no unassigned land cells
 
 Score components:

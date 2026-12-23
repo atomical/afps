@@ -1,9 +1,12 @@
 #include "doctest.h"
 
 #include "map_world.h"
+#include "spawn_points.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
+#include <random>
 
 TEST_CASE("GenerateMapWorld is deterministic for seed") {
   const auto config = afps::sim::kDefaultSimConfig;
@@ -52,8 +55,11 @@ TEST_CASE("GenerateMapWorld is deterministic for seed") {
     CHECK(ia.scale == doctest::Approx(ib.scale));
     CHECK(ia.first_collider_id == ib.first_collider_id);
     CHECK(ia.last_collider_id == ib.last_collider_id);
-    CHECK(ia.first_collider_id > 0);
-    CHECK(ia.last_collider_id >= ia.first_collider_id);
+    // Cones and the like stop shots but not players.
+    if (ia.first_collider_id != 0) {
+      CHECK(ia.first_collider_id > 0);
+      CHECK(ia.last_collider_id >= ia.first_collider_id);
+    }
   }
 }
 
@@ -92,8 +98,9 @@ TEST_CASE("GenerateMapWorld varies with seed and includes pickups") {
   for (const auto &collider : a.collision_world.colliders) {
     const double width = collider.max_x - collider.min_x;
     const double depth = collider.max_y - collider.min_y;
-    CHECK(width <= 4.9);
-    CHECK(depth <= 4.9);
+    // Everything stays inside its 6 m cell.
+    CHECK(width < 6.0);
+    CHECK(depth < 6.0);
   }
 }
 
@@ -108,35 +115,95 @@ TEST_CASE("GenerateMapWorld never stacks two pickups on the same spot") {
         CHECK(dx * dx + dy * dy > 1.0);
       }
     }
-    // Same positions as the client; see procedural_map.test.ts.
     REQUIRE(map.pickups.size() == 6);
     CHECK(map.pickups[4].kind == afps::world::PickupKind::Weapon);
-    CHECK(map.pickups[4].position.x == doctest::Approx(0.0));
-    CHECK(map.pickups[4].position.y == doctest::Approx(-8.0));
     CHECK(map.pickups[5].kind == afps::world::PickupKind::Weapon);
-    CHECK(map.pickups[5].position.x == doctest::Approx(0.0));
-    CHECK(map.pickups[5].position.y == doctest::Approx(8.0));
   }
 }
 
-TEST_CASE("GenerateMapWorld keeps center road spawnable") {
+TEST_CASE("Default maps can be walked everywhere, up to every pickup") {
   const auto config = afps::sim::kDefaultSimConfig;
-  const auto map = afps::world::GenerateMapWorld(config, 0u, 60);
-  const double radius = std::max(0.0, config.player_radius);
-  const double player_min_z = 0.0;
-  const double player_max_z = player_min_z + std::max(0.01, config.player_height);
+  for (uint32_t seed = 0; seed < 60; ++seed) {
+    CAPTURE(seed);
+    const auto map = afps::world::GenerateMapWorld(config, seed, 60);
+    const afps::spawn::WalkableArea area(map.collision_world, config);
+    CHECK(area.isolated_count() == 0);
+    CHECK(area.spawn_points().size() > 3000);
+    for (const auto &pickup : map.pickups) {
+      CHECK(afps::spawn::IsWalkable(map.collision_world, config, pickup.position.x,
+                                    pickup.position.y));
+      CHECK(area.IsReachable(pickup.position.x, pickup.position.y));
+    }
+  }
+}
 
-  for (const auto &collider : map.collision_world.colliders) {
-    if (!afps::sim::IsValidAabbCollider(collider)) {
-      continue;
+TEST_CASE("Default maps break up lines of sight") {
+  const auto config = afps::sim::kDefaultSimConfig;
+  std::mt19937 rng(1);
+  int visible = 0;
+  int total = 0;
+  for (uint32_t seed = 0; seed < 20; ++seed) {
+    const auto map = afps::world::GenerateMapWorld(config, seed, 60);
+    const afps::spawn::WalkableArea area(map.collision_world, config);
+    const auto &points = area.points();
+    for (int i = 0; i < 200; ++i, ++total) {
+      afps::sim::PlayerState viewer;
+      const auto &from = points[rng() % points.size()];
+      viewer.x = from.x;
+      viewer.y = from.y;
+      visible += afps::spawn::IsVisibleTo(map.collision_world, config, viewer,
+                                          points[rng() % points.size()]);
     }
-    if (player_max_z <= collider.min_z || player_min_z >= collider.max_z) {
-      continue;
+  }
+  CHECK(visible < total * 0.35);
+  CHECK(visible > total * 0.12); // still open enough to fight in
+}
+
+TEST_CASE("Players moving wildly never end up inside or beyond cover") {
+  const auto config = afps::sim::kDefaultSimConfig;
+  std::mt19937 rng(7);
+  for (uint32_t seed = 0; seed < 12; ++seed) {
+    const auto map = afps::world::GenerateMapWorld(config, seed, 60);
+    const auto &world = map.collision_world;
+    const afps::spawn::WalkableArea area(world, config);
+    const auto start = afps::spawn::ChooseSpawn(area, world, config, {}, rng);
+    afps::sim::PlayerState state;
+    state.x = start.x;
+    state.y = start.y;
+    afps::sim::SimInput input{};
+    int embedded = 0;
+    int passed_through = 0;
+    for (int tick = 0; tick < 1500; ++tick) {
+      if (tick % 20 == 0) {
+        const double angle = static_cast<double>(rng() % 360) / 57.3;
+        input.move_x = std::cos(angle);
+        input.move_y = std::sin(angle);
+        input.view_yaw = angle;
+        input.view_pitch = -static_cast<double>(rng() % 100) / 120.0;
+        input.sprint = rng() % 2 == 0;
+        input.crouch = rng() % 5 == 0;
+        input.grapple = rng() % 3 == 0;
+      }
+      input.jump = rng() % 20 == 0;
+      input.dash = rng() % 25 == 0;
+      const auto before = state;
+      afps::sim::StepPlayer(state, input, config, 1.0 / 60.0, &world);
+      const double height = afps::sim::ResolveCollisionPlayerHeight(config, &state) - 1e-6;
+      embedded += !afps::sim::CanOccupyHeight(state, config, &world, height);
+      for (const auto &box : world.colliders) {
+        if (box.min_z >= std::min(before.z, state.z) || box.max_z <= std::max(before.z, state.z)) {
+          continue;
+        }
+        afps::sim::CollisionWorld one;
+        one.colliders = {box};
+        const double z = std::max(before.z, state.z);
+        passed_through +=
+            afps::spawn::IsLineBlocked(one, {before.x, before.y, z}, {state.x, state.y, z});
+      }
     }
-    const bool overlaps_x = 0.0 >= collider.min_x - radius && 0.0 <= collider.max_x + radius;
-    const bool overlaps_y = 0.0 >= collider.min_y - radius && 0.0 <= collider.max_y + radius;
-    const bool overlaps_spawn = overlaps_x && overlaps_y;
-    CHECK_FALSE(overlaps_spawn);
+    CAPTURE(seed);
+    CHECK(embedded == 0);
+    CHECK(passed_through == 0);
   }
 }
 

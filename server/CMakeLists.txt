@@ -47,6 +47,8 @@ set(AFPS_SERVER_SOURCES
   src/combat.cpp
   src/config.cpp
   src/health.cpp
+  src/arena_layout.cpp
+  src/map_props.cpp
   src/map_world.cpp
   src/spawn_points.cpp
   src/rate_limiter.cpp
@@ -68,6 +70,11 @@ if (AFPS_ENABLE_WEBRTC)
 endif()
 
 add_library(afps_server_lib ${AFPS_SERVER_SOURCES})
+# Fused multiply-add rounds differently from JavaScript, and the client builds the same map.
+if (NOT MSVC)
+  set_source_files_properties(src/arena_layout.cpp src/map_props.cpp src/map_world.cpp
+    PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 
 target_include_directories(afps_server_lib PUBLIC src third_party ${CMAKE_CURRENT_SOURCE_DIR}/../shared
   ${CMAKE_CURRENT_SOURCE_DIR}/../shared/schema/generated/cpp)
@@ -111,6 +118,7 @@ set(AFPS_SERVER_TEST_SOURCES
   tests/test_combat.cpp
   tests/test_config.cpp
   tests/test_health.cpp
+  tests/test_map_props.cpp
   tests/test_map_world.cpp
   tests/test_property.cpp
   tests/test_rate_limiter.cpp

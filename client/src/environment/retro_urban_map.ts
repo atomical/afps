@@ -1,6 +1,8 @@
+import { SIM_CONFIG } from '../sim/config';
 import type { AabbCollider } from '../world/collision';
 import { sanitizeColliders } from '../world/collision';
 import type { Object3DLike, SceneLike, Vector3Like } from '../types';
+import { buildBoundaryFence } from './boundary_fence';
 import {
   buildStaticWorldFromPlacements,
   generateProceduralRetroUrbanMap,
@@ -20,6 +22,8 @@ type LegacyManifest = {
   placements: Placement[];
   colliders: AabbCollider[];
   pickupSpawns: RetroMapPickupSpawn[];
+  /** Set when the edge of the arena should be drawn. */
+  arenaHalfSize?: number;
   debug?: unknown;
 };
 
@@ -127,6 +131,7 @@ const parsePlacement = (value: unknown): Placement | null => {
   }
   const rotation = toVec3(value.rotation);
   const scale = toNumber(value.scale);
+  const scaleY = toNumber(value.scaleY);
   const randomYaw = toBoolean(value.randomYaw);
   const roadMask = toNumber(value.roadMask);
   const cellX = toNumber(value.cellX);
@@ -143,6 +148,9 @@ const parsePlacement = (value: unknown): Placement | null => {
   }
   if (scale !== null && scale > 0) {
     placement.scale = scale;
+  }
+  if (scaleY !== null && scaleY > 0) {
+    placement.scaleY = scaleY;
   }
   if (randomYaw !== null) {
     placement.randomYaw = randomYaw;
@@ -231,7 +239,7 @@ const applyTransform = (
   }
   if (object.scale) {
     const scale = (placement.scale ?? 1) * MAP_SCALE;
-    object.scale.set(scale, scale, scale);
+    object.scale.set(scale, (placement.scaleY ?? placement.scale ?? 1) * MAP_SCALE, scale);
   }
 };
 
@@ -376,7 +384,8 @@ const loadLegacyManifest = async (tickRate: number): Promise<LegacyManifest> => 
       seed,
       placements: normalizedPlacements,
       colliders: staticWorld.colliders,
-      pickupSpawns: staticWorld.pickupSpawns
+      pickupSpawns: staticWorld.pickupSpawns,
+      arenaHalfSize: toNumber(data.arenaHalfSize) ?? undefined
     };
   } catch (error) {
     console.warn('suburban manifest load failed', error);
@@ -738,6 +747,13 @@ export const loadRetroUrbanMap = async (
           })
         )
       : await loadLegacyManifest(tickRate);
+    const arenaHalfSize = procedural
+      ? (options.arenaHalfSize ?? SIM_CONFIG.arenaHalfSize)
+      : (manifest.arenaHalfSize ?? 0);
+    const placed =
+      arenaHalfSize > 0
+        ? [...manifest.placements, ...buildBoundaryFence(arenaHalfSize)]
+        : manifest.placements;
 
     colliders = sanitizeColliders(manifest.colliders);
     options.onColliders?.(colliders);
@@ -786,7 +802,7 @@ export const loadRetroUrbanMap = async (
     }
 
     const placementBuckets = new Map<string, Placement[]>();
-    for (const placement of manifest.placements) {
+    for (const placement of placed) {
       if (!placementBuckets.has(placement.file)) {
         placementBuckets.set(placement.file, []);
       }
@@ -794,7 +810,7 @@ export const loadRetroUrbanMap = async (
     }
 
     const stats = {
-      total: manifest.placements.length,
+      total: placed.length,
       loaded: 0,
       failed: 0,
       complete: false,
@@ -849,7 +865,7 @@ export const loadRetroUrbanMap = async (
       seed: manifest.seed >>> 0,
       colliders,
       pickupSpawns: manifest.pickupSpawns,
-      placements: manifest.placements.length,
+      placements: placed.length,
       loaded: stats.loaded,
       failed: stats.failed,
       dispose

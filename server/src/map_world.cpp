@@ -1,5 +1,8 @@
 #include "map_world.h"
 
+#include "arena_layout.h"
+#include "map_props.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -18,7 +21,7 @@
 
 namespace afps::world {
 namespace {
-constexpr double kTileSize = 4.0;
+constexpr double kTileSize = kArenaTileSize;
 constexpr double kMapScale = 2.5;
 // Building GLB footprints are ~4.6m max at map scale; keep collision walls
 // close to visual walls so impacts and movement contact feel grounded.
@@ -210,6 +213,32 @@ std::array<double, 2> RotatePointByDoorSide(double x, double y, DoorSide door_si
   }
 }
 
+// Solid props get collision boxes for movement and a mesh instance for shots, in placement order.
+void AppendProps(GeneratedMapWorld &generated,
+                 const std::vector<PropPlacement> &props,
+                 int &next_collider_id,
+                 uint32_t &next_instance_id) {
+  for (const auto &prop : props) {
+    const int first_collider_id = next_collider_id;
+    AppendPropColliders(generated.collision_world, prop, next_collider_id);
+    StaticMeshInstance instance;
+    instance.instance_id = next_instance_id++;
+    instance.prefab_id = NormalizePrefabId(prop.file);
+    instance.center_x = prop.center_x;
+    instance.center_y = prop.center_y;
+    instance.base_z = prop.base_z;
+    instance.yaw_quarter_turns = prop.quarter_turns;
+    // The collision meshes already include the map scale.
+    instance.scale = prop.scale / kMapScale;
+    if (next_collider_id > first_collider_id) {
+      instance.first_collider_id = first_collider_id;
+      instance.last_collider_id = next_collider_id - 1;
+    }
+    generated.static_mesh_instances.push_back(std::move(instance));
+    AddBuildingPrefabId(generated, prop.file);
+  }
+}
+
 ColliderPart ScalePart(const ColliderPart &part, double scale) {
   const double safe_scale = (std::isfinite(scale) && scale > 0.0) ? scale : 1.0;
   return {
@@ -262,17 +291,6 @@ public:
     return static_cast<double>(Next()) / 4294967295.0;
   }
 
-  template <typename T>
-  void Shuffle(std::vector<T> &values) {
-    if (values.size() < 2) {
-      return;
-    }
-    for (size_t i = values.size() - 1; i > 0; --i) {
-      const size_t j = static_cast<size_t>(Next() % static_cast<uint32_t>(i + 1));
-      std::swap(values[i], values[j]);
-    }
-  }
-
 private:
   uint32_t state_ = 1u;
 };
@@ -291,11 +309,6 @@ void MarkRoad(std::unordered_set<int64_t> &roads, int x, int y) {
 
 bool IsInside(int value, int radius) {
   return value >= -radius && value <= radius;
-}
-
-bool HasAdjacentRoad(const std::unordered_set<int64_t> &roads, int x, int y) {
-  return IsRoad(roads, x + 1, y) || IsRoad(roads, x - 1, y) || IsRoad(roads, x, y + 1) ||
-         IsRoad(roads, x, y - 1);
 }
 
 uint32_t HashCell(uint32_t seed, int cell_x, int cell_y) {
@@ -525,8 +538,11 @@ std::vector<double> ParseYawChoices(const nlohmann::json &root) {
   return yaw_choices;
 }
 
-bool ParseStaticManifestBuildings(const std::string &manifest_path, std::vector<BuildingWorld> &buildings) {
+bool ParseStaticManifest(const std::string &manifest_path,
+                         std::vector<BuildingWorld> &buildings,
+                         std::vector<PropPlacement> &props) {
   buildings.clear();
+  props.clear();
 
   std::ifstream input(manifest_path);
   if (!input.is_open()) {
@@ -608,10 +624,18 @@ bool ParseStaticManifestBuildings(const std::string &manifest_path, std::vector<
   buildings.reserve(placements.size());
   for (const auto &placement : placements) {
     uint8_t type_index = 0;
+    const double yaw = placement.rotation_y.value_or(0.0);
     if (!TryResolveBuildingTypeIndex(placement.file, type_index)) {
+      if (FindPropProfile(placement.file)) {
+        props.push_back({placement.file,
+                         placement.pos_x * kMapScale,
+                         placement.pos_z * kMapScale,
+                         placement.pos_y * kMapScale,
+                         DoorSideQuarterTurns(ResolveDoorSideFromRotation(yaw)),
+                         placement.scale * kMapScale});
+      }
       continue;
     }
-    const double yaw = placement.rotation_y.value_or(0.0);
     BuildingWorld building;
     building.center_x = placement.pos_x * kMapScale;
     building.center_y = placement.pos_z * kMapScale;
@@ -707,59 +731,20 @@ GeneratedMapWorld GenerateLegacyMapWorld(const afps::sim::SimConfig &config, uin
   const double arena_half = (std::isfinite(config.arena_half_size) && config.arena_half_size > 0.0)
                                 ? config.arena_half_size
                                 : 30.0;
-  int grid_radius = static_cast<int>(std::floor(arena_half / (kTileSize * kMapScale)));
-  grid_radius = std::max(2, std::min(grid_radius, 12));
-
+  const ArenaLayout layout = PlanArena(seed, arena_half);
+  const int grid_radius = layout.grid_radius;
   std::unordered_set<int64_t> roads;
-  roads.reserve(static_cast<size_t>((grid_radius * 2 + 1) * (grid_radius * 2 + 1)));
-
-  for (int i = -grid_radius; i <= grid_radius; ++i) {
-    MarkRoad(roads, i, 0);
-    MarkRoad(roads, 0, i);
-    MarkRoad(roads, i, -grid_radius);
-    MarkRoad(roads, i, grid_radius);
-    MarkRoad(roads, -grid_radius, i);
-    MarkRoad(roads, grid_radius, i);
-  }
-
-  XorShift32 rng(seed);
-  std::vector<int> candidates;
-  for (int i = -grid_radius + 1; i <= grid_radius - 1; ++i) {
-    if (i != 0) {
-      candidates.push_back(i);
-    }
-  }
-  const size_t extra_lines = std::min<size_t>(2, candidates.size());
-
-  rng.Shuffle(candidates);
-  for (size_t i = 0; i < extra_lines; ++i) {
-    const int x = candidates[i];
-    for (int y = -grid_radius; y <= grid_radius; ++y) {
-      MarkRoad(roads, x, y);
-    }
-  }
-  rng.Shuffle(candidates);
-  for (size_t i = 0; i < extra_lines; ++i) {
-    const int y = candidates[i];
-    for (int x = -grid_radius; x <= grid_radius; ++x) {
-      MarkRoad(roads, x, y);
-    }
+  roads.reserve(layout.roads.size());
+  for (const auto &[x, y] : layout.roads) {
+    MarkRoad(roads, x, y);
   }
 
   std::vector<BuildingCell> buildings;
-  buildings.reserve(static_cast<size_t>((grid_radius * 2 + 1) * (grid_radius * 2 + 1)));
-  for (int y = -grid_radius; y <= grid_radius; ++y) {
-    for (int x = -grid_radius; x <= grid_radius; ++x) {
-      if (IsRoad(roads, x, y)) {
-        continue;
-      }
-      if (!HasAdjacentRoad(roads, x, y)) {
-        continue;
-      }
-      const auto &profiles = BuildingColliderProfiles();
-      const uint8_t type_index = profiles.empty() ? 0 : static_cast<uint8_t>(HashCell(seed, x, y) % profiles.size());
-      buildings.push_back({x, y, ResolveDoorSide(roads, grid_radius, x, y, seed), type_index});
-    }
+  buildings.reserve(layout.houses.size());
+  for (const auto &[x, y] : layout.houses) {
+    const auto type_index =
+        static_cast<uint8_t>(HashCell(seed, x, y) % BuildingColliderProfiles().size());
+    buildings.push_back({x, y, ResolveDoorSide(roads, grid_radius, x, y, seed), type_index});
   }
 
   std::vector<BuildingWorld> world_buildings;
@@ -771,7 +756,7 @@ GeneratedMapWorld GenerateLegacyMapWorld(const afps::sim::SimConfig &config, uin
          building.door_side,
          building.type_index,
          ResolveBuildingPrefabFile(building.type_index),
-         1.0});
+         kHouseScale});
   }
 
   afps::sim::ClearColliders(generated.collision_world);
@@ -790,6 +775,13 @@ GeneratedMapWorld GenerateLegacyMapWorld(const afps::sim::SimConfig &config, uin
                           first_collider_id,
                           last_collider_id);
   }
+  std::vector<PropPlacement> props;
+  props.reserve(layout.cover.size());
+  for (const auto &piece : layout.cover) {
+    props.push_back({piece.file, piece.x * kMapScale, piece.y * kMapScale, 0.0, piece.quarter_turns,
+                     piece.scale * kMapScale});
+  }
+  AppendProps(generated, props, next_collider_id, next_instance_id);
   FinalizeBuildingPrefabIds(generated);
 
   BuildPickupsFromBuildings(world_buildings, tick_rate, generated);
@@ -801,7 +793,8 @@ GeneratedMapWorld GenerateStaticMapWorld(const afps::sim::SimConfig &config,
                                          int tick_rate,
                                          const MapWorldOptions &options) {
   std::vector<BuildingWorld> buildings;
-  if (!ParseStaticManifestBuildings(options.static_manifest_path, buildings)) {
+  std::vector<PropPlacement> props;
+  if (!ParseStaticManifest(options.static_manifest_path, buildings, props)) {
     std::cerr << "[warn] falling back to legacy map generation\n";
     return GenerateLegacyMapWorld(config, seed, tick_rate);
   }
@@ -848,6 +841,7 @@ GeneratedMapWorld GenerateStaticMapWorld(const afps::sim::SimConfig &config,
                           first_collider_id,
                           last_collider_id);
   }
+  AppendProps(generated, props, next_collider_id, next_instance_id);
   FinalizeBuildingPrefabIds(generated);
   BuildPickupsFromBuildings(buildings, tick_rate, generated);
   return generated;

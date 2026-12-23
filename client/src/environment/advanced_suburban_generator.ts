@@ -565,27 +565,6 @@ const makeDefaultAssetRegistry = (): AssetRegistry => {
       yOffset: 0
     },
     {
-      file: 'roads/sign-highway.glb',
-      tags: ['sign'],
-      placement: 'roadside',
-      allowedRotations: [0, 90, 180, 270],
-      yOffset: 0
-    },
-    {
-      file: 'roads/sign-highway-wide.glb',
-      tags: ['sign'],
-      placement: 'roadside',
-      allowedRotations: [0, 90, 180, 270],
-      yOffset: 0
-    },
-    {
-      file: 'roads/sign-highway-detailed.glb',
-      tags: ['sign'],
-      placement: 'roadside',
-      allowedRotations: [0, 90, 180, 270],
-      yOffset: 0
-    },
-    {
       file: 'roads/construction-cone.glb',
       tags: ['construction'],
       placement: 'roadside',
@@ -1308,13 +1287,14 @@ const resolveRoadPieceType = (
   return { type: 'invalid', rotationY: 0 };
 };
 
-// Unlike the ground straights, the bridge GLB runs north/south at rotation 0. The slants
-// run east/west.
-const resolveElevatedRotation = (file: string, mask: number) => {
-  const runsNorthSouth = (mask & (ROAD_NORTH | ROAD_SOUTH)) !== 0;
-  const modelRunsNorthSouth = file === 'roads/road-bridge.glb';
-  return runsNorthSouth === modelRunsNorthSouth ? 0 : HALF_PI;
-};
+// A bridge tile stands on its own four pillars; scaled to a cell its deck is 3 m up. Lowered so
+// that its base plate sits just under the streets it crosses.
+const ELEVATED_ROAD_FILE = 'roads/road-bridge.glb';
+const ELEVATED_ROAD_Y = -0.045;
+
+// Unlike the ground straights, the bridge GLB runs north/south at rotation 0.
+const resolveElevatedRotation = (mask: number) =>
+  (mask & (ROAD_NORTH | ROAD_SOUTH)) !== 0 ? 0 : HALF_PI;
 
 interface RoadPrefabResolution {
   roads: RetroMapRoad[];
@@ -1341,8 +1321,7 @@ class RoadPrefabResolver {
     culdesac: boolean
   ) {
     if (layer === 'elevated') {
-      const elevatedChoices = ['roads/road-bridge.glb', 'roads/road-slant-high.glb', 'roads/road-slant-flat-high.glb'];
-      return elevatedChoices[this.rng.int(0, elevatedChoices.length - 1)]!;
+      return ELEVATED_ROAD_FILE;
     }
     if (culdesac && pieceType === 'end') {
       const culdesacChoices = ['roads/road-end-round.glb', 'roads/road-end.glb'];
@@ -1355,32 +1334,33 @@ class RoadPrefabResolver {
           ? 'collector'
           : 'local';
 
+    // Only pieces that pave exactly one cell, so that neighbouring streets join up.
     const stylisticVariants: Record<RoadHierarchy, Record<'end' | 'straight' | 'corner' | 't' | 'cross', string[]>> = {
       local: {
         end: ['roads/road-end.glb', 'roads/road-end-round.glb'],
-        straight: ['roads/road-straight.glb', 'roads/road-straight-half.glb', 'roads/road-crossing.glb'],
+        straight: ['roads/road-straight.glb', 'roads/road-crossing.glb'],
         corner: ['roads/road-bend.glb', 'roads/road-bend-sidewalk.glb'],
         t: ['roads/road-intersection.glb', 'roads/road-intersection-path.glb'],
         cross: ['roads/road-crossroad.glb', 'roads/road-crossroad-path.glb']
       },
       collector: {
         end: ['roads/road-end.glb', 'roads/road-end-round.glb'],
-        straight: ['roads/road-straight.glb', 'roads/road-straight-half.glb', 'roads/road-side.glb'],
-        corner: ['roads/road-bend.glb', 'roads/road-bend-square.glb', 'roads/road-curve.glb'],
+        straight: ['roads/road-straight.glb'],
+        corner: ['roads/road-bend.glb', 'roads/road-bend-square.glb'],
         t: ['roads/road-intersection.glb', 'roads/road-intersection-line.glb'],
         cross: ['roads/road-crossroad.glb', 'roads/road-crossroad-line.glb']
       },
       arterial: {
         end: ['roads/road-end.glb'],
-        straight: ['roads/road-straight.glb', 'roads/road-straight-barrier-half.glb', 'roads/road-straight-barrier.glb'],
-        corner: ['roads/road-curve.glb', 'roads/road-curve-pavement.glb', 'roads/road-bend.glb'],
+        straight: ['roads/road-straight.glb'],
+        corner: ['roads/road-bend.glb'],
         t: ['roads/road-intersection-line.glb', 'roads/road-intersection.glb'],
         cross: ['roads/road-crossroad-line.glb', 'roads/road-crossroad.glb']
       },
       highway: {
         end: ['roads/road-end.glb'],
-        straight: ['roads/road-straight-barrier.glb', 'roads/road-straight.glb'],
-        corner: ['roads/road-curve-barrier.glb', 'roads/road-curve.glb'],
+        straight: ['roads/road-straight.glb'],
+        corner: ['roads/road-bend.glb'],
         t: ['roads/road-intersection-line.glb'],
         cross: ['roads/road-crossroad-line.glb']
       }
@@ -1436,7 +1416,9 @@ class RoadPrefabResolver {
               cellX,
               cellY,
               position: [cellX * this.tileSize, 0, cellY * this.tileSize],
-              rotation: [0, piece.rotationY, 0]
+              rotation: [0, piece.rotationY, 0],
+              scale: this.tileSize,
+              scaleY: 1
             });
             if (countBits(mask) >= 3) {
               intersectionIndices.push(index);
@@ -1457,8 +1439,9 @@ class RoadPrefabResolver {
               roadMask: mask,
               cellX,
               cellY,
-              position: [cellX * this.tileSize, 1.2, cellY * this.tileSize],
-              rotation: [0, resolveElevatedRotation(file, mask), 0]
+              position: [cellX * this.tileSize, ELEVATED_ROAD_Y, cellY * this.tileSize],
+              rotation: [0, resolveElevatedRotation(mask), 0],
+              scale: this.tileSize
             });
           }
         }
@@ -1853,8 +1836,9 @@ class BuildingPlacer {
     return null;
   }
 
-  place(lots: LotPlan[], land: Uint8Array, roadGround: Uint8Array) {
-    const occupied = new Uint8Array(this.width * this.height);
+  place(lots: LotPlan[], land: Uint8Array, roadGround: Uint8Array, roadElevated: Uint8Array) {
+    // Nothing is built under the highway.
+    const occupied = Uint8Array.from(roadElevated, (cell) => (cell === CellRoad.Empty ? 0 : 1));
     const placements: BuildingPlacement[] = [];
 
     const sortedLots = [...lots].sort((a, b) => b.cells.length - a.cells.length);
@@ -1972,7 +1956,8 @@ class BuildingPlacer {
       cellY: entry.cellY,
       doorSide: entry.doorSide,
       rotationY: entry.rotationY,
-      position: [entry.cellX * this.tileSize, 0, entry.cellY * this.tileSize]
+      position: [entry.cellX * this.tileSize, 0, entry.cellY * this.tileSize],
+      scale: BUILDING_SCALE
     }));
 
     const placementEntries: RetroMapPlacement[] = placements.map((entry) => ({
@@ -1982,7 +1967,8 @@ class BuildingPlacer {
       cellY: entry.cellY,
       doorSide: entry.doorSide,
       position: [entry.cellX * this.tileSize, 0, entry.cellY * this.tileSize],
-      rotation: [0, entry.rotationY, 0]
+      rotation: [0, entry.rotationY, 0],
+      scale: BUILDING_SCALE
     }));
 
     return {
@@ -1992,6 +1978,19 @@ class BuildingPlacer {
     };
   }
 }
+
+const BUILDING_SCALE = 1.3;
+
+// Brings the kit's toy-sized props up to the size of the players.
+const resolvePropScale = (file: string) => {
+  if (file.startsWith('tree-')) return 2.3;
+  if (file === 'planter.glb') return 2.2;
+  if (file === 'fence.glb') return 2.9;
+  if (file.startsWith('fence-')) return 1.35;
+  if (file.startsWith('roads/light-')) return 2.5;
+  if (file === 'roads/construction-barrier.glb') return 3;
+  return 1;
+};
 
 class Decorator {
   constructor(
@@ -2046,6 +2045,7 @@ class Decorator {
 
   decorate(
     roadGround: Uint8Array,
+    roadElevated: Uint8Array,
     land: Uint8Array,
     roadMaskByCell: Int16Array,
     hierarchyByGroundCell: Int16Array,
@@ -2069,7 +2069,16 @@ class Decorator {
       if (roadGround[index] !== CellRoad.Empty || land[index] === CellLand.Building) {
         return;
       }
-      this.placeProp(placements, file, x - this.centerX, y - this.centerY, scale);
+      if (roadElevated[index] !== CellRoad.Empty) {
+        return;
+      }
+      this.placeProp(
+        placements,
+        file,
+        x - this.centerX,
+        y - this.centerY,
+        scale * resolvePropScale(file)
+      );
       decorated.add(index);
     };
 
@@ -2078,7 +2087,7 @@ class Decorator {
 
       if (land[index] === CellLand.Park) {
         if (this.rng.chance(0.72)) {
-          placeByIndex(this.resolveTreeAsset(), index, 0.9);
+          placeByIndex(this.resolveTreeAsset(), index);
           land[index] = CellLand.Tree;
         } else if (this.rng.chance(0.42)) {
           placeByIndex(this.pickPropByTag('path', 'path-stones-short.glb'), index, 1);
@@ -2097,7 +2106,7 @@ class Decorator {
           : useDriveway
             ? this.pickPropByTag('driveway', 'driveway-short.glb')
             : this.resolveTreeAsset();
-        placeByIndex(file, index, usePlanter ? 1 : 0.9);
+        placeByIndex(file, index);
         land[index] = usePlanter || useDriveway ? CellLand.Prop : CellLand.Tree;
       }
 
@@ -2156,7 +2165,7 @@ class Decorator {
 
         let file = this.pickPropByTag('streetlight', 'roads/light-square.glb');
         if (hierarchy >= HIERARCHY_RANK.arterial && this.rng.chance(0.45)) {
-          file = this.pickPropByTag('sign', 'roads/sign-highway.glb');
+          file = this.pickPropByTag('sign', 'roads/light-square-double.glb');
         } else if (this.rng.chance(0.08)) {
           file = this.pickPropByTag('construction', 'roads/construction-cone.glb');
         }
@@ -2447,7 +2456,12 @@ const generateOne = (
     tileSize,
     assetRegistry,
     rng
-  ).place(lotsResult.lots, lotsResult.land, rasterized.roadGround);
+  ).place(
+    lotsResult.lots,
+    lotsResult.land,
+    rasterized.roadGround,
+    rasterized.roadElevated
+  );
 
   const decorated = new Decorator(
     config,
@@ -2460,6 +2474,7 @@ const generateOne = (
     rng
   ).decorate(
     rasterized.roadGround,
+    rasterized.roadElevated,
     lotsResult.land,
     resolvedRoads.roadMaskByCell,
     rasterized.hierarchyByGroundCell,
