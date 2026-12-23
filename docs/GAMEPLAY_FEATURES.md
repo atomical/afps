@@ -171,10 +171,10 @@ Sources: `server/src/tick.cpp`
 
 | | easy | normal | hard |
 |---|---|---|---|
-| Hit rate | 26% | 38% | 51% |
+| Hit rate | 25% | 38% | 49% |
 | Enemy in view to noticed, median (fastest) | 1.1 s (0.55) | 0.7 s (0.35) | 0.5 s (0.20) |
 | Enemy in view to first shot, median | 1.3 s | 0.95 s | 0.7 s |
-| First shot to kill, median | 3.0 s | 1.9 s | 1.6 s |
+| First shot to kill, median | 3.2 s | 1.9 s | 1.6 s |
 
 One path search runs at a time, a bounded number of steps per tick, and bots take turns looking around. With one person connected, a tick took a median of 0.04 ms of CPU without bots, 0.07 ms with 3, 0.13 ms with 7 and 0.24 ms with 15 (longest 2.2 ms, optimised build), out of 16.7 ms. Repeat the measurements, tick cost included, with `afps_server_tests --no-skip -tc="Bot report*"`.
 
