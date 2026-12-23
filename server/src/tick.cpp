@@ -428,9 +428,8 @@ void LogHitscanShotDebug(int server_tick, const std::string &shooter_id,
                          const std::string &final_hit_target, double final_hit_distance,
                          const afps::combat::Vec3 &final_hit_position,
                          const afps::combat::Vec3 &final_hit_normal, SurfaceType final_surface) {
-  const bool log_for_debug_shot = request.debug_enabled;
-  const bool log_for_env = ShouldLogShotDebug();
-  if (!log_for_debug_shot && !log_for_env) {
+  // Clients can only label a line, not turn logging on: it writes to disk on every shot.
+  if (!ShouldLogShotDebug()) {
     return;
   }
 
@@ -441,7 +440,7 @@ void LogHitscanShotDebug(int server_tick, const std::string &shooter_id,
       << ",\"shot_seq\":" << shot_seq << ",\"client_shot_seq\":" << request.client_shot_seq
       << ",\"estimated_tick\":" << estimated_tick << ",\"weapon_slot\":" << weapon_slot
       << ",\"weapon_id\":\"" << EscapeJsonText(weapon_id) << "\""
-      << ",\"log_mode\":\"" << (log_for_debug_shot ? "client_debug" : "env") << "\""
+      << ",\"log_mode\":\"" << (request.debug_enabled ? "client_debug" : "env") << "\""
       << ",\"max_range\":" << (std::isfinite(max_range) ? max_range : -1.0)
       << ",\"intended_distance\":" << (std::isfinite(intended_distance) ? intended_distance : -1.0)
       << ",\"client_debug\":{\"enabled\":" << (request.debug_enabled ? "true" : "false")
@@ -493,7 +492,7 @@ void LogHitscanShotDebug(int server_tick, const std::string &shooter_id,
 
 void LogClientDecalDebug(int server_tick, const std::string &connection_id, const InputCmd &cmd,
                          const afps::sim::PlayerState *player_state) {
-  if (!cmd.debug_decal_report_present) {
+  if (!cmd.debug_decal_report_present || !ShouldLogShotDebug()) {
     return;
   }
 
@@ -1767,7 +1766,7 @@ void TickLoop::Step() {
                                                   : Add(origin, Mul(shot_dir, hit_distance));
       ShadowDetailedWorldHit shadow_world_hit;
       bool shadow_world_checked = false;
-      if (event.request.debug_enabled || ShouldLogShotDebug()) {
+      if (ShouldLogShotDebug()) {
         shadow_world_checked = collision_mesh_enabled;
         if (shadow_world_checked) {
           shadow_world_hit = ResolveShadowDetailedWorldHitscan(

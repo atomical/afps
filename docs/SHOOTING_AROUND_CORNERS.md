@@ -50,10 +50,7 @@ These options are used by the dual-trace retrace path and are also available to 
 
 ## Server shot debug logging
 
-Structured per-shot server telemetry is emitted when:
-
-- the client fires while debug overlay is active (`Backquote`), or
-- `AFPS_LOG_SHOTS=1` (environment variable, logs all hitscan shots)
+Structured per-shot server telemetry is emitted only when the server runs with `AFPS_LOG_SHOTS=1`, which logs all hitscan shots and the clients' decal debug reports. The client debug overlay (`Backquote`) adds client coordinates to those lines but does not turn logging on by itself.
 
 Optional file path:
 - `AFPS_SHOT_LOG_PATH=/absolute/or/relative/path.log` (optional, defaults to `tmp/shot_debug.log`)
@@ -74,7 +71,7 @@ When enabled, the server emits JSON lines with `event:"shot_debug"` on every hit
 
 This is intended for correlation with client projection telemetry (`window.__afpsProjectionTelemetry`) when decals appear in the wrong place.
 
-When the client debug overlay is active (Backquote), fired shot requests now include a debug block so server logs show client-reported coordinates side-by-side with authoritative server hit resolution.
+When the client debug overlay is active (Backquote), fired shot requests include a debug block, so with `AFPS_LOG_SHOTS=1` server logs show client-reported coordinates side-by-side with authoritative server hit resolution.
 
 ## Guarantees and limits
 
