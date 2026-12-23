@@ -134,6 +134,7 @@ export interface ThreeLike {
   DataTexture: new (data: Uint8Array, width: number, height: number) => DataTextureLike;
   NearestFilter: unknown;
   SRGBColorSpace: unknown;
+  LinearSRGBColorSpace?: unknown;
   NoToneMapping: unknown;
   Vector2?: new (x: number, y: number) => Vector2Like;
   EffectComposer?: new (renderer: RendererLike) => EffectComposerLike;
@@ -302,6 +303,8 @@ export interface App {
   applyLookDelta: (deltaX: number, deltaY: number) => void;
   getLookAngles: () => { yaw: number; pitch: number };
   setLookSensitivity: (value: number) => void;
+  setBaseFov: (fov: number) => void;
+  setOutlinesEnabled: (enabled: boolean) => void;
   setLocalProxyVisible: (visible: boolean) => void;
   setOutlineTeam: (team: number) => void;
   triggerOutlineFlash: (options?: {

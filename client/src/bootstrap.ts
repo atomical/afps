@@ -8,12 +8,16 @@ export interface BootstrapOptions {
   containerId?: string;
   lookSensitivity?: number;
   loadEnvironment?: boolean;
+  /** Pixels to draw per CSS pixel, given the display's own ratio. */
+  resolvePixelRatio?: (deviceRatio: number) => number;
 }
 
 export interface BootResult {
   app: App;
   stop: () => void;
   canvas: HTMLCanvasElement;
+  /** Applies a new answer from resolvePixelRatio. */
+  refreshViewport: () => void;
 }
 
 const ensureContainer = (doc: Document, containerId: string) => {
@@ -41,7 +45,8 @@ export const startApp = ({
   window,
   containerId = 'app',
   lookSensitivity,
-  loadEnvironment
+  loadEnvironment,
+  resolvePixelRatio = (deviceRatio) => deviceRatio
 }: BootstrapOptions): BootResult => {
   const container = ensureContainer(document, containerId);
   const canvas = document.createElement('canvas');
@@ -53,7 +58,7 @@ export const startApp = ({
     canvas,
     width: viewport.width,
     height: viewport.height,
-    devicePixelRatio: viewport.dpr,
+    devicePixelRatio: resolvePixelRatio(viewport.dpr),
     lookSensitivity,
     loadEnvironment
   });
@@ -70,7 +75,7 @@ export const startApp = ({
 
   const onResize = () => {
     const nextViewport = getViewport(window);
-    app.resize(nextViewport.width, nextViewport.height, nextViewport.dpr);
+    app.resize(nextViewport.width, nextViewport.height, resolvePixelRatio(nextViewport.dpr));
   };
 
   window.addEventListener('resize', onResize);
@@ -82,5 +87,5 @@ export const startApp = ({
     app.dispose();
   };
 
-  return { app, stop, canvas };
+  return { app, stop, canvas, refreshViewport: onResize };
 };

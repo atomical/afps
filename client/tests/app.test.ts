@@ -323,6 +323,37 @@ describe('createApp', () => {
     expect(viewmodelPass.edgeThickness).toBeGreaterThan(outlinePasses[0].edgeThickness ?? 0);
   });
 
+  it('draws without the outline passes, in the same colours, when outlines are off', () => {
+    const three = { ...createFakeThree(), LinearSRGBColorSpace: 'linear' };
+    const canvas = document.createElement('canvas');
+    const app = createApp({ three, canvas, width: 640, height: 480, devicePixelRatio: 1 });
+    const composer = FakeEffectComposer.instances[0]!;
+    const renderer = app.state.renderer;
+    app.renderFrame(0.016, 1000);
+    expect(composer.renderCalls).toBe(1);
+
+    const colorSpaces: unknown[] = [];
+    vi.spyOn(renderer, 'render').mockImplementation(() => void colorSpaces.push(renderer.outputColorSpace));
+    app.setOutlinesEnabled(false);
+    app.renderFrame(0.016, 1016);
+    expect(composer.renderCalls).toBe(1);
+    expect(colorSpaces).toEqual(['linear']);
+    expect(renderer.outputColorSpace).toBe(three.SRGBColorSpace);
+
+    app.setOutlinesEnabled(true);
+    app.renderFrame(0.016, 1032);
+    expect(composer.renderCalls).toBe(2);
+  });
+
+  it('applies the chosen field of view', () => {
+    const three = createFakeThree();
+    const canvas = document.createElement('canvas');
+    const app = createApp({ three, canvas, width: 640, height: 480, devicePixelRatio: 1 });
+    expect(app.state.camera.fov).toBe(70);
+    app.setBaseFov(90);
+    expect(app.state.camera.fov).toBe(90);
+  });
+
   it('invokes beforeRender hooks', () => {
     const three = createFakeThree();
     const canvas = document.createElement('canvas');

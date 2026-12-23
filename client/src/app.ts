@@ -5,6 +5,7 @@ import { ViewSmoother } from './net/view_smoother';
 import { SnapshotBuffer } from './net/snapshot_buffer';
 import { createProceduralCloudLayer, type ProceduralCloudLayer } from './environment/procedural_clouds';
 import { loadRetroUrbanMap, type LoadedRetroUrbanMap } from './environment/retro_urban_map';
+import { resolveViewmodelScale } from './environment/viewmodel_fov';
 import { attachWeaponViewmodel, loadWeaponViewmodel } from './environment/weapon_viewmodel';
 import { findMuzzleLocal, viewmodelPointToWorld } from './environment/viewmodel_muzzle';
 import { SIM_CONFIG, resolveEyeHeight } from './sim/config';
@@ -485,6 +486,8 @@ export const createApp = ({
   let weaponViewmodelRoot: Object3DLike | null = null;
   let weaponViewmodelParent: Object3DLike | null = null;
   let weaponViewmodelToken = 0;
+  const viewmodelMount = three.Object3D ? new three.Object3D() : null;
+  let baseFov: number = DEFAULTS.fov;
   let weaponMuzzleLocal: { x: number; y: number; z: number } | null = null;
   const muzzleScratch = three.Vector3 ? new three.Vector3() : null;
   const getViewmodelMuzzle = () =>
@@ -531,7 +534,7 @@ export const createApp = ({
         weaponViewmodelParent.remove(weaponViewmodelRoot);
       }
       disposeViewmodel(weaponViewmodelRoot);
-      weaponViewmodelParent = attachWeaponViewmodel(scene, camera, nextRoot);
+      weaponViewmodelParent = attachWeaponViewmodel(scene, camera, nextRoot, viewmodelMount);
       weaponViewmodelRoot = nextRoot;
       weaponMuzzleLocal = root && muzzleScratch ? findMuzzleLocal(root, muzzleScratch) : null;
       refreshViewmodelOutline();
@@ -586,9 +589,19 @@ export const createApp = ({
     }
   };
 
+  let outlinesEnabled = true;
+  const setOutlinesEnabled = (enabled: boolean) => {
+    outlinesEnabled = enabled;
+  };
+
   const drawScene = () => {
-    if (composer) {
+    if (composer && outlinesEnabled) {
       composer.render();
+    } else if (composer && three.LinearSRGBColorSpace) {
+      // The composer shows linear colours as they are. Match it, so that only the outlines go.
+      renderer.outputColorSpace = three.LinearSRGBColorSpace;
+      renderer.render(scene, camera);
+      renderer.outputColorSpace = three.SRGBColorSpace;
     } else {
       renderer.render(scene, camera);
     }
@@ -1222,6 +1235,13 @@ export const createApp = ({
     }
   };
 
+  /** Field of view before aiming zooms in. */
+  const setBaseFov = (fov: number) => {
+    baseFov = fov;
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
+  };
+
   const renderFrame = (deltaSeconds: number, nowMs?: number) => {
     const now = nowMs ?? performance.now();
     const safeDelta = Math.max(0, deltaSeconds);
@@ -1317,6 +1337,8 @@ export const createApp = ({
     camera.rotation.x = Math.max(-DEFAULTS.maxPitch, -lookPitch - DEAD_CAMERA_FALL_PITCH * deadBlend);
     camera.rotation.z = -DEAD_CAMERA_FALL_ROLL * deadBlend;
     beforeRenderHook?.(safeDelta, now);
+    const viewmodelScale = resolveViewmodelScale(camera.fov ?? baseFov, baseFov);
+    viewmodelMount?.scale?.set(viewmodelScale, viewmodelScale, 1);
     updateFollowingMuzzleFlashes();
     cloudLayer?.update(safeDelta, {
       x: camera.position.x,
@@ -1388,6 +1410,8 @@ export const createApp = ({
     applyLookDelta,
     getLookAngles,
     setLookSensitivity,
+    setBaseFov,
+    setOutlinesEnabled,
     setLocalProxyVisible,
     setOutlineTeam,
     triggerOutlineFlash,

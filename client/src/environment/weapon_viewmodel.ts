@@ -42,8 +42,18 @@ const applyTransform = (
   }
 };
 
-export const attachWeaponViewmodel = (scene: SceneLike, camera: CameraLike, root: Object3DLike) => {
+export const attachWeaponViewmodel = (
+  scene: SceneLike,
+  camera: CameraLike,
+  root: Object3DLike,
+  mount?: Object3DLike | null
+) => {
   scene.add(camera);
+  if (camera.add && mount?.add) {
+    camera.add(mount);
+    mount.add(root);
+    return mount;
+  }
   if (camera.add) {
     camera.add(root);
     return camera as Object3DLike;
