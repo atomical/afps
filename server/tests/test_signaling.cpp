@@ -1330,3 +1330,45 @@ TEST_CASE("Default input limit leaves room for sustained fire with repeated shot
   }
   CHECK(denied == 0);
 }
+
+TEST_CASE("The unreliable channel drops messages it cannot send in time") {
+  SignalingStore store{SignalingConfig{}};
+  const auto token = store.CreateSession().token;
+  const auto offer = store.CreateConnection(token, std::chrono::milliseconds(2000));
+  REQUIRE(offer.ok);
+  const auto &id = offer.value->connection_id;
+
+  std::mutex mutex;
+  std::optional<rtc::Reliability> reliability;
+  rtc::PeerConnection peer(LoopbackConfig());
+  peer.onLocalDescription([&](const rtc::Description &answer) {
+    store.ApplyAnswer(token, id, std::string(answer), answer.typeString());
+  });
+  peer.onLocalCandidate([&](const rtc::Candidate &candidate) {
+    store.AddRemoteCandidate(token, id, candidate.candidate(), candidate.mid());
+  });
+  peer.onDataChannel([&](const std::shared_ptr<rtc::DataChannel> &channel) {
+    if (channel->label() == kUnreliableChannelLabel) {
+      std::scoped_lock lock(mutex);
+      reliability = channel->reliability();
+    }
+  });
+  peer.setRemoteDescription(offer.value->offer);
+  CHECK(WaitUntil(
+      [&] {
+        if (const auto drained = store.DrainLocalCandidates(token, id); drained.ok) {
+          for (const auto &candidate : *drained.value) {
+            peer.addRemoteCandidate(rtc::Candidate(candidate.candidate, candidate.mid));
+          }
+        }
+        std::scoped_lock lock(mutex);
+        return reliability.has_value();
+      },
+      std::chrono::seconds(20)));
+  peer.resetCallbacks();
+  peer.close();
+  REQUIRE(reliability.has_value());
+  CHECK(reliability->unordered);
+  REQUIRE(reliability->maxPacketLifeTime.has_value());
+  CHECK(*reliability->maxPacketLifeTime == std::chrono::milliseconds(100));
+}

@@ -61,7 +61,7 @@ See `docs/PROTOCOL.md` for request/response examples.
 ### DataChannels
 
 - **Reliable channel:** label `afps_reliable` (default ordered/reliable).
-- **Unreliable channel:** label `afps_unreliable` configured as unordered with `maxRetransmits = 0`.
+- **Unreliable channel:** label `afps_unreliable` configured as unordered with `maxPacketLifeTime = 100` ms, so messages the transport cannot send in time expire instead of arriving stale.
 - **Server creation:** `server/src/signaling.cpp` creates both channels before setting local description.
 - **Client behavior:** `client/src/net/webrtc.ts` waits for both channels to open.
 

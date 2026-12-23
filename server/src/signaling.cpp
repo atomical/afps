@@ -263,6 +263,12 @@ std::string NormalizeCharacterId(const std::string &value,
 }
 }
 
+namespace {
+// Snapshots and inputs are stale after this long. With maxRetransmits = 0 instead, messages held back
+// by the congestion window have no deadline and are still sent, late.
+constexpr auto kUnreliableMessageLifetime = std::chrono::milliseconds(100);
+} // namespace
+
 SignalingStore::SignalingStore(SignalingConfig config)
     : config_(std::move(config)),
       input_limiter_(config_.input_max_tokens, config_.input_refill_per_second) {
@@ -414,7 +420,7 @@ SignalingResult<ConnectionOffer> SignalingStore::CreateConnection(const std::str
   connection->peer->CreateDataChannel(kReliableChannelLabel);
   rtc::DataChannelInit unreliable_init;
   unreliable_init.reliability.unordered = true;
-  unreliable_init.reliability.maxRetransmits = 0;
+  unreliable_init.reliability.maxPacketLifeTime = kUnreliableMessageLifetime;
   connection->peer->CreateDataChannel(kUnreliableChannelLabel, unreliable_init);
   connection->peer->SetLocalDescription();
 
