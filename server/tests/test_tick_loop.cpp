@@ -372,6 +372,7 @@ TEST_CASE("TickLoop reloads once when asked, and only a used magazine") {
   // Still held: the next shot must not trigger another reload.
   player.Fire(0);
   REQUIRE(WaitUntil([&] { return player.ammo() == full - 1; }));
+  player.Input(0, false, 0.0, 0.0, true);
   pause();
   CHECK(player.reloads() == 1);
 }
