@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as flatbuffers from 'flatbuffers';
 import * as THREE from 'three';
 import { LOADOUT_BITS } from '../src/weapons/loadout';
@@ -301,6 +301,11 @@ vi.mock('../src/input/pointer_lock', () => ({
 }));
 
 describe('main entry', () => {
+  afterEach(() => {
+    // Failed connections retry on a timer; leaving the page stops it before the next test.
+    window.dispatchEvent(new Event('beforeunload'));
+  });
+
   beforeEach(() => {
     window.localStorage?.removeItem?.('afps.loadout.bits');
     startAppMock.mockReset();
@@ -2576,8 +2581,132 @@ describe('main entry', () => {
         vi.useRealTimers();
       }
     });
-  });
-});
+
+    it('blocks keys only while settings are open and releases held ones', async () => {
+      pointerLockMock.supported = true;
+      await connectSession();
+      const { isKeyboardActive } = createInputSamplerMock.mock.calls[0]?.[0] as { isKeyboardActive: () => boolean };
+      samplerInstance.reset.mockClear();
+
+      expect(isKeyboardActive()).toBe(true);
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }));
+      expect(isKeyboardActive()).toBe(false);
+      expect(samplerInstance.reset).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }));
+      expect(isKeyboardActive()).toBe(true);
+    });
+
+    it('shows a failed first connection, retries with backoff and then offers a way out', async () => {
+      vi.useFakeTimers();
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        envMock.getSignalingUrl.mockReturnValue('https://example.test');
+        envMock.getSignalingAuthToken.mockReturnValue('token');
+        connectMock.mockRejectedValue(new Error('Failed to fetch'));
+        await import('../src/main');
+        await vi.advanceTimersByTimeAsync(0);
+        const buttons = () =>
+          Array.from(statusMock.element.querySelectorAll('.status-actions'))
+            .at(-1)!
+            .querySelectorAll('button');
+
+        expect(connectMock).toHaveBeenCalledTimes(1);
+        expect(statusMock.setVisible).toHaveBeenLastCalledWith(true);
+        expect(statusMock.setDetail).toHaveBeenLastCalledWith('Failed to fetch. Next try in 1 s (1 of 12)');
+        expect(Array.from(buttons()).map((button) => button.hidden)).toEqual([true, false]);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(connectMock).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(connectMock).toHaveBeenCalledTimes(2);
+
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(connectMock).toHaveBeenCalledTimes(13);
+        expect(statusMock.setState).toHaveBeenLastCalledWith('error', 'Could not reach the server: Failed to fetch');
+        expect(statusMock.setVisible).toHaveBeenLastCalledWith(true);
+        expect(Array.from(buttons()).map((button) => button.hidden)).toEqual([false, false]);
+
+        connectMock.mockReset();
+        connectMock.mockResolvedValue({
+          connectionId: 'conn',
+          serverHello: { serverTickRate: 60, snapshotRate: 20 },
+          unreliableChannel: { label: 'afps_unreliable', readyState: 'open', send: vi.fn() },
+          nextClientMessageSeq: () => 1,
+          getServerSeqAck: () => 0,
+          close: vi.fn()
+        });
+        buttons()[0]!.click();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(connectMock).toHaveBeenCalledTimes(1);
+        expect(statusMock.setVisible).toHaveBeenLastCalledWith(false);
+        expect(statusMock.element.dataset.problem).toBe('false');
+      } finally {
+        errorSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('resends the loadout until the local snapshot shows it', async () => {
+      vi.useFakeTimers();
+      try {
+        const { config, send } = await connectSession();
+        const loadoutsSent = () =>
+          send.mock.calls.filter(([payload]) => decodeEnvelope(payload)?.header.msgType === MessageType.SetLoadoutRequest)
+            .length;
+        settingsOptions?.onLoadoutBitsChange?.(LOADOUT_BITS.optic);
+        const before = loadoutsSent();
+        const observe = (clientId: string, loadoutBits: number) =>
+          config.onSnapshot({ type: 'StateSnapshot', serverTick: 1, clientId, health: 100, posX: 0, posY: 0, posZ: 0, kills: 0, loadoutBits });
+        await vi.advanceTimersByTimeAsync(600);
+        observe('other', 0);
+        expect(loadoutsSent()).toBe(before);
+        observe('conn', 0);
+        expect(loadoutsSent()).toBe(before + 1);
+        await vi.advanceTimersByTimeAsync(600);
+        observe('conn', LOADOUT_BITS.optic);
+        expect(loadoutsSent()).toBe(before + 1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the selected weapon after a reconnect', async () => {
+      vi.useFakeTimers();
+      try {
+        const { channel, sendCmd } = await connectSession();
+        sendCmd({ weaponSlot: 5 });
+        channel.readyState = 'closed';
+        await vi.advanceTimersByTimeAsync(600);
+        channel.readyState = 'open';
+        await vi.advanceTimersByTimeAsync(1200);
+        expect(createInputSamplerMock).toHaveBeenCalledTimes(2);
+        expect(createInputSamplerMock.mock.calls[1]?.[0]).toMatchObject({ initialWeaponSlot: 5 });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not kick the view when the magazine is empty', async () => {
+      const { config, sendCmd, shotsSent } = await connectSession();
+      const ammo = (weaponSlot: number, ammoInMag: number) =>
+        config.onSnapshot({ type: 'StateSnapshot', serverTick: 1, clientId: 'conn', health: 100, posX: 0, posY: 0, posZ: 0, kills: 0, weaponSlot, ammoInMag });
+      const pitchAfterShot = (slot: number) => {
+        sendCmd({ weaponSlot: slot, fire: false });
+        sendCmd({ weaponSlot: slot, fire: true });
+        let pitch = 0;
+        withCameraRotation({ x: 0, y: 0, z: 0 }, () => {
+          beforeRenderHook?.(0, 1000);
+          pitch = (appInstance.state.camera as unknown as { rotation: { x: number } }).rotation.x;
+        });
+        return pitch;
+      };
+      ammo(0, 0);
+      expect(pitchAfterShot(0)).toBeCloseTo(0);
+      // The request still goes out: it is what starts the reload.
+      expect(shotsSent()).toBe(1);
+      // Another slot's count says nothing about this one.
+      expect(pitchAfterShot(1)).toBeGreaterThan(0);
+    });
+
     it('starts the local flash and tracer at the gun and leaves remote ones at the shot', async () => {
       const { config } = await connectSession();
       const muzzle = { x: 0.4, y: 1.3, z: -1 };

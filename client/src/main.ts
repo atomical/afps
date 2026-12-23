@@ -56,6 +56,8 @@ import { loadFxSettings, saveFxSettings } from './rendering/fx_settings';
 import type { WebRtcSession } from './net/types';
 import { createPickupManager } from './pickups/manager';
 import { resolveViewmodelTracer } from './environment/viewmodel_muzzle';
+import { createRetryPolicy, MAX_RETRY_ATTEMPTS } from './net/retry_policy';
+import { createConnectionActions } from './ui/connection_actions';
 
 const three = {
   ...THREE,
@@ -85,7 +87,6 @@ const PLAYER_STALE_MS = 8000;
 const SERVER_STALE_TIMEOUT_MS = 4000;
 const SERVER_STALE_POLL_INTERVAL_MS = 500;
 const FOOTSTEP_STRIDE = resolvePlayerHeight(SIM_CONFIG);
-const RECONNECT_DELAY_MS = 1000;
 const PROJECTILE_IMPACT_SIZE_DEFAULT = 0.5;
 const PROJECTILE_IMPACT_TTL_DEFAULT = 0.16;
 const GRENADE_PROJECTILE_IMPACT_SIZE = 1.35;
@@ -1455,6 +1456,9 @@ const resolveTeamIndex = (connectionId: string | null) => {
 };
 const swapYZ = (vec: { x: number; y: number; z: number }) => ({ x: vec.x, y: vec.z, z: vec.y });
 const anglesToDirection = (angles: { yaw: number; pitch: number }) => {
+// Set from the first failure until a session is up, so the player always sees why nothing happens.
+let connectionProblem = false;
+const retryPolicy = createRetryPolicy();
   const cosPitch = Math.cos(angles.pitch);
   return {
     x: Math.sin(angles.yaw) * cosPitch,
@@ -1654,7 +1658,8 @@ const logPlayerCoords = () => {
   });
 };
 const refreshStatusVisibility = () => {
-  status.setVisible(debugOverlaysVisible || reconnecting);
+  status.setVisible(debugOverlaysVisible || reconnecting || connectionProblem);
+  status.element.dataset.problem = connectionProblem ? 'true' : 'false';
   status.setMetricsVisible(debugOverlaysVisible || metricsVisible);
   status.element.dataset.reconnect = reconnecting ? 'true' : 'false';
   status.element.dataset.debug = debugOverlaysVisible ? 'true' : 'false';
@@ -1704,8 +1709,12 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
+  connectionProblem = true;
+  refreshStatusVisibility();
   if (event.code === 'Escape') {
     if (!event.repeat) {
+  connectionProblem = true;
+  refreshStatusVisibility();
       setSettingsVisible(!settingsVisible);
     }
     return;
@@ -1722,8 +1731,25 @@ window.addEventListener('keyup', (event) => {
     return;
   }
   scoreboardVisible = false;
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  });
+  const queueReconnectAttempt = (reason: string) => {
+    if (reconnectTimer !== null) {
+      return;
+    }
+    connectionProblem = true;
+    const retry = retryPolicy.next();
+    connectionActions.setMode(retry ? 'retrying' : 'failed');
+    if (!retry) {
+      status.setState('error', `Could not reach the server: ${reason}`);
+      document.exitPointerLock?.();
   scoreboard.setVisible(false);
 });
+    status.setDetail(
+      `${reason}. Next try in ${retry.delayMs / 1000} s (${retry.attempt} of ${MAX_RETRY_ATTEMPTS})`
+    );
 
 window.addEventListener('blur', () => {
   if (!scoreboardVisible) {
@@ -1740,12 +1766,24 @@ if (!signalingUrl) {
 } else {
   status.setState('idle', 'Awaiting pre-join');
   const storedProfile = loadProfile(localStorageRef);
-  const queueReconnectAttempt = () => {
+  const connectionActions = createConnectionActions(document, status.element, {
+    onRetry: () => {
+      retryPolicy.reset();
+      connectionActions.setMode('retrying');
+      if (activeProfile) {
+        void bootstrapNetwork(activeProfile);
+      }
+    },
+    // The pre-join screen is built once per page load and restores the saved name and character.
+    onLeave: () => window.location.reload()
+  });
+  window.addEventListener('beforeunload', () => {
     if (reconnectTimer !== null) {
       return;
     }
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null;
+    queueReconnectAttempt(`Reconnecting: ${reason}`);
       if (!activeProfile) {
         reconnecting = false;
         refreshStatusVisibility();
@@ -1753,7 +1791,7 @@ if (!signalingUrl) {
         return;
       }
       void bootstrapNetwork(activeProfile);
-    }, RECONNECT_DELAY_MS);
+    }, retry.delayMs);
   };
   const scheduleReconnect = (reason: string) => {
     if (!activeProfile) {
@@ -1779,7 +1817,6 @@ if (!signalingUrl) {
     status.setState('connecting', `Reconnecting: ${reason}`);
     refreshStatusVisibility();
     refreshHudLockState();
-    queueReconnectAttempt();
   };
   const handlePlayerProfile = (profile: NetPlayerProfile) => {
     playerProfiles.set(profile.clientId, profile);
@@ -2811,6 +2848,9 @@ const debugFxLog = (...args: unknown[]) => {
       onSnapshot,
       onPong,
       onGameEvent,
+        connectionProblem = false;
+        retryPolicy.reset();
+        connectionActions.setMode('hidden');
       onPlayerProfile: handlePlayerProfile
     })
       .then((session) => {
@@ -3064,6 +3104,7 @@ const debugFxLog = (...args: unknown[]) => {
             activeSession = null;
           }
           if (activeCleanup === cleanup) {
+          queueReconnectAttempt(detail);
             activeCleanup = null;
           }
           window.removeEventListener('beforeunload', cleanup);
@@ -3087,6 +3128,9 @@ const debugFxLog = (...args: unknown[]) => {
           refreshHudLockState();
         }
         console.error('network bootstrap failed', error);
+    connectionProblem = true;
+    connectionActions.setMode('retrying');
+    refreshStatusVisibility();
       });
   };
 
