@@ -72,6 +72,13 @@ jobs:
         run: npm ci
       - name: Map parity
         run: node tools/check_map_parity.mjs
+      # Here because this job already has a server and the client's packages.
+      - name: Install browser
+        working-directory: client
+        run: npx playwright install --with-deps chromium
+      - name: Two players in a real match
+        working-directory: client
+        run: npm run test:match
 
   server:
     runs-on: ubuntu-latest
