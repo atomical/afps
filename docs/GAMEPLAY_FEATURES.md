@@ -169,6 +169,29 @@ Sources: `client/src/killcam/*`, `client/src/app.ts` (`setViewOverride`), `clien
 
 Sources: `server/src/tick.cpp`
 
+## Bots
+
+- While anyone is connected, bots fill the game up to `--bots` players (default 4, 0 turns them off). A lone player gets three opponents at once and a real match; from four people on there are none.
+- When someone joins, the bot with the fewest kills leaves and its score goes with it. A seat that a person leaves is filled again after 5 s. Once nobody is connected the bots play on for 15 s, so that a dropped player finds their match again, and then leave: an empty server simulates nobody.
+- They are players without a connection. Each tick a bot turns what it perceives into an `InputCmd` and, when it shoots, a `FireWeaponRequest`, and the tick loop treats both like a client's. Damage, speed, spread, ammo, reloads, scoring and spawns are the same as for people.
+- They notice enemies only within a 104° view with a clear line to part of the body, or by gunfire within 25 m (10 m suppressed) or being hit, and act on it after a reaction delay. They stop knowing where someone is once out of sight.
+- Their aim turns at a limited rate, trails moving targets, starts off target and settles, and gets the same recoil as a client's view.
+- Otherwise they roam, fetch health and weapons, strafe, chase, take cover when hurt or reloading, and reload when it is quiet.
+- Names end in `(bot)`, which people's names cannot. IDs start with `bot:`, which connection IDs cannot.
+
+`--bot-difficulty` changes reaction, accuracy and aggression only. Measured in 20 three-minute games of four bots each:
+
+| | easy | normal | hard |
+|---|---|---|---|
+| Hit rate | 25% | 38% | 49% |
+| Enemy in view to noticed, median (fastest) | 1.1 s (0.55) | 0.7 s (0.35) | 0.5 s (0.20) |
+| Enemy in view to first shot, median | 1.3 s | 0.95 s | 0.7 s |
+| First shot to kill, median | 3.2 s | 1.9 s | 1.6 s |
+
+One path search runs at a time, a bounded number of steps per tick, and bots take turns looking around. With one person connected, a tick took a median of 0.04 ms of CPU without bots, 0.07 ms with 3, 0.13 ms with 7 and 0.24 ms with 15 (longest 2.2 ms, optimised build), out of 16.7 ms. Repeat the measurements, tick cost included, with `afps_server_tests --no-skip -tc="Bot report*"`.
+
+Sources: `server/src/bots.cpp`, `server/src/bot_nav.cpp`, `server/src/tick_bots.cpp`
+
 ## World, Map, and Collision
 
 - Deterministic map generation from a seed for both server and client.

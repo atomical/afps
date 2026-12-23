@@ -300,3 +300,33 @@ TEST_CASE("Secrets come from the environment unless given as arguments") {
   CHECK(config.metrics_token == "argument");
   CHECK(config.join_secret.empty());
 }
+
+TEST_CASE("Bots fill up to four players by default and can be turned off") {
+  const auto defaults = BuildBotConfig(ServerConfig{});
+  CHECK(defaults.fill == 4);
+  CHECK(defaults.difficulty == afps::bots::Difficulty::Normal);
+
+  const char *args[] = {"server", "--bots", "0", "--bot-difficulty", "hard"};
+  const auto result = ParseArgs(5, args);
+  CHECK(result.errors.empty());
+  CHECK(BuildBotConfig(result.config).fill == 0);
+  CHECK(BuildBotConfig(result.config).difficulty == afps::bots::Difficulty::Hard);
+  // A small server is not overfilled by bots.
+  ServerConfig small;
+  small.max_players = 2;
+  CHECK(BuildBotConfig(small).fill == 2);
+  small.max_players = 0;
+  CHECK(BuildBotConfig(small).fill == 4);
+
+  ServerConfig config;
+  config.use_https = false;
+  config.auth_token = "secret";
+  CHECK(ValidateConfig(config).empty());
+  config.bots = 33;
+  CHECK(ValidateConfig(config).size() == 1);
+  config.bots = 0;
+  config.bot_difficulty = "impossible";
+  CHECK(ValidateConfig(config).size() == 1);
+  const char *negative[] = {"server", "--bots", "-1"};
+  CHECK(ParseArgs(3, negative).errors.size() == 1);
+}

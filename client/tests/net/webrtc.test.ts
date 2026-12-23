@@ -625,6 +625,29 @@ describe('webrtc connector', () => {
     vi.useRealTimers();
   });
 
+  it('waits for a slow connection instead of starting over', async () => {
+    vi.useFakeTimers();
+    const signaling = new FakeSignalingClient();
+    const rtcFactory = new FakePeerConnectionFactory();
+    const connectPromise = createWebRtcConnector({
+      signaling, rtcFactory, logger: silentLogger, timers: createTimers()
+    }).connect();
+    const failed = vi.fn();
+    connectPromise.catch(failed);
+    const pc = await waitForPeer(rtcFactory);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(failed).not.toHaveBeenCalled();
+    const reliable = new FakeDataChannel('afps_reliable');
+    const unreliable = new FakeDataChannel('afps_unreliable');
+    pc.emitDataChannel(reliable);
+    pc.emitDataChannel(unreliable);
+    reliable.open();
+    unreliable.open();
+    await Promise.resolve();
+    reliable.emitMessage(buildServerHello(signaling.connectionId));
+    (await connectPromise).close();
+  });
+
   it('forwards match states from the reliable channel, even before the handshake answer', async () => {
     const signaling = new FakeSignalingClient();
     const rtcFactory = new FakePeerConnectionFactory();

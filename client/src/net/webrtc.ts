@@ -55,6 +55,9 @@ interface WebRtcConnectOptions {
   onPlayerLeft?: (clientId: string) => void;
 }
 
+// When the first encryption handshake message is lost, Chrome only repeats it after up to 3 seconds. On a busy
+// machine joins have taken 10 seconds, and starting over gives no better odds than waiting.
+const CONNECT_TIMEOUT_MS = 15_000;
 const RELIABLE_LABEL = 'afps_reliable';
 const UNRELIABLE_LABEL = 'afps_unreliable';
 
@@ -161,7 +164,7 @@ export const createWebRtcConnector = ({
   rtcFactory,
   logger = defaultLogger,
   pollIntervalMs = 500,
-  connectTimeoutMs = 5000,
+  connectTimeoutMs = CONNECT_TIMEOUT_MS,
   timers = defaultTimers,
   buildClientHello = buildClientHelloMessage,
   onSnapshot,

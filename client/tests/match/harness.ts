@@ -42,6 +42,7 @@ export const startMatch = async (serverArgs: string[] = []): Promise<Match> => {
     binary,
     [
       ...['--http', '--host', '127.0.0.1', '--port', String(serverPort), '--auth-token', AUTH_TOKEN],
+      ...['--bots', '0'], // the test counts kills between its two players
       ...['--map-mode', 'static', '--map-manifest', join(dir, 'map.json')],
       ...serverArgs
     ],

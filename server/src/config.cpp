@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include <algorithm>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -263,6 +264,19 @@ ParseResult ParseArgs(int argc, const char *const *argv) {
           result.config.udp_port_end = end;
         }
       }
+    } else if (arg == "--bots") {
+      auto value = require_value("--bots");
+      if (!value.empty()) {
+        const int parsed = ParseNonNegativeInt(value, "bots", result.errors);
+        if (parsed >= 0) {
+          result.config.bots = parsed;
+        }
+      }
+    } else if (arg == "--bot-difficulty") {
+      auto value = require_value("--bot-difficulty");
+      if (!value.empty()) {
+        result.config.bot_difficulty = value;
+      }
     } else {
       result.errors.push_back("Unknown argument: " + arg);
     }
@@ -338,6 +352,13 @@ std::vector<std::string> ValidateConfig(const ServerConfig &config) {
       config.match_results_seconds > afps::match::kMaxPhaseSeconds) {
     errors.push_back("Match times must be at most a day");
   }
+  if (config.bots > afps::bots::kMaxPlayers) {
+    errors.push_back("Bots must fill up to at most " + std::to_string(afps::bots::kMaxPlayers) +
+                     " players");
+  }
+  if (!afps::bots::ParseDifficulty(config.bot_difficulty)) {
+    errors.push_back("Bot difficulty must be one of: easy, normal, hard");
+  }
   if (config.map_mode == "static" && config.map_manifest_path.empty()) {
     errors.push_back("Static map mode requires --map-manifest <path>");
   }
@@ -353,4 +374,12 @@ afps::match::Config BuildMatchConfig(const ServerConfig &config) {
   match.warmup_seconds = config.match_warmup_seconds;
   match.results_seconds = config.match_results_seconds;
   return match;
+}
+
+afps::bots::Config BuildBotConfig(const ServerConfig &config) {
+  afps::bots::Config bots;
+  bots.fill = config.max_players > 0 ? std::min(config.bots, config.max_players) : config.bots;
+  bots.difficulty = afps::bots::ParseDifficulty(config.bot_difficulty)
+                        .value_or(afps::bots::Difficulty::Normal);
+  return bots;
 }

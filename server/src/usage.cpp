@@ -35,6 +35,8 @@ std::string UsageText(const char *argv0) {
   out << "  --join-secret <secret> Signs join tokens (default: random for each run)\n";
   out << "  --join-token-ttl <seconds> How long issued join tokens stay valid (default 120)\n";
   out << "  --metrics-token <token> Bearer token for GET /metrics (default: the auth token)\n";
+  out << "  --bots <n>      Bots fill the game up to n players while anyone is there (default 4, 0=none)\n";
+  out << "  --bot-difficulty <easy|normal|hard> How well bots play (default normal)\n";
   out << "  --http          Disable TLS (local development only)\n";
   out << "  -h, --help      Show this help text\n";
   out << "\nSecrets can also come from the environment: AFPS_AUTH_TOKEN, AFPS_JOIN_SECRET,\n"

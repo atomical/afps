@@ -92,7 +92,7 @@ Logs go to standard output as JSON lines, written by a separate thread. If nothi
 
 ## 6. How many players fit
 
-Measure on the machine that will host it:
+Measure on the machine that will host it, with the server running with `--bots 0` so that only the clients count:
 
 ```bash
 cmake --build server/build --target afps_server_loadtest

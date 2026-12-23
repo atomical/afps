@@ -3,6 +3,7 @@
 #include "damage_direction.h"
 #include "signaling.h"
 #include "tick.h"
+#include "tick_probe.h"
 
 #include <algorithm>
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -169,6 +171,22 @@ public:
   fbs::MatchStateT match() {
     std::scoped_lock lock(mutex_);
     return match_;
+  }
+  // Names by client id, as sent in PlayerProfile messages.
+  std::map<std::string, std::string> names() {
+    std::scoped_lock lock(mutex_);
+    return names_;
+  }
+  // Everyone with a snapshot from the last half second.
+  std::set<std::string> present() {
+    std::scoped_lock lock(mutex_);
+    std::set<std::string> ids;
+    for (const auto &[id, tick] : last_snapshot_ticks_) {
+      if (tick > newest_tick_ - kTickRate / 2) {
+        ids.insert(id);
+      }
+    }
+    return ids;
   }
   bool WaitForPhase(fbs::MatchPhase phase) {
     return WaitUntil([&] { return match().phase == phase; });
@@ -367,6 +385,8 @@ private:
         const std::string id = snapshot->client_id()->str();
         keyframe_ticks_[id].insert(snapshot->server_tick());
         seen_by_tick_[snapshot->server_tick()].push_back(id);
+        last_snapshot_ticks_[id] = snapshot->server_tick();
+        newest_tick_ = std::max(newest_tick_, snapshot->server_tick());
         auto &seen = seen_[id];
         seen.position = {snapshot->pos_x(), snapshot->pos_y(), snapshot->pos_z()};
         seen.grappling = (snapshot->player_flags() & (1 << 6)) != 0;
@@ -391,6 +411,9 @@ private:
         deltas_ += 1;
         orphan_deltas_ += keyframe_ticks_[id].count(delta->base_tick()) == 0 ? 1 : 0;
       }
+    } else if (envelope.header.msg_type == MessageType::PlayerProfile) {
+      const auto *profile = flatbuffers::GetRoot<fbs::PlayerProfile>(envelope.payload.data());
+      names_[profile->client_id()->str()] = profile->nickname()->str();
     } else if (envelope.header.msg_type == MessageType::ServerHello) {
       nonce_ = flatbuffers::GetRoot<fbs::ServerHello>(envelope.payload.data())
                    ->connection_nonce()
@@ -454,6 +477,9 @@ private:
   double health_ = 0.0;
   int deaths_ = 0;
   std::string nonce_;
+  std::map<std::string, std::string> names_;
+  std::map<std::string, int> last_snapshot_ticks_;
+  int newest_tick_ = 0;
   fbs::MatchStateT match_;
   std::map<int, fbs::StateSnapshotT> own_snapshots_;
   int ammo_ = 0;
@@ -499,8 +525,8 @@ struct Game {
     return config;
   }
   explicit Game(const afps::match::Config &match = {}, const afps::world::MapWorldOptions &map = {},
-                int keyframe_interval = 0)
-      : store(PatientConfig()), loop(store, kTickRate, keyframe_interval, 0, map, match) {
+                int keyframe_interval = 0, const afps::bots::Config &bots = {})
+      : store(PatientConfig()), loop(store, kTickRate, keyframe_interval, 0, map, match, bots) {
     rtc::InitLogger(rtc::LogLevel::None);
     loop.Start();
   }
@@ -1064,4 +1090,103 @@ TEST_CASE("TickLoop reports its ticks and queues") {
   CHECK(duration.count > 0);
   CHECK(duration.max > 0.0);
   CHECK(duration.p50 <= duration.max);
+}
+
+TEST_CASE("TickLoop gives a lone player bots to play a match with, and makes room for people") {
+  afps::bots::Config bots;
+  bots.fill = 3;
+  bots.seed = 1;
+  auto match = ShortMatch(8);
+  Game game(match, {}, 0, bots);
+  const auto count_bots = [](const std::set<std::string> &ids) {
+    return std::count_if(ids.begin(), ids.end(), [](const std::string &id) {
+      return id.rfind(afps::bots::kIdPrefix, 0) == 0;
+    });
+  };
+  Player first(game.store);
+  REQUIRE(first.joined());
+  CHECK(WaitUntil([&] { return first.present().size() == 3; }));
+  CHECK(count_bots(first.present()) == 2);
+  REQUIRE(first.WaitForPhase(fbs::MatchPhase::Live));
+
+  // Someone who comes later is told who the bots are, and takes the place of one.
+  Player late(game.store);
+  REQUIRE(late.joined());
+  CHECK(WaitUntil([&] {
+    const auto ids = late.present();
+    return ids.size() == 3 && count_bots(ids) == 1 && ids.count(first.id()) == 1;
+  }));
+  for (const auto &id : late.present()) {
+    CHECK(late.names().count(id) == 1);
+    CHECK((late.names()[id].find("(bot)") != std::string::npos) == (id != first.id() && id != late.id()));
+    CHECK(game.store.HasConnection(id) == (id == first.id() || id == late.id()));
+  }
+
+  REQUIRE(late.WaitForPhase(fbs::MatchPhase::Results));
+  const auto standings = late.match().standings;
+  REQUIRE(standings.size() == 3);
+  CHECK(std::count_if(standings.begin(), standings.end(), [](const auto &standing) {
+          return standing->nickname.find("(bot)") != std::string::npos;
+        }) == 1);
+}
+
+TEST_CASE("TickLoop does not let a client claim to be a bot") {
+  afps::bots::Config bots;
+  bots.fill = 2;
+  bots.seed = 1;
+  Game game(ShortMatch(), {}, 0, bots);
+  Player first(game.store);
+  REQUIRE(first.joined());
+  std::string bot_id;
+  REQUIRE(WaitUntil([&] {
+    for (const auto &id : first.present()) {
+      bot_id = id == first.id() ? bot_id : id;
+    }
+    return !bot_id.empty();
+  }));
+  const auto token = game.store.CreateSession().token;
+  CHECK(game.store.ApplyAnswer(token, bot_id, "", "answer") == SignalingError::ConnectionNotFound);
+  CHECK_FALSE(game.store.DrainInputs(token, bot_id).ok);
+  CHECK_FALSE(game.store.SendReliable(bot_id, {1}));
+  // Resuming as the bot gets nobody's score.
+  REQUIRE(first.WaitForPhase(fbs::MatchPhase::Live));
+  Player impostor(game.store, bot_id);
+  REQUIRE(impostor.joined());
+  CHECK(impostor.id() != bot_id);
+  CHECK(impostor.deaths() == 0);
+}
+
+// Not a test: the numbers in docs/GAMEPLAY_FEATURES.md, with somebody there to send everything to.
+TEST_CASE("Bot report: tick time with one person connected" * doctest::skip()) {
+  const std::vector<int> counts = {0, 3, 7, 15};
+  std::vector<std::unique_ptr<Game>> games;
+  std::vector<std::unique_ptr<Player>> players;
+  std::vector<std::vector<double>> times(counts.size());
+  for (int count : counts) {
+    afps::bots::Config bots;
+    bots.fill = count + 1;
+    bots.seed = 7;
+    games.push_back(std::make_unique<Game>(afps::match::Config{}, afps::world::MapWorldOptions{}, 0, bots));
+    players.push_back(std::make_unique<Player>(games.back()->store));
+    REQUIRE(players.back()->joined());
+    games.back()->loop.Stop();
+  }
+  auto next = std::chrono::steady_clock::now();
+  for (int i = 0; i < 40 * kTickRate; ++i) {
+    for (size_t game = 0; game < games.size(); ++game) {
+      players[game]->Input(0);
+      const double start = tick_probe::CpuMicroseconds();
+      TickLoopProbe{games[game]->loop}.Step();
+      times[game].push_back(tick_probe::CpuMicroseconds() - start);
+    }
+    next += std::chrono::microseconds(1000000 / kTickRate);
+    std::this_thread::sleep_until(next);
+  }
+  for (size_t game = 0; game < games.size(); ++game) {
+    using tick_probe::Quantile;
+    CHECK(TickLoopProbe{games[game]->loop}.players().size() == static_cast<size_t>(counts[game]) + 1);
+    std::cout << counts[game] << " bots and a person: median " << Quantile(times[game], 0.5)
+              << " us, p99 " << Quantile(times[game], 0.99) << " us, longest "
+              << Quantile(times[game], 1.0) << " us\n";
+  }
 }

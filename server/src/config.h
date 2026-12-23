@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "bots.h"
 #include "match.h"
 #include "protocol.h"
 
@@ -40,6 +41,10 @@ struct ServerConfig {
   // UDP ports for game traffic. 0 lets the system choose.
   int udp_port_begin = 0;
   int udp_port_end = 0;
+  // On by default so that whoever arrives first has a match to play. Never more than four in a game
+  // because of bots, and none once four people are there.
+  int bots = 4;
+  std::string bot_difficulty = "normal";
   bool use_https = true;
   bool show_help = false;
 };
@@ -56,3 +61,5 @@ void ApplySecretsFromEnvironment(ServerConfig &config,
                                  const std::function<const char *(const char *)> &getenv);
 std::vector<std::string> ValidateConfig(const ServerConfig &config);
 afps::match::Config BuildMatchConfig(const ServerConfig &config);
+// Without characters, which come from the manifest.
+afps::bots::Config BuildBotConfig(const ServerConfig &config);

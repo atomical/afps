@@ -50,6 +50,8 @@ set(AFPS_SERVER_SOURCES
   src/async_log.cpp
   src/auth.cpp
   src/build_version.cpp
+  src/bot_nav.cpp
+  src/bots.cpp
   src/character_manifest.cpp
   src/combat.cpp
   src/config.cpp
@@ -65,6 +67,7 @@ set(AFPS_SERVER_SOURCES
   src/security_headers.cpp
   src/thread_priority.cpp
   src/tick.cpp
+  src/tick_bots.cpp
   src/weapon_config.cpp
   src/world_collision_mesh.cpp
   src/world_hit.cpp
@@ -149,6 +152,7 @@ set(AFPS_SERVER_TEST_SOURCES
   tests/main.cpp
   tests/test_async_log.cpp
   tests/test_auth.cpp
+  tests/test_bots.cpp
   tests/test_combat.cpp
   tests/test_config.cpp
   tests/test_health.cpp
@@ -176,6 +180,7 @@ if (AFPS_ENABLE_WEBRTC)
     tests/test_rtc_echo.cpp
     tests/test_signaling.cpp
     tests/test_signaling_json.cpp
+    tests/test_tick_bots.cpp
     tests/test_tick_loop.cpp
   )
 endif()
