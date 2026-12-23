@@ -14,7 +14,7 @@ export interface ReplayFx {
 }
 
 const TRACER_TTL = 0.08;
-const TRACER_THICKNESS = 0.03;
+const TRACER_THICKNESS = 0.02;
 const FLASH_TTL = 0.06;
 const PROJECTILE_SIZE = 0.12;
 const MAX_PER_KIND = 24;
@@ -29,19 +29,19 @@ const orientAlong = (object: Object3DLike, dir: Vec3) => {
 };
 
 export const createReplayFx = (three: ThreeLike, parent: Object3DLike): ReplayFx => {
+  const extras = three as unknown as {
+    MeshBasicMaterial?: new (params: { color: number }) => MaterialLike;
+    AdditiveBlending?: unknown;
+    DoubleSide?: unknown;
+  };
+  const unlitMaterial = (color: number): MaterialLike =>
+    extras.MeshBasicMaterial ? new extras.MeshBasicMaterial({ color }) : new three.MeshToonMaterial({ color });
   const spriteMaterial = (pixels: TexturePixels, color: number): MaterialLike => {
     const texture: DataTextureLike = new three.DataTexture(pixels.data, pixels.width, pixels.height);
     texture.minFilter = three.NearestFilter;
     texture.magFilter = three.NearestFilter;
     texture.needsUpdate = true;
-    const extras = three as unknown as {
-      MeshBasicMaterial?: new (params: { color: number }) => MaterialLike;
-      AdditiveBlending?: unknown;
-      DoubleSide?: unknown;
-    };
-    const material = extras.MeshBasicMaterial
-      ? new extras.MeshBasicMaterial({ color })
-      : new three.MeshToonMaterial({ color });
+    const material = unlitMaterial(color);
     Object.assign(material, { map: texture, transparent: true, depthWrite: false });
     if (extras.AdditiveBlending !== undefined) {
       Object.assign(material, { blending: extras.AdditiveBlending });
@@ -77,7 +77,7 @@ export const createReplayFx = (three: ThreeLike, parent: Object3DLike): ReplayFx
   const flashMaterial = spriteMaterial(generateMuzzleFlashTexture({ seed: 0xabc001 }), 0xffffff);
   const impactMaterial = spriteMaterial(generateImpactTexture({ seed: 0x110001 }), 0xffe2b0);
   const tracerGeometry = new three.BoxGeometry(TRACER_THICKNESS, TRACER_THICKNESS, 1);
-  const tracerMaterial = new three.MeshToonMaterial({ color: 0xffd27d });
+  const tracerMaterial = unlitMaterial(0xffd27d);
   const projectileGeometry = new three.BoxGeometry(PROJECTILE_SIZE, PROJECTILE_SIZE, PROJECTILE_SIZE);
   const projectileMaterial = new three.MeshToonMaterial({ color: 0xf2d9a1 });
   const tracers = createPool(() => new three.Mesh(tracerGeometry, tracerMaterial));
@@ -101,10 +101,11 @@ export const createReplayFx = (three: ThreeLike, parent: Object3DLike): ReplayFx
       mesh.position.set(position.x, position.y, position.z);
     },
     impact: (position, normal, size, ttl) => {
+      const offset = 0.01 / (Math.hypot(normal.x, normal.y, normal.z) || 1);
       const mesh = impacts.take(ttl);
       orientAlong(mesh, normal);
       mesh.scale?.set(size, size, 1);
-      mesh.position.set(position.x + normal.x * 0.01, position.y + normal.y * 0.01, position.z + normal.z * 0.01);
+      mesh.position.set(position.x + normal.x * offset, position.y + normal.y * offset, position.z + normal.z * offset);
     },
     projectile: (position) => {
       projectiles.take(1).position.set(position.x, position.y, position.z);

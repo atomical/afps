@@ -179,7 +179,7 @@ export const createKillCam = ({ stage, overlay, enabled, resolvePlayerName, onVi
         end('finished', nowMs);
         return null;
       }
-      return stage.render(Math.min(tick, endTick), tick < endTick ? deltaSeconds : 0, nowMs);
+      return stage.render(Math.min(tick, endTick), deltaSeconds, nowMs);
     },
     /** Forgets everything. Ticks from another session cannot be compared with these. */
     reset: (nowMs: number) => {

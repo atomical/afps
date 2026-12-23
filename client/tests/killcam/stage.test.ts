@@ -199,4 +199,26 @@ describe('replay stage', () => {
     expect(view.fov).toBe(35);
     expect(view.position.y).toBeCloseTo(resolveEyeHeight(SIM_CONFIG, resolveEyeHeight(SIM_CONFIG), true));
   });
+
+  it('turns blasts to the camera and lets effects burn out while the last frame is held', () => {
+    const t = setup();
+    const history = makeHistory();
+    const flat = { hitWorld: true, targetId: '', posXQ: 0, posYQ: 0, posZQ: 0, normalOctX: 0, normalOctY: 0, surfaceType: 0 };
+    history.recordEvents(batch(328, { type: 'ProjectileImpactFx', projectileId: 9, ...flat }));
+    const clip = buildKillClip(history, makeKill({ cause: KillCause.Explosion }), TICK_RATE)!;
+    t.stage.start(clip);
+    t.stage.render(327, 0.016, 1000);
+    const before = new Set(t.layer()!.children);
+    const view = t.stage.render(clip.endTick, 0.016, 1016);
+    const blast = t.layer()!.children.find((child) => !before.has(child))!;
+    expect(blast.visible).toBe(true);
+    const facing = new THREE.Vector3(0, 0, 1).applyEuler(blast.rotation);
+    const toCamera = new THREE.Vector3(view.position.x, view.position.y, view.position.z).normalize();
+    expect(Math.abs(facing.dot(toCamera))).toBeCloseTo(1, 2);
+
+    for (let i = 0; i < 25; i += 1) {
+      t.stage.render(clip.endTick, 0.016, 1032 + i * 16);
+    }
+    expect(blast.visible).toBe(false);
+  });
 });

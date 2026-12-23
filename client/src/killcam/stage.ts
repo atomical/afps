@@ -31,9 +31,11 @@ const PARKED_HEIGHT = -1000;
 const KILLER_MUZZLE = { right: 0.3, up: -0.22, forward: 0.9 };
 const IMPACT_SIZE = 0.32;
 const IMPACT_TTL = 0.12;
-const EXPLOSION_SIZE = 1.35;
+const EXPLOSION_SIZE = 3;
 const EXPLOSION_TTL = 0.32;
 const FLASH_SIZE = 0.34;
+// The killer's flash is drawn at the gun in front of the camera, where full size would cover the target.
+const KILLER_FLASH_SIZE = 0.2;
 
 const toThree = (v: Vec3): Vec3 => ({ x: v.x, y: v.z, z: v.y });
 
@@ -162,7 +164,7 @@ export const createReplayStage = ({
     audio.playPositional(sound, eye, { group: 'sfx', volume: suppressed ? 0.6 : 0.85 });
     const settings = getFxSettings();
     if (settings.muzzleFlash) {
-      fx?.muzzleFlash(muzzle, dir, suppressed ? FLASH_SIZE * 0.6 : FLASH_SIZE);
+      fx?.muzzleFlash(muzzle, dir, (isKiller ? KILLER_FLASH_SIZE : FLASH_SIZE) * (suppressed ? 0.6 : 1));
     }
     if (shot.hit) {
       const hit = toThree(shot.hit.position);
@@ -191,9 +193,17 @@ export const createReplayStage = ({
         // The spawn may have been lost. Every projectile weapon today explodes.
         const explodes = impact.weaponSlot === null || (WEAPON_DEFS[impact.weaponSlot]?.explosionRadius ?? 0) > 0;
         audio.playPositional('impact', position, { group: 'sfx', volume: 0.5 });
+        // Blasts face the camera. Flat on the ground, one seen from a distance is only a line.
+        const facing = explodes
+          ? {
+              x: view.position.x - position.x,
+              y: view.position.y - position.y,
+              z: view.position.z - position.z
+            }
+          : toThree(impact.normal);
         fx?.impact(
           position,
-          toThree(impact.normal),
+          facing,
           explodes ? EXPLOSION_SIZE : IMPACT_SIZE,
           explodes ? EXPLOSION_TTL : IMPACT_TTL
         );
@@ -237,10 +247,12 @@ export const createReplayStage = ({
         park(track[0]!, nowMs);
       }
     }
+    // While the last frame is held, bodies stand still but flashes and tracers still burn out.
+    const isHeld = tick === lastTick;
     fx?.update(deltaSeconds);
     playFx(current, tick);
     lastTick = tick;
-    avatars.update(deltaSeconds);
+    avatars.update(isHeld ? 0 : deltaSeconds);
     return view;
   };
 
