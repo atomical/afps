@@ -17,7 +17,8 @@ const MESSAGE_TYPES = [
   MessageType.Error,
   MessageType.Disconnect,
   MessageType.FireWeaponRequest,
-  MessageType.SetLoadoutRequest
+  MessageType.SetLoadoutRequest,
+  MessageType.MatchState
 ];
 
 describe('protocol envelope properties', () => {

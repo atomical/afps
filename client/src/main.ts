@@ -59,6 +59,8 @@ import type { WebRtcSession } from './net/types';
 import type { SceneLike } from './types';
 import { createPickupManager } from './pickups/manager';
 import { createKillCam, describeKillWeapon } from './killcam/killcam';
+import { createMatchClient } from './match/match';
+import { createMatchOverlay } from './match/overlay';
 import { createKillCamOverlay } from './killcam/overlay';
 import { loadKillCamEnabled, saveKillCamEnabled } from './killcam/settings';
 import { createReplayStage, viewDirection } from './killcam/stage';
@@ -1345,12 +1347,15 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
       cameraRef.updateProjectionMatrix();
     }
   }
+  const drawnTick = remoteTimeline.getRenderTick();
   if (gameEventQueue && processQueuedEventBatch) {
-    const due = gameEventQueue.drain(remoteTimeline.getRenderTick() ?? app.getRenderTick());
+    const due = gameEventQueue.drain(drawnTick ?? app.getRenderTick());
     for (const batch of due) {
       processQueuedEventBatch(batch);
     }
   }
+  match.reachTick(drawnTick);
+  match.update(drawnTick, nowMs);
   remoteAvatars.update(safeDelta);
   pickupManager.update(safeDelta, nowMs);
   casingPool.update(safeDelta);
@@ -1419,6 +1424,7 @@ const buildScoreboardRows = () => {
       id,
       name: resolvePlayerDisplayName(id),
       kills: snapshot?.kills ?? 0,
+      deaths: snapshot?.deaths ?? 0,
       isLocal: localConnectionId === id
     };
   });
@@ -1426,6 +1432,22 @@ const buildScoreboardRows = () => {
 const refreshScoreboard = () => {
   scoreboard.setRows(buildScoreboardRows());
 };
+const match = createMatchClient({
+  overlay: createMatchOverlay(document),
+  getPlayers: buildScoreboardRows,
+  resolvePlayerName: resolvePlayerDisplayName,
+  onResultsChange: (showing) => killCam.setSuspended(showing, window.performance.now()),
+  onResetTick: (tick) => {
+    app.setResetTick(tick);
+    remoteTimeline.setResetTick(tick);
+  },
+  onReset: () => {
+    app.resetRound();
+    lastFireTimes.clear();
+    recoilPitch = 0;
+    recoilYaw = 0;
+  }
+});
 const pruneDepartedPlayers = (serverActivityAt: number) => {
   let removed = false;
   for (const [id, seenAt] of playerLastSeenAt) {
@@ -1500,6 +1522,9 @@ const resolveRecoilRecovery = (bits: number, adsAmount: number) => {
 let currentWeaponSlot = 0;
 let sampler: ReturnType<typeof createInputSampler> | null = null;
 let lastFire = false;
+const lastFireTimes = new Map<number, number>();
+// Lets the server hand a dropped player their match score back when they reconnect.
+let resumeNonce: string | undefined;
 let adsTarget = 0;
 let adsBlend = 0;
 let recoilPitch = 0;
@@ -1873,6 +1898,7 @@ if (!signalingUrl) {
     killCam.reset(window.performance.now());
     remoteAvatars.setLocalClientId(null);
     remoteTimeline.clear();
+    match.clear();
     refreshScoreboard();
     let lastSnapshotAt = 0;
     let lastRttMs = 0;
@@ -2027,7 +2053,7 @@ if (!signalingUrl) {
       if (snapshot.clientId) {
         lastSnapshots.set(snapshot.clientId, snapshot);
         playerLastSeenAt.set(snapshot.clientId, now);
-        if (!previous || previous.kills !== snapshot.kills) {
+        if (!previous || previous.kills !== snapshot.kills || previous.deaths !== snapshot.deaths) {
           refreshScoreboard();
         }
       }
@@ -2334,6 +2360,7 @@ const debugFxLog = (...args: unknown[]) => {
 
     const processGameEventBatch = (batch: GameEventBatch) => {
       pruneSeenFx(batch.serverTick);
+      match.reachTick(batch.serverTick);
       const traceByShot = new Map<
         string,
         {
@@ -2935,12 +2962,14 @@ const debugFxLog = (...args: unknown[]) => {
             characterId: overrideProfile?.characterId ?? profile.characterId
           },
           msgSeq,
-          serverSeqAck
+          serverSeqAck,
+          resumeNonce
         ),
       onSnapshot,
       onPong,
       onGameEvent,
-      onPlayerProfile: handlePlayerProfile
+      onPlayerProfile: handlePlayerProfile,
+      onMatchState: (state) => match.apply(state, window.performance.now())
     })
       .then((session) => {
         if (!session) {
@@ -2950,6 +2979,9 @@ const debugFxLog = (...args: unknown[]) => {
         remoteAvatars.setLocalClientId(localConnectionId);
         killCam.setLocalClientId(localConnectionId);
         killCam.setTickRate(session.serverHello.serverTickRate);
+        resumeNonce = session.serverHello.connectionNonce;
+        match.setLocalClientId(localConnectionId);
+        match.setTickRate(session.serverHello.serverTickRate);
         refreshScoreboard();
         app.setOutlineTeam(resolveTeamIndex(localConnectionId));
         handlePlayerProfile({
@@ -3004,7 +3036,7 @@ const debugFxLog = (...args: unknown[]) => {
           isKeyboardActive: () => !settingsVisible,
           initialWeaponSlot: currentWeaponSlot
         });
-        const lastFireTimes = new Map<number, number>();
+        lastFireTimes.clear();
         let clientShotSeq = 0;
         const shotSender = createShotSender((request) => {
           session.unreliableChannel.send(
@@ -3053,6 +3085,11 @@ const debugFxLog = (...args: unknown[]) => {
               cmd.grapple = false;
               cmd.shield = false;
               cmd.shockwave = false;
+            }
+            if (match.isResults()) {
+              // The server ignores shots now; do not show recoil for them.
+              cmd.fire = false;
+              cmd.ads = false;
             }
             if (killCam.isActive()) {
               // The player cannot see where they are turning, so keep the view they died with.

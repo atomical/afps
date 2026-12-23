@@ -255,6 +255,9 @@ export interface App {
     projectileId?: number;
   }) => void;
   removeProjectileVfx: (projectileId: number) => void;
+  setResetTick: (tick: number) => void;
+  /** Drops what is left of the last match: projectiles in the air and weapon cooldowns. */
+  resetRound: () => void;
   spawnTracerVfx: (payload: {
     origin: { x: number; y: number; z: number };
     dir: { x: number; y: number; z: number };

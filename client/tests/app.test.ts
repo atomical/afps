@@ -620,6 +620,28 @@ describe('createApp', () => {
     expect(scene.children.length).toBe(4);
   });
 
+  it('drops projectiles and weapon cooldowns between matches', () => {
+    const app = createApp({
+      three: createFakeThree(),
+      canvas: document.createElement('canvas'),
+      width: 640,
+      height: 480,
+      devicePixelRatio: 1
+    });
+    const scene = app.state.scene as FakeScene;
+    const before = scene.children.length;
+    for (const projectileId of [1, 2]) {
+      app.spawnProjectileVfx({ origin: { x: 1, y: 2, z: 3 }, velocity: { x: 4, y: 0, z: 0 }, ttl: 5, projectileId });
+    }
+    app.recordWeaponFired(0, 1);
+    app.resetRound();
+    expect(scene.children.length).toBe(before);
+    expect(app.getWeaponCooldown(0)).toBe(0);
+    app.removeProjectileVfx(1);
+    app.renderFrame(0.1, 1000);
+    expect(scene.children.length).toBe(before);
+  });
+
   it('expires projectile VFX during renderFrame', () => {
     const three = createFakeThree();
     const canvas = document.createElement('canvas');

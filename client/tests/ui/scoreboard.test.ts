@@ -22,6 +22,18 @@ describe('scoreboard overlay', () => {
     scoreboard.dispose();
   });
 
+  it('breaks ties on deaths, like the match does', () => {
+    document.body.innerHTML = '<div id="app"></div>';
+    const scoreboard = createScoreboardOverlay(document);
+    scoreboard.setRows([
+      { id: 'a', name: 'Alpha', kills: 5, deaths: 4 },
+      { id: 'b', name: 'Bravo', kills: 5, deaths: 1 }
+    ]);
+    const rows = Array.from(scoreboard.element.querySelectorAll('tbody tr'));
+    expect(rows.map((row) => row.textContent)).toEqual(['Bravo51', 'Alpha54']);
+    scoreboard.dispose();
+  });
+
   it('shows empty state and visibility toggles', () => {
     document.body.innerHTML = '<div id="app"></div>';
     const scoreboard = createScoreboardOverlay(document);

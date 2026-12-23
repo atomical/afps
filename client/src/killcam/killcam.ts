@@ -51,6 +51,7 @@ export const createKillCam = ({ stage, overlay, enabled, resolvePlayerName, onVi
   const history = new KillCamHistory();
   const warmedAt = new Map<string, number>();
   let isEnabled = enabled;
+  let isSuspended = false;
   let localId: string | null = null;
   let tickRate = 60;
   let phase: Phase = 'alive';
@@ -110,6 +111,13 @@ export const createKillCam = ({ stage, overlay, enabled, resolvePlayerName, onVi
         end('finished', nowMs);
       }
     },
+    /** While suspended no replay runs or starts, and deaths in that time never get one. */
+    setSuspended: (next: boolean, nowMs: number) => {
+      isSuspended = next;
+      if (next && (phase === 'dead' || phase === 'playing')) {
+        end('finished', nowMs);
+      }
+    },
     setLocalClientId: (id: string | null) => {
       localId = id;
     },
@@ -141,7 +149,7 @@ export const createKillCam = ({ stage, overlay, enabled, resolvePlayerName, onVi
           end('alive', nowMs);
         }
       } else if (phase === 'alive') {
-        phase = 'dead';
+        phase = isSuspended ? 'finished' : 'dead';
         diedAtMs = nowMs;
       }
     },

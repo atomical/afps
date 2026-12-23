@@ -209,6 +209,34 @@ describe('kill cam', () => {
     expect(t.stage.stop).toHaveBeenCalled();
   });
 
+  it('does not run into or start during match results, and works again afterwards', () => {
+    const dead = t.deadFrom(KILL_TICK);
+    t.run(0, KILL_TICK);
+    t.kill();
+    t.run(KILL_TICK, KILL_TICK + 40, dead);
+    expect(t.killCam.isActive()).toBe(true);
+    t.killCam.setSuspended(true, msAt(KILL_TICK + 40));
+    expect(t.killCam.isActive()).toBe(false);
+    expect(t.onViewChange).toHaveBeenLastCalledWith(null);
+    t.killCam.setSuspended(false, msAt(KILL_TICK + 41));
+    t.run(KILL_TICK + 41, KILL_TICK + 200, dead);
+    expect(t.stage.start).toHaveBeenCalledTimes(1);
+
+    t.run(KILL_TICK + 200, 600);
+    // The final kill: its snapshot can arrive after the results do.
+    t.killCam.setSuspended(true, msAt(600));
+    t.kill(600);
+    t.run(600, 612, t.deadFrom(600));
+    t.killCam.setSuspended(false, msAt(612));
+    t.run(612, 780, t.deadFrom(600));
+    expect(t.stage.start).toHaveBeenCalledTimes(1);
+
+    t.run(780, 900);
+    t.kill(900);
+    t.run(900, 940, t.deadFrom(900));
+    expect(t.stage.start).toHaveBeenCalledTimes(2);
+  });
+
   it('ends on a session reset and forgets the old ticks', () => {
     t.run(0, KILL_TICK);
     t.kill();

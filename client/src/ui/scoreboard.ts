@@ -1,7 +1,10 @@
+import { rankPlayers } from '../match/ranking';
+
 export interface ScoreboardRow {
   id: string;
   name: string;
   kills: number;
+  deaths?: number;
   isLocal?: boolean;
 }
 
@@ -21,13 +24,7 @@ const normalizeKills = (value: number) => {
 };
 
 const sortRows = (rows: ScoreboardRow[]) => {
-  return [...rows].sort((a, b) => {
-    const killsDelta = normalizeKills(b.kills) - normalizeKills(a.kills);
-    if (killsDelta !== 0) {
-      return killsDelta;
-    }
-    return a.name.localeCompare(b.name);
-  });
+  return rankPlayers(rows.map((row) => ({ ...row, kills: normalizeKills(row.kills) })));
 };
 
 export const createScoreboardOverlay = (doc: Document, containerId = 'app'): ScoreboardOverlay => {
@@ -56,7 +53,9 @@ export const createScoreboardOverlay = (doc: Document, containerId = 'app'): Sco
   playerHead.textContent = 'Player';
   const killsHead = doc.createElement('th');
   killsHead.textContent = 'Kills';
-  headRow.append(playerHead, killsHead);
+  const deathsHead = doc.createElement('th');
+  deathsHead.textContent = 'Deaths';
+  headRow.append(playerHead, killsHead, deathsHead);
   head.append(headRow);
 
   const body = doc.createElement('tbody');
@@ -79,7 +78,7 @@ export const createScoreboardOverlay = (doc: Document, containerId = 'app'): Sco
       const empty = doc.createElement('tr');
       empty.className = 'scoreboard-row-empty';
       const cell = doc.createElement('td');
-      cell.colSpan = 2;
+      cell.colSpan = 3;
       cell.textContent = 'Waiting for players';
       empty.append(cell);
       body.append(empty);
@@ -93,7 +92,9 @@ export const createScoreboardOverlay = (doc: Document, containerId = 'app'): Sco
       playerCell.textContent = row.name;
       const killsCell = doc.createElement('td');
       killsCell.textContent = String(normalizeKills(row.kills));
-      tr.append(playerCell, killsCell);
+      const deathsCell = doc.createElement('td');
+      deathsCell.textContent = String(normalizeKills(row.deaths ?? 0));
+      tr.append(playerCell, killsCell, deathsCell);
       body.append(tr);
     }
   };

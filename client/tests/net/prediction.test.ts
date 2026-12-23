@@ -2095,4 +2095,25 @@ describe('ClientPrediction', () => {
     expect(prediction.isActive()).toBe(true);
     expect(prediction.getState().x).toBeGreaterThan(0);
   });
+
+  it('clears ability state at an announced reset, once, and keeps what was used after it', () => {
+    const prediction = new ClientPrediction();
+    prediction.setTickRate(60);
+    const at = (serverTick: number, acked: number) => ({ ...makeSnapshot(acked, 0, 0), serverTick });
+    // Announced before the session is set up.
+    prediction.setResetTick(20);
+    prediction.startSession();
+    prediction.recordInput(makeInput(1, 0, 0, false, false, false, false, false, true));
+    expect(prediction.getAbilityCooldowns().shockwave).toBeGreaterThan(0);
+    prediction.reconcile(at(19, 1));
+    expect(prediction.getAbilityCooldowns().shockwave).toBeGreaterThan(0);
+    prediction.recordInput(makeInput(2));
+    prediction.reconcile(at(21, 2));
+    expect(prediction.getAbilityCooldowns().shockwave).toBe(0);
+
+    prediction.recordInput(makeInput(3, 0, 0, false, false, false, false, false, true));
+    prediction.reconcile(at(24, 2));
+    prediction.reconcile(at(27, 3));
+    expect(prediction.getAbilityCooldowns().shockwave).toBeGreaterThan(0);
+  });
 });

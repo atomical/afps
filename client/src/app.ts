@@ -1129,6 +1129,14 @@ export const createApp = ({
     projectiles.splice(projectiles.indexOf(projectile), 1);
   };
 
+  const setResetTick = (tick: number) => prediction.setResetTick(tick);
+  const resetRound = () => {
+    for (const projectile of projectiles.splice(0)) {
+      removeProjectile(projectile);
+    }
+    fireCooldowns.clear();
+  };
+
   const spawnTracerVfx = (payload: {
     origin: { x: number; y: number; z: number };
     dir: { x: number; y: number; z: number };
@@ -1372,6 +1380,8 @@ export const createApp = ({
     recordWeaponFired,
     spawnProjectileVfx,
     removeProjectileVfx,
+    setResetTick,
+    resetRound,
     spawnTracerVfx,
     spawnMuzzleFlashVfx,
     spawnImpactVfx,

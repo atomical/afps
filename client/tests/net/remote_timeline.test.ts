@@ -207,4 +207,17 @@ describe('RemoteTimeline', () => {
     timeline.clear();
     expect(timeline.getRenderTick()).toBeNull();
   });
+
+  it('jumps across a match reset, even to a spawn close by', () => {
+    const arrivals = Array.from({ length: 30 }, (_, i) => {
+      const tick = i * 3;
+      return { at: tick * TICK_MS, snapshot: snap(tick, { posX: tick < 45 ? 0 : 2, velX: 0 }) };
+    });
+    const between = (timeline: RemoteTimeline) =>
+      play(timeline, arrivals, 1400).filter(({ drawn }) => drawn.posX > 0 && drawn.posX < 2).length;
+    expect(between(createTimeline())).toBeGreaterThan(0);
+    const timeline = createTimeline();
+    timeline.setResetTick(45);
+    expect(between(timeline)).toBe(0);
+  });
 });

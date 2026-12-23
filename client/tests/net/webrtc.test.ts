@@ -4,6 +4,8 @@ import { __test as webrtcTest, createWebRtcConnector } from '../../src/net/webrt
 import {
   decodeEnvelope,
   encodeEnvelope,
+  MatchEndReason,
+  MatchPhase,
   MessageType,
   PROTOCOL_VERSION,
   SNAPSHOT_MASK_POS_X,
@@ -15,6 +17,8 @@ import { ClientHello } from '../../src/net/fbs/afps/protocol/client-hello';
 import { FxEvent } from '../../src/net/fbs/afps/protocol/fx-event';
 import { GameEventT } from '../../src/net/fbs/afps/protocol/game-event';
 import { HitConfirmedFxT } from '../../src/net/fbs/afps/protocol/hit-confirmed-fx';
+import { MatchStandingT } from '../../src/net/fbs/afps/protocol/match-standing';
+import { MatchStateT } from '../../src/net/fbs/afps/protocol/match-state';
 import { Ping } from '../../src/net/fbs/afps/protocol/ping';
 import { PlayerProfile } from '../../src/net/fbs/afps/protocol/player-profile';
 import { Pong } from '../../src/net/fbs/afps/protocol/pong';
@@ -591,6 +595,44 @@ describe('webrtc connector', () => {
     });
     session.close();
     vi.useRealTimers();
+  });
+
+  it('forwards match states from the reliable channel, even before the handshake answer', async () => {
+    const signaling = new FakeSignalingClient();
+    const rtcFactory = new FakePeerConnectionFactory();
+    const onMatchState = vi.fn();
+    const connector = createWebRtcConnector({ signaling, rtcFactory, logger: silentLogger, onMatchState });
+    const connectPromise = connector.connect();
+    const pc = await waitForPeer(rtcFactory);
+    const reliable = new FakeDataChannel('afps_reliable');
+    const unreliable = new FakeDataChannel('afps_unreliable');
+    pc.emitDataChannel(reliable);
+    pc.emitDataChannel(unreliable);
+    reliable.open();
+    unreliable.open();
+    await Promise.resolve();
+    const builder = new flatbuffers.Builder(256);
+    builder.finish(
+      new MatchStateT(MatchPhase.Results, 900, 1620, 1620, 20, 300, false, MatchEndReason.TimeLimit, [
+        new MatchStandingT('a', 'Ann', 1, 9, 2)
+      ]).pack(builder)
+    );
+    reliable.emitMessage(encodeEnvelope(MessageType.MatchState, builder.asUint8Array(), 1, 0));
+    reliable.emitMessage(buildServerHello(signaling.connectionId));
+    const session = await connectPromise;
+    expect(onMatchState).toHaveBeenCalledWith({
+      type: 'MatchState',
+      phase: MatchPhase.Results,
+      serverTick: 900,
+      phaseEndTick: 1620,
+      resetTick: 1620,
+      killLimit: 20,
+      timeLimitSeconds: 300,
+      shortHanded: false,
+      endReason: MatchEndReason.TimeLimit,
+      standings: [{ clientId: 'a', nickname: 'Ann', place: 1, kills: 9, deaths: 2 }]
+    });
+    session.close();
   });
 
   it('forwards player profiles from reliable channel', async () => {

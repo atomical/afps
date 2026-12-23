@@ -1378,6 +1378,8 @@ export class ClientPrediction {
   private lastInputSeq = 0;
   private active = false;
   private lastSnapshotTick = Number.NEGATIVE_INFINITY;
+  private resetTick = Number.NEGATIVE_INFINITY;
+  private appliedResetTick = Number.NEGATIVE_INFINITY;
   private alive = true;
   private abilitySlotSeqs: number[] = [];
   private sim: PredictionSim;
@@ -1404,11 +1406,18 @@ export class ClientPrediction {
     this.lastInputSeq = 0;
     this.active = false;
     this.lastSnapshotTick = Number.NEGATIVE_INFINITY;
+    // resetTick stays: the server may have announced the next one before the session was set up.
+    this.appliedResetTick = Number.NEGATIVE_INFINITY;
     this.alive = true;
     this.abilitySlotSeqs = [];
     this.sim.reset();
     this.syncState();
     this.state.lastProcessedInputSeq = -1;
+  }
+
+  /** Tick the server respawns everyone at. It clears ability state, which snapshots do not carry. */
+  setResetTick(tick: number) {
+    this.resetTick = tick;
   }
 
   isActive() {
@@ -1479,9 +1488,13 @@ export class ClientPrediction {
     const crouched = (snapshot.playerFlags & PLAYER_FLAG_CROUCHED) !== 0;
     const ackedSeq = snapshot.lastProcessedInputSeq;
     this.alive = !(snapshot.health <= 0);
+    const wasReset = snapshot.serverTick >= this.resetTick && this.resetTick > this.appliedResetTick;
+    if (wasReset) {
+      this.appliedResetTick = this.resetTick;
+    }
     this.sim.saveAbilities?.(CURRENT_ABILITY_SLOT);
-    if (!this.alive) {
-      // The server clears all ability state on death.
+    if (!this.alive || wasReset) {
+      // The server clears all ability state on death and between matches.
       this.sim.reset();
     }
     this.sim.setState(
@@ -1494,7 +1507,7 @@ export class ClientPrediction {
       snapshot.dashCooldown,
       crouched
     );
-    if (this.alive) {
+    if (this.alive && !wasReset) {
       // Snapshots omit most ability state, so rewind it to what we predicted at the acked input.
       const slot = ackedSeq % CURRENT_ABILITY_SLOT;
       this.sim.restoreAbilities?.(this.abilitySlotSeqs[slot] === ackedSeq ? slot : CURRENT_ABILITY_SLOT);

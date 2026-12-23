@@ -9,6 +9,9 @@ import { HitKind } from './fbs/afps/protocol/hit-kind';
 import { InputCmdT } from './fbs/afps/protocol/input-cmd';
 import { KillCause } from './fbs/afps/protocol/kill-cause';
 import { KillFeedFx } from './fbs/afps/protocol/kill-feed-fx';
+import { MatchEndReason } from './fbs/afps/protocol/match-end-reason';
+import { MatchPhase } from './fbs/afps/protocol/match-phase';
+import { MatchState as MatchStateFbs } from './fbs/afps/protocol/match-state';
 import { NearMissFx } from './fbs/afps/protocol/near-miss-fx';
 import { OverheatFx } from './fbs/afps/protocol/overheat-fx';
 import { Ping } from './fbs/afps/protocol/ping';
@@ -32,7 +35,7 @@ import { VentFx } from './fbs/afps/protocol/vent-fx';
 import { MessageType } from './fbs/afps/protocol/message-type';
 import type { InputCmd } from './input_cmd';
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 export const SNAPSHOT_MASK_POS_X = 1 << 0;
 export const SNAPSHOT_MASK_POS_Y = 1 << 1;
 export const SNAPSHOT_MASK_POS_Z = 1 << 2;
@@ -201,6 +204,32 @@ export interface PlayerProfile {
   characterId: string;
 }
 
+export interface MatchStanding {
+  clientId: string;
+  nickname: string;
+  /** From 1; level players share a place. */
+  place: number;
+  kills: number;
+  deaths: number;
+}
+
+export interface MatchState {
+  type: 'MatchState';
+  phase: MatchPhase;
+  /** Tick the message was sent at. */
+  serverTick: number;
+  /** Negative when only an event ends the phase. */
+  phaseEndTick: number;
+  /** The coming reset while one is scheduled (warm-up and results), otherwise the last one. */
+  resetTick: number;
+  killLimit: number;
+  timeLimitSeconds: number;
+  shortHanded: boolean;
+  endReason: MatchEndReason;
+  /** The final ranking, only during results. */
+  standings: MatchStanding[];
+}
+
 export interface ProtocolErrorMessage {
   type: 'Error';
   code: string;
@@ -328,7 +357,7 @@ const toUint8Array = (data: ArrayBuffer | Uint8Array) =>
   data instanceof Uint8Array ? data : new Uint8Array(data);
 
 const isMessageType = (value: number): value is MessageType =>
-  value >= MessageType.ClientHello && value <= MessageType.SetLoadoutRequest;
+  value >= MessageType.ClientHello && value <= MessageType.MatchState;
 
 export const decodeEnvelope = (data: ArrayBuffer | Uint8Array): DecodedEnvelope | null => {
   const bytes = toUint8Array(data);
@@ -392,9 +421,12 @@ export const buildClientHello = (
   build = 'dev',
   profile?: { nickname?: string; characterId?: string },
   msgSeq = 1,
-  serverSeqAck = 0
+  serverSeqAck = 0,
+  /** connectionNonce of the connection this one replaces, to keep the match score. */
+  resumeNonce = ''
 ) => {
   const builder = new flatbuffers.Builder(256);
+  const resumeNonceOffset = resumeNonce ? builder.createString(resumeNonce) : 0;
   const sessionTokenOffset = builder.createString(sessionToken);
   const connectionIdOffset = builder.createString(connectionId);
   const buildOffset = builder.createString(build);
@@ -407,7 +439,8 @@ export const buildClientHello = (
     connectionIdOffset,
     buildOffset,
     nicknameOffset,
-    characterIdOffset
+    characterIdOffset,
+    resumeNonceOffset
   );
   builder.finish(payload);
   return encodeEnvelope(MessageType.ClientHello, builder.asUint8Array(), msgSeq, serverSeqAck);
@@ -560,6 +593,36 @@ export const parsePlayerProfilePayload = (payload: Uint8Array): PlayerProfile | 
     clientId,
     nickname,
     characterId
+  };
+};
+
+export const parseMatchStatePayload = (payload: Uint8Array): MatchState => {
+  const message = MatchStateFbs.getRootAsMatchState(new flatbuffers.ByteBuffer(payload));
+  const standings: MatchStanding[] = [];
+  for (let i = 0; i < message.standingsLength(); i += 1) {
+    const standing = message.standings(i);
+    const clientId = standing?.clientId();
+    if (standing && clientId) {
+      standings.push({
+        clientId,
+        nickname: standing.nickname() ?? '',
+        place: standing.place(),
+        kills: standing.kills(),
+        deaths: standing.deaths()
+      });
+    }
+  }
+  return {
+    type: 'MatchState',
+    phase: message.phase(),
+    serverTick: message.serverTick(),
+    phaseEndTick: message.phaseEndTick(),
+    resetTick: message.resetTick(),
+    killLimit: message.killLimit(),
+    timeLimitSeconds: message.timeLimitSeconds(),
+    shortHanded: message.shortHanded(),
+    endReason: message.endReason(),
+    standings
   };
 };
 
@@ -994,4 +1057,4 @@ export const __test = {
   MAGIC
 };
 
-export { MessageType, FxEventType, HitKind, KillCause, SurfaceType, PickupKind };
+export { MessageType, MatchEndReason, MatchPhase, FxEventType, HitKind, KillCause, SurfaceType, PickupKind };

@@ -201,6 +201,12 @@ export class RemoteTimeline {
   readonly clock = new RenderClock();
   private tracks = new Map<string, Track>();
   private lastSampleMs: number | null = null;
+  private resetTick = Number.NEGATIVE_INFINITY;
+
+  /** Everyone is respawned at this tick, so movement across it is a jump however short it is. */
+  setResetTick(tick: number) {
+    this.resetTick = tick;
+  }
 
   setRates(tickRate: number, snapshotRate: number) {
     this.clock.setRates(tickRate, snapshotRate);
@@ -210,6 +216,7 @@ export class RemoteTimeline {
 
   clear() {
     this.clock.reset();
+    this.resetTick = Number.NEGATIVE_INFINITY;
     this.tracks.clear();
     this.lastSampleMs = null;
   }
@@ -284,6 +291,10 @@ export class RemoteTimeline {
     return this.tracks.get(clientId)?.drawn ?? null;
   }
 
+  private crossesReset(from: StateSnapshot, to: StateSnapshot) {
+    return from.serverTick < this.resetTick && to.serverTick >= this.resetTick;
+  }
+
   private sampleTrack(track: Track, renderTick: number, deltaSeconds: number): StateSnapshot {
     const samples = track.samples;
     while (samples.length >= 2 && samples[1]!.serverTick <= renderTick) {
@@ -294,12 +305,13 @@ export class RemoteTimeline {
     const tickSeconds = this.clock.getTickMs() / 1000;
     let pose = from;
     let extrapolating = false;
-    let teleported = track.drawn !== null && isDead(track.drawn) !== isDead(from);
+    let teleported =
+      track.drawn !== null && (isDead(track.drawn) !== isDead(from) || this.crossesReset(track.drawn, from));
     if (renderTick > from.serverTick) {
       if (to) {
         const span = to.serverTick - from.serverTick;
         const seconds = span * tickSeconds;
-        if (!isTeleport(from, to, seconds)) {
+        if (!isTeleport(from, to, seconds) && !this.crossesReset(from, to)) {
           pose = interpolate(from, to, (renderTick - from.serverTick) / span, seconds);
         }
       } else {

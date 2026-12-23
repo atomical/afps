@@ -33,6 +33,8 @@ const appInstance = {
   recordWeaponFired: vi.fn(),
   spawnProjectileVfx: vi.fn(),
   removeProjectileVfx: vi.fn(),
+  setResetTick: vi.fn(),
+  resetRound: vi.fn(),
   spawnTracerVfx: vi.fn(),
   spawnMuzzleFlashVfx: vi.fn(),
   spawnImpactVfx: vi.fn(),
@@ -2392,7 +2394,7 @@ describe('main entry', () => {
       const channel = { label: 'afps_unreliable', readyState: 'open' as 'open' | 'closed', send };
       connectMock.mockResolvedValue({
         connectionId: 'conn',
-        serverHello: { serverTickRate: 60, snapshotRate: 20 },
+        serverHello: { serverTickRate: 60, snapshotRate: 20, connectionNonce: 'nonce-1' },
         unreliableChannel: channel,
         nextClientMessageSeq: () => 1,
         getServerSeqAck: () => 0,
@@ -2406,6 +2408,8 @@ describe('main entry', () => {
         onSnapshot: (snapshot: Record<string, unknown>) => void;
         onGameEvent: (batch: Record<string, unknown>) => void;
         onPlayerProfile: (profile: Record<string, unknown>) => void;
+        onMatchState: (state: Record<string, unknown>) => void;
+        buildClientHello: (...args: unknown[]) => Uint8Array;
       };
       const { onSend } = createInputSenderMock.mock.calls[0]?.[0] as {
         onSend: (cmd: Record<string, unknown>) => void;
@@ -2804,6 +2808,25 @@ describe('main entry', () => {
         expect(appInstance.applyLookDelta).toHaveBeenCalledWith(0, 0);
       });
 
+      it('ends when the match results come up', async () => {
+        const { config } = await startReplay();
+        expect(overlay().dataset.visible).toBe('true');
+        config.onMatchState({
+          type: 'MatchState',
+          phase: 4,
+          serverTick: KILL_TICK + 40,
+          phaseEndTick: KILL_TICK + 760,
+          resetTick: KILL_TICK + 760,
+          killLimit: 20,
+          timeLimitSeconds: 300,
+          shortHanded: false,
+          endReason: 1,
+          standings: []
+        });
+        expect(appInstance.setViewOverride).toHaveBeenLastCalledWith(null);
+        expect(overlay().dataset.visible).toBe('false');
+      });
+
       it('ends when the connection drops', async () => {
         const { channel } = await startReplay();
         channel.readyState = 'closed';
@@ -3023,6 +3046,84 @@ describe('main entry', () => {
       expect(walk(0)).toBeGreaterThan(0);
       expect(walk(-3)).toBe(0);
       appInstance.getPlayerPose.mockReturnValue({ posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0 });
+    });
+
+    describe('match', () => {
+      const matchState = (overrides: Record<string, unknown> = {}) => ({
+        type: 'MatchState',
+        phase: 3,
+        serverTick: 100,
+        phaseEndTick: 18100,
+        resetTick: 100,
+        killLimit: 20,
+        timeLimitSeconds: 300,
+        shortHanded: false,
+        endReason: 0,
+        standings: [],
+        ...overrides
+      });
+      const last = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector)).at(-1)!;
+
+      it('holds fire during the results and needs a new press afterwards', async () => {
+        const { config, sendCmd, shotsSent, snapshot } = await connectSession();
+        const weaponSlot = WEAPON_DEFS.findIndex((weapon) => weapon.fireMode === 'SEMI');
+        snapshot('conn');
+        config.onMatchState(matchState({ phase: 4, phaseEndTick: 800, resetTick: 800 }));
+        expect(last('.match-results').dataset.visible).toBe('true');
+        expect(sendCmd({ weaponSlot, fire: true, ads: true, moveX: 1, jump: true })).toMatchObject({
+          fire: false,
+          ads: false,
+          jump: true
+        });
+        expect(shotsSent()).toBe(0);
+
+        config.onMatchState(matchState({ phase: 2, serverTick: 800, phaseEndTick: 1400, resetTick: 1400 }));
+        expect(last('.match-results').dataset.visible).toBe('false');
+        sendCmd({ weaponSlot, fire: true });
+        expect(shotsSent()).toBe(0);
+        sendCmd({ weaponSlot, fire: false });
+        sendCmd({ weaponSlot, fire: true });
+        expect(shotsSent()).toBe(1);
+      });
+
+      it('passes the coming reset on and clears projectiles once it is drawn', async () => {
+        appInstance.resetRound.mockClear();
+        const { config } = await connectSession();
+        config.onMatchState(matchState({ phase: 2, serverTick: 90, phaseEndTick: 100, resetTick: 100 }));
+        expect(appInstance.setResetTick).toHaveBeenLastCalledWith(100);
+        const at = (serverTick: number) =>
+          config.onSnapshot({ type: 'StateSnapshot', serverTick, clientId: 'conn', health: 100, kills: 0 });
+        const now = window.performance.now();
+        at(90);
+        beforeRenderHook?.(0.016, now);
+        expect(appInstance.resetRound).not.toHaveBeenCalled();
+        beforeRenderHook?.(0.016, now + 400);
+        beforeRenderHook?.(0.016, now + 420);
+        expect(appInstance.resetRound).toHaveBeenCalledTimes(1);
+      });
+
+      it('asks for the old score back only when it reconnects', async () => {
+        const { ClientHello } = await import('../src/net/fbs/afps/protocol/client-hello');
+        const resumeNonce = (payload: Uint8Array) =>
+          ClientHello.getRootAsClientHello(new flatbuffers.ByteBuffer(decodeEnvelope(payload)!.payload)).resumeNonce();
+        const hello = (config: { buildClientHello: (...args: unknown[]) => Uint8Array }) =>
+          resumeNonce(config.buildClientHello('token', 'conn', 'dev', undefined, 1, 0));
+        let first: string | null | undefined;
+        const { config } = await connectSession();
+        first = hello(config);
+        // After the session is up, the next hello belongs to a reconnect.
+        expect(first).toBe('nonce-1');
+        vi.resetModules();
+        connectMock.mockReset();
+        createInputSenderMock.mockClear();
+        connectMock.mockImplementation((next: { buildClientHello: (...args: unknown[]) => Uint8Array }) => {
+          first = hello(next);
+          return Promise.resolve(null);
+        });
+        await import('../src/main');
+        await vi.waitFor(() => expect(connectMock).toHaveBeenCalled());
+        expect(first).toBeNull();
+      });
     });
 
     it('does not rebuild the scoreboard for snapshots that change nothing on it', async () => {

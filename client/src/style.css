@@ -447,8 +447,8 @@ canvas {
   padding: 4px 6px;
 }
 
-.scoreboard-table th:last-child,
-.scoreboard-table td:last-child {
+.scoreboard-table th + th,
+.scoreboard-table td + td {
   text-align: right;
 }
 
@@ -945,4 +945,156 @@ canvas {
 
 [data-killcam='true'] .kill-feed-overlay {
   bottom: 110px;
+}
+
+.match-hud {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%);
+  min-width: 170px;
+  padding: 7px 16px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(10, 12, 18, 0.7);
+  text-align: center;
+  white-space: nowrap;
+  color: #e9eef6;
+  pointer-events: none;
+}
+
+.match-hud[data-visible='false'],
+.match-banner[data-visible='false'],
+.match-results[data-visible='false'] {
+  display: none;
+}
+
+.match-hud-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #a8d0ff;
+}
+
+.match-hud-clock {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.match-hud-clock:empty {
+  display: none;
+}
+
+.match-hud[data-urgent='true'] .match-hud-clock {
+  color: #ff8f8f;
+}
+
+.match-hud-score {
+  font-size: 12px;
+  color: #c9d6e1;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-killcam='true'] .match-hud {
+  top: 54px;
+}
+
+.match-banner {
+  position: absolute;
+  top: 22%;
+  left: 50%;
+  z-index: 3;
+  transform: translate(-50%, -50%);
+  padding: 10px 20px;
+  border-radius: 8px;
+  background: rgba(8, 11, 16, 0.78);
+  font-size: 18px;
+  font-weight: 700;
+  color: #ffffff;
+  text-align: center;
+  pointer-events: none;
+}
+
+.match-results {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 11, 16, 0.45);
+  pointer-events: none;
+}
+
+.match-results-panel {
+  width: min(480px, 92vw);
+  max-height: 86vh;
+  overflow: hidden;
+  padding: 20px 22px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(8, 11, 16, 0.9);
+  text-align: center;
+  color: #e9eef6;
+}
+
+.match-results-title {
+  font-size: 28px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.match-results-detail {
+  margin-top: 4px;
+  font-size: 13px;
+  color: #a8bcd2;
+}
+
+.match-results-table {
+  width: 100%;
+  margin-top: 14px;
+  border-collapse: collapse;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.match-results-table th {
+  padding: 4px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 11px;
+  text-align: right;
+  color: #9eb4cc;
+}
+
+.match-results-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  text-align: right;
+}
+
+.match-results-table th:nth-child(2),
+.match-results-table td:nth-child(2) {
+  width: 60%;
+  text-align: left;
+}
+
+.match-results-local td {
+  color: #a8ffd6;
+}
+
+.match-results-footer {
+  margin-top: 14px;
+  font-size: 13px;
+  color: #c9d6e1;
+}
+
+/* The results already hold the ranking, and the settings menu goes in the same place. */
+[data-match-results='true'] .scoreboard-overlay,
+[data-match-results='true'] .hud-crosshair,
+#app:has(.settings-overlay[data-visible='true']) .match-results {
+  visibility: hidden;
 }
