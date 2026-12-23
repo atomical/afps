@@ -1,0 +1,338 @@
+#include "doctest.h"
+
+#include "signaling.h"
+#include "tick.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <flatbuffers/flatbuffers.h>
+
+#include "afps_protocol_generated.h"
+
+// Runs the real tick loop against a real peer on the loopback interface.
+namespace {
+namespace fbs = afps::protocol;
+
+constexpr int kTickRate = 60;
+constexpr int kLockoutTicks = 6;
+constexpr int kRocketLauncherSlot = 12;
+constexpr uint32_t kLoadoutExtendedMag = 1u << 3;
+
+template <typename Predicate>
+bool WaitUntil(Predicate predicate, std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!predicate()) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return true;
+}
+
+rtc::binary ToRtcBinary(const std::vector<uint8_t> &message) {
+  rtc::binary out;
+  for (uint8_t byte : message) {
+    out.push_back(static_cast<std::byte>(byte));
+  }
+  return out;
+}
+
+struct Shot {
+  int slot = 0;
+  int server_tick = 0;
+};
+
+class Player {
+public:
+  explicit Player(SignalingStore &store) : store_(store), peer_(Config(), false) {
+    const auto token = store_.CreateSession().token;
+    const auto offer = store_.CreateConnection(token, std::chrono::milliseconds(5000));
+    if (!offer.ok) {
+      return;
+    }
+    id_ = offer.value->connection_id;
+    std::optional<rtc::Description> answer;
+    std::vector<rtc::Candidate> candidates;
+    peer_.SetCallbacks({[&](const rtc::Description &description) {
+                          std::scoped_lock lock(mutex_);
+                          answer = description;
+                        },
+                        [&](const rtc::Candidate &candidate) {
+                          std::scoped_lock lock(mutex_);
+                          candidates.push_back(candidate);
+                        },
+                        nullptr, nullptr, nullptr,
+                        [this](const std::string &, const rtc::binary &message) { Read(message); }});
+    peer_.SetRemoteDescription(offer.value->offer);
+    peer_.SetLocalDescription();
+    WaitUntil([&] {
+      std::scoped_lock lock(mutex_);
+      return answer.has_value();
+    });
+    if (!answer) {
+      return;
+    }
+    store_.ApplyAnswer(token, id_, std::string(*answer), answer->typeString());
+    bool hello_sent = false;
+    joined_ = WaitUntil([&] {
+      const auto local = store_.DrainLocalCandidates(token, id_);
+      if (local.ok) {
+        for (const auto &candidate : *local.value) {
+          peer_.AddRemoteCandidate(rtc::Candidate(candidate.candidate, candidate.mid));
+        }
+      }
+      std::vector<rtc::Candidate> remote;
+      {
+        std::scoped_lock lock(mutex_);
+        remote.swap(candidates);
+      }
+      for (const auto &candidate : remote) {
+        store_.AddRemoteCandidate(token, id_, candidate.candidate(), candidate.mid());
+      }
+      if (!hello_sent) {
+        flatbuffers::FlatBufferBuilder builder;
+        const auto session = builder.CreateString(token);
+        const auto connection = builder.CreateString(id_);
+        const auto build = builder.CreateString("test");
+        builder.Finish(
+            fbs::CreateClientHello(builder, kProtocolVersion, session, connection, build));
+        hello_sent = Send(kReliableChannelLabel, MessageType::ClientHello, builder);
+      }
+      std::scoped_lock lock(mutex_);
+      return snapshots_ > 0;
+    });
+    // The callbacks above use locals of this constructor.
+    peer_.SetCallbacks({nullptr, nullptr, nullptr, nullptr, nullptr,
+                        [this](const std::string &, const rtc::binary &message) { Read(message); }});
+  }
+  ~Player() {
+    peer_.SetCallbacks({});
+    peer_.Close();
+  }
+
+  bool joined() const { return joined_; }
+
+  void Fire(int slot, double dir_z = 1.0, bool debug = false) {
+    flatbuffers::FlatBufferBuilder builder;
+    fbs::FireWeaponRequestBuilder request(builder);
+    request.add_client_shot_seq(++shot_seq_);
+    request.add_weapon_slot(slot);
+    request.add_dir_z(dir_z);
+    request.add_debug_enabled(debug);
+    builder.Finish(request.Finish());
+    Send(kUnreliableChannelLabel, MessageType::FireWeaponRequest, builder);
+  }
+  void Input(int slot, bool decal_report = false) {
+    flatbuffers::FlatBufferBuilder builder;
+    fbs::InputCmdBuilder input(builder);
+    input.add_input_seq(++input_seq_);
+    input.add_weapon_slot(slot);
+    input.add_debug_decal_report_present(decal_report);
+    builder.Finish(input.Finish());
+    Send(kUnreliableChannelLabel, MessageType::InputCmd, builder);
+  }
+  void Loadout(uint32_t bits) {
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(fbs::CreateSetLoadoutRequest(builder, bits));
+    Send(kUnreliableChannelLabel, MessageType::SetLoadoutRequest, builder);
+  }
+
+  std::vector<Shot> shots() {
+    std::scoped_lock lock(mutex_);
+    return shots_;
+  }
+  int hit_confirms() {
+    std::scoped_lock lock(mutex_);
+    return hit_confirms_;
+  }
+  double health() {
+    std::scoped_lock lock(mutex_);
+    return health_;
+  }
+  int ammo() {
+    std::scoped_lock lock(mutex_);
+    return ammo_;
+  }
+  uint32_t loadout() {
+    std::scoped_lock lock(mutex_);
+    return loadout_;
+  }
+
+private:
+  static rtc::Configuration Config() {
+    rtc::Configuration config;
+    config.bindAddress = "127.0.0.1";
+    return config;
+  }
+
+  bool Send(const char *label, MessageType type, flatbuffers::FlatBufferBuilder &builder) {
+    const auto message =
+        EncodeEnvelope(type, builder.GetBufferPointer(), builder.GetSize(), msg_seq_ + 1, 0);
+    if (!peer_.SendOn(label, ToRtcBinary(message))) {
+      return false;
+    }
+    msg_seq_ += 1;
+    return true;
+  }
+
+  void Read(const rtc::binary &message) {
+    std::vector<uint8_t> bytes;
+    for (std::byte byte : message) {
+      bytes.push_back(static_cast<uint8_t>(byte));
+    }
+    DecodedEnvelope envelope;
+    std::string error;
+    if (!DecodeEnvelope(bytes, envelope, error)) {
+      return;
+    }
+    std::scoped_lock lock(mutex_);
+    if (envelope.header.msg_type == MessageType::StateSnapshot) {
+      const auto *snapshot = flatbuffers::GetRoot<fbs::StateSnapshot>(envelope.payload.data());
+      if (snapshot->client_id()->str() == id_) {
+        snapshots_ += 1;
+        health_ = snapshot->health();
+        ammo_ = snapshot->ammo_in_mag();
+        loadout_ = snapshot->loadout_bits();
+      }
+    } else if (envelope.header.msg_type == MessageType::GameEvent) {
+      const auto *batch = flatbuffers::GetRoot<fbs::GameEvent>(envelope.payload.data());
+      for (unsigned i = 0; batch->events_type() && i < batch->events_type()->size(); ++i) {
+        const auto type = batch->events_type()->Get(i);
+        if (type == fbs::FxEvent::ShotFiredFx) {
+          const auto *shot = static_cast<const fbs::ShotFiredFx *>(batch->events()->Get(i));
+          shots_.push_back({shot->weapon_slot(), batch->server_tick()});
+        } else if (type == fbs::FxEvent::HitConfirmedFx) {
+          hit_confirms_ += 1;
+        }
+      }
+    }
+  }
+
+  SignalingStore &store_;
+  std::mutex mutex_;
+  std::string id_;
+  std::vector<Shot> shots_;
+  int snapshots_ = 0;
+  int hit_confirms_ = 0;
+  double health_ = 0.0;
+  int ammo_ = 0;
+  uint32_t loadout_ = 0;
+  uint32_t msg_seq_ = 0;
+  int shot_seq_ = 0;
+  int input_seq_ = 0;
+  bool joined_ = false;
+  RtcEchoPeer peer_;
+};
+
+struct Game {
+  Game() : store(SignalingConfig{}), loop(store, kTickRate, 0) {
+    rtc::InitLogger(rtc::LogLevel::None);
+    loop.Start();
+  }
+  ~Game() { loop.Stop(); }
+
+  SignalingStore store;
+  TickLoop loop;
+};
+} // namespace
+
+TEST_CASE("TickLoop does not fire several weapons at once") {
+  Game game;
+  Player player(game.store);
+  REQUIRE(player.joined());
+
+  for (int slot = 0; slot < 14; ++slot) {
+    player.Fire(slot);
+  }
+  REQUIRE(WaitUntil([&] { return player.shots().size() >= 2; }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+  const auto shots = player.shots();
+  for (size_t i = 1; i < shots.size(); ++i) {
+    CHECK(shots[i].server_tick - shots[i - 1].server_tick >= kLockoutTicks);
+  }
+  // The weapon selected last still fires.
+  CHECK(shots.back().slot == 13);
+}
+
+TEST_CASE("TickLoop fires a weapon selected right after a shot, before its input arrives") {
+  Game game;
+  Player player(game.store);
+  REQUIRE(player.joined());
+
+  player.Input(0);
+  player.Fire(0);
+  player.Fire(2);
+  REQUIRE(WaitUntil([&] { return player.shots().size() >= 2; }));
+  player.Input(2);
+
+  const auto shots = player.shots();
+  CHECK(shots[0].slot == 0);
+  CHECK(shots[1].slot == 2);
+}
+
+TEST_CASE("TickLoop does not refill magazines when the loadout changes") {
+  Game game;
+  Player player(game.store);
+  REQUIRE(player.joined());
+  player.Input(0);
+  const int base = player.ammo();
+  REQUIRE(base > 0);
+
+  // The client sends its loadout just after it spawns, and still gets the full larger magazine.
+  player.Loadout(kLoadoutExtendedMag);
+  REQUIRE(WaitUntil([&] { return player.loadout() == kLoadoutExtendedMag; }));
+  const int extended = player.ammo();
+  CHECK(extended > base);
+
+  player.Fire(0);
+  REQUIRE(WaitUntil([&] { return player.ammo() == extended - 1; }));
+  player.Loadout(0);
+  REQUIRE(WaitUntil([&] { return player.loadout() == 0; }));
+  CHECK(player.ammo() == base);
+  player.Loadout(kLoadoutExtendedMag);
+  REQUIRE(WaitUntil([&] { return player.loadout() == kLoadoutExtendedMag; }));
+  CHECK(player.ammo() == base);
+}
+
+TEST_CASE("TickLoop does not confirm hits on the shooter") {
+  Game game;
+  Player player(game.store);
+  REQUIRE(player.joined());
+
+  player.Fire(kRocketLauncherSlot, -1.0);
+  REQUIRE(WaitUntil([&] { return player.health() < 100.0; }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  CHECK(player.hit_confirms() == 0);
+}
+
+TEST_CASE("TickLoop ignores client debug flags unless shot logging is enabled") {
+  if (std::getenv("AFPS_LOG_SHOTS")) {
+    MESSAGE("skipped: AFPS_LOG_SHOTS is set");
+    return;
+  }
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("afps_shot_log_test_" + std::to_string(std::random_device{}()) + ".log");
+  setenv("AFPS_SHOT_LOG_PATH", path.string().c_str(), 1);
+  {
+    Game game;
+    Player player(game.store);
+    REQUIRE(player.joined());
+    player.Input(0, true);
+    player.Fire(0, 1.0, true);
+    REQUIRE(WaitUntil([&] { return !player.shots().empty(); }));
+  }
+  unsetenv("AFPS_SHOT_LOG_PATH");
+  CHECK_FALSE(std::filesystem::exists(path));
+  std::filesystem::remove(path);
+}

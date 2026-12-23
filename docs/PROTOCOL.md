@@ -216,7 +216,7 @@ Deltas include a `mask` describing which fields are present.
 ### GameEvent (server → client, unreliable)
 
 Examples:
-- `HitConfirmed`
+- `HitConfirmed` (`damage` is the health actually removed, after shields; not sent for damage to yourself)
 - `ShotTrace` (hitscan impact/tracer metadata)
 - `ProjectileSpawn`
 - `ProjectileRemove`

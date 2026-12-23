@@ -948,6 +948,7 @@ void TickLoop::Step() {
   struct FireEvent {
     std::string connection_id;
     FireWeaponRequest request;
+    double waited = 0.0; // seconds held back by the weapon switch lockout
   };
   std::vector<FireEvent> fire_events;
   struct ShockwaveEvent {
@@ -974,6 +975,17 @@ void TickLoop::Step() {
     if (iter != fx_events.end()) {
       iter->second.push_back(event);
     }
+  };
+  auto emit_hit_confirmed = [&](const std::string &attacker_id, const std::string &target_id,
+                                const afps::combat::DamageResult &dealt) {
+    if (attacker_id == target_id) {
+      return; // splash damage to yourself is not a hit
+    }
+    HitConfirmedFx hit;
+    hit.target_id = target_id;
+    hit.damage = dealt.applied;
+    hit.killed = dealt.killed;
+    emit_fx_to(attacker_id, hit);
   };
   auto emit_reliable_decal_to = [&](const std::string &connection_id, const FxEventData &event) {
     auto iter = reliable_decal_events.find(connection_id);
@@ -1155,6 +1167,9 @@ void TickLoop::Step() {
       state.slots[i].heat = 0.0;
       state.slots[i].overheat_timer = 0.0;
     }
+    state.fired_since_spawn = false;
+    state.switch_lockout = {};
+    state.delayed_shot.reset();
     // shot_seq keeps counting across respawns: clients drop repeated shooter/shot_seq pairs.
   };
 
@@ -1201,6 +1216,13 @@ void TickLoop::Step() {
     }
   }
 
+  for (auto &entry : weapon_states_) {
+    if (entry.second.delayed_shot) {
+      fire_events.push_back(
+          {entry.first, entry.second.delayed_shot->request, entry.second.delayed_shot->waited});
+      entry.second.delayed_shot.reset();
+    }
+  }
   auto fire_batches = store_.DrainAllFireRequests();
   for (const auto &batch : fire_batches) {
     for (const auto &request : batch.requests) {
@@ -1231,17 +1253,9 @@ void TickLoop::Step() {
         slot_state.ammo_in_mag = 0;
         continue;
       }
-      const int base_max = std::max(0, weapon->max_ammo_in_mag);
-      const int next_max = resolve_max_ammo(weapon, next_bits);
-      if (next_max <= 0) {
-        slot_state.ammo_in_mag = 0;
-        continue;
-      }
-      if (next_max > base_max && slot_state.ammo_in_mag >= base_max) {
-        slot_state.ammo_in_mag = next_max;
-      } else {
-        slot_state.ammo_in_mag = std::min(slot_state.ammo_in_mag, next_max);
-      }
+      slot_state.ammo_in_mag = afps::combat::MagazineAfterLoadoutChange(
+          slot_state.ammo_in_mag, resolve_max_ammo(weapon, next_bits),
+          weapon_state.fired_since_spawn);
     }
   }
 
@@ -1393,6 +1407,7 @@ void TickLoop::Step() {
   for (auto &entry : weapon_states_) {
     const uint32_t loadout_bits = resolve_loadout_bits(entry.first);
     auto &state = entry.second;
+    afps::combat::UpdateSwitchLockout(state.switch_lockout, dt);
     for (size_t i = 0; i < state.slots.size(); ++i) {
       auto &slot_state = state.slots[i];
       if (slot_state.cooldown > 0.0) {
@@ -1468,21 +1483,17 @@ void TickLoop::Step() {
         if (std::isfinite(hit.impulse.z)) {
           target_state_iter->second.vel_z += hit.impulse.z;
         }
-        bool killed = false;
+        afps::combat::DamageResult dealt;
         if (hit.damage > 0.0) {
           const bool shield_active = target_state_iter->second.shield_active;
           const bool shield_facing =
               shield_active ? resolve_shield_facing(hit.target_id, event.origin) : true;
-          killed = afps::combat::ApplyDamageWithShield(target_combat_iter->second, attacker,
-                                                       hit.damage, shield_active && shield_facing,
-                                                       sim_config_.shield_damage_multiplier);
-          HitConfirmedFx hit_event;
-          hit_event.target_id = hit.target_id;
-          hit_event.damage = hit.damage;
-          hit_event.killed = killed;
-          emit_fx_to(event.connection_id, hit_event);
+          dealt = afps::combat::DealDamage(target_combat_iter->second, attacker, hit.damage,
+                                           shield_active && shield_facing,
+                                           sim_config_.shield_damage_multiplier);
+          emit_hit_confirmed(event.connection_id, hit.target_id, dealt);
         }
-        if (killed) {
+        if (dealt.killed) {
           emit_kill_feed_all(event.connection_id, hit.target_id);
           target_state_iter->second.vel_x = 0.0;
           target_state_iter->second.vel_y = 0.0;
@@ -1563,6 +1574,19 @@ void TickLoop::Step() {
     if (slot_state.overheat_timer > 0.0) {
       continue;
     }
+    auto &weapon_state = weapon_state_iter->second;
+    if (!afps::combat::CanFireFromSlot(weapon_state.switch_lockout, active_slot)) {
+      // Hold the shot instead of dropping it: the client has already counted it as fired. Only one
+      // is held, for the weapon selected last.
+      auto &delayed = weapon_state.delayed_shot;
+      if (!delayed || delayed->request.weapon_slot != event.request.weapon_slot) {
+        delayed = DelayedShot{event.request, event.waited + dt};
+      }
+      continue;
+    }
+    afps::combat::StartSwitchLockout(weapon_state.switch_lockout, active_slot);
+    weapon_state.delayed_shot.reset();
+    weapon_state.fired_since_spawn = true;
 
     weapon_state_iter->second.shot_seq += 1;
     const int shot_seq = weapon_state_iter->second.shot_seq;
@@ -1582,7 +1606,9 @@ void TickLoop::Step() {
     const auto shot_dir = ApplySpread(dir, spread_deg, spread_seed);
     const auto shot_view = ViewFromDirection(shot_dir);
     OctEncoded16 dir_oct = EncodeOct16(shot_dir.x, shot_dir.y, shot_dir.z);
-    const double weapon_cooldown = weapon->cooldown_seconds;
+    // The cooldown runs from when the shot was requested, so a delayed shot does not also delay the
+    // next one.
+    const double weapon_cooldown = std::max(0.0, weapon->cooldown_seconds - event.waited);
 
     if (slot_state.ammo_in_mag <= 0) {
       afps::combat::StartFireCooldown(slot_state.cooldown, weapon_cooldown);
@@ -1784,7 +1810,7 @@ void TickLoop::Step() {
 
       if (hit_kind == HitKind::Player) {
         auto target_iter = combat_states_.find(hit_target);
-        bool killed = false;
+        afps::combat::DamageResult dealt;
         bool shield_active = false;
         bool shield_facing = true;
         if (target_iter != combat_states_.end()) {
@@ -1795,10 +1821,10 @@ void TickLoop::Step() {
           if (shield_active) {
             shield_facing = resolve_shield_facing(hit_target, muzzle);
           }
-          killed = afps::combat::ApplyDamageWithShield(
+          dealt = afps::combat::DealDamage(
               target_iter->second, &shooter_iter->second, weapon->damage,
               shield_active && shield_facing, sim_config_.shield_damage_multiplier);
-          if (killed) {
+          if (dealt.killed) {
             emit_kill_feed_all(event.connection_id, hit_target);
             auto &target_state = players_[hit_target];
             target_state.vel_x = 0.0;
@@ -1811,11 +1837,7 @@ void TickLoop::Step() {
         if (shield_active && shield_facing) {
           surface_type = SurfaceType::Energy;
         }
-        HitConfirmedFx confirmed;
-        confirmed.target_id = hit_target;
-        confirmed.damage = weapon->damage;
-        confirmed.killed = killed;
-        emit_fx_to(event.connection_id, confirmed);
+        emit_hit_confirmed(event.connection_id, hit_target, dealt);
       }
 
       if (max_range > 0.0) {
@@ -2051,15 +2073,11 @@ void TickLoop::Step() {
           if (shield_active) {
             shield_facing = resolve_shield_facing(hit.target_id, impact.position);
           }
-          const bool killed = afps::combat::ApplyDamageWithShield(
+          const auto dealt = afps::combat::DealDamage(
               target_iter->second, attacker, hit.damage, shield_active && shield_facing,
               sim_config_.shield_damage_multiplier);
-          HitConfirmedFx hit_event;
-          hit_event.target_id = hit.target_id;
-          hit_event.damage = hit.damage;
-          hit_event.killed = killed;
-          emit_fx_to(projectile.owner_id, hit_event);
-          if (killed) {
+          emit_hit_confirmed(projectile.owner_id, hit.target_id, dealt);
+          if (dealt.killed) {
             emit_kill_feed_all(projectile.owner_id, hit.target_id);
             auto &target_state = players_[hit.target_id];
             target_state.vel_x = 0.0;

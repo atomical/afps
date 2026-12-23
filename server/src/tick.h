@@ -27,6 +27,7 @@ private:
 #ifdef AFPS_ENABLE_WEBRTC
 #include <atomic>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -60,9 +61,18 @@ private:
     double overheat_timer = 0.0;
   };
 
+  // A shot fired right after a weapon switch, held until the switch lockout ends.
+  struct DelayedShot {
+    FireWeaponRequest request;
+    double waited = 0.0;
+  };
+
   struct PlayerWeaponState {
     std::vector<WeaponSlotState> slots;
     int shot_seq = 0;
+    bool fired_since_spawn = false;
+    afps::combat::WeaponSwitchLockout switch_lockout;
+    std::optional<DelayedShot> delayed_shot;
   };
 
   struct PickupState {

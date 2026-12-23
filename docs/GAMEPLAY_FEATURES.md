@@ -114,6 +114,8 @@ Sources: `shared/sim/sim.h`, `server/src/tick.cpp`, `client/src/ui/hud.ts`, `cli
 - Server-authoritative combat with lag-compensated hitscan and server-simulated projectiles.
 - Hitscan uses dual-trace corner handling on server (eye intent + muzzle obstruction + near-muzzle grace retrace) to reduce false close-corner world blocks.
 - Weapon fire emits FX events used by clients for muzzle flash, tracer, impacts, decals, and casing ejection.
+- Shots from two different weapons are at least `0.1s` apart. A shot fired sooner after a switch is delayed until then, not lost. Firing one weapon is unaffected.
+- Changing the loadout fills the magazine to its new size only before the first shot after spawning. Later, the larger magazine applies from the next reload.
 - ADS changes local input sensitivity and affects weapon behavior/pose.
 - Projectile explosions support large grenade impact visuals.
 - Walls block explosion damage. A player takes damage if their feet, center, or eyes are exposed to the blast.
