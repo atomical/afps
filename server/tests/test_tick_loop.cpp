@@ -2,6 +2,7 @@
 
 #include "signaling.h"
 #include "tick.h"
+#include "tick_probe.h"
 
 #include <algorithm>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -783,4 +785,39 @@ TEST_CASE("TickLoop does not let a client claim to be a bot") {
   REQUIRE(impostor.joined());
   CHECK(impostor.id() != bot_id);
   CHECK(impostor.deaths() == 0);
+}
+
+// Not a test: the numbers in docs/GAMEPLAY_FEATURES.md, with somebody there to send everything to.
+TEST_CASE("Bot report: tick time with one person connected" * doctest::skip()) {
+  const std::vector<int> counts = {0, 3, 7, 15};
+  std::vector<std::unique_ptr<Game>> games;
+  std::vector<std::unique_ptr<Player>> players;
+  std::vector<std::vector<double>> times(counts.size());
+  for (int count : counts) {
+    afps::bots::Config bots;
+    bots.fill = count + 1;
+    bots.seed = 7;
+    games.push_back(std::make_unique<Game>(afps::match::Config{}, bots));
+    players.push_back(std::make_unique<Player>(games.back()->store));
+    REQUIRE(players.back()->joined());
+    games.back()->loop.Stop();
+  }
+  auto next = std::chrono::steady_clock::now();
+  for (int i = 0; i < 40 * kTickRate; ++i) {
+    for (size_t game = 0; game < games.size(); ++game) {
+      players[game]->Input(0);
+      const double start = tick_probe::CpuMicroseconds();
+      TickLoopProbe{games[game]->loop}.Step();
+      times[game].push_back(tick_probe::CpuMicroseconds() - start);
+    }
+    next += std::chrono::microseconds(1000000 / kTickRate);
+    std::this_thread::sleep_until(next);
+  }
+  for (size_t game = 0; game < games.size(); ++game) {
+    using tick_probe::Quantile;
+    CHECK(TickLoopProbe{games[game]->loop}.players().size() == static_cast<size_t>(counts[game]) + 1);
+    std::cout << counts[game] << " bots and a person: median " << Quantile(times[game], 0.5)
+              << " us, p99 " << Quantile(times[game], 0.99) << " us, longest "
+              << Quantile(times[game], 1.0) << " us\n";
+  }
 }

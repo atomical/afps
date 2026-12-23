@@ -249,6 +249,7 @@ Quantization notes:
 ### PlayerProfile (server → client, reliable)
 
 - `clientId`, `displayName`, `characterId`, `team`
+- Also sent for bots, whose IDs start with `bot:`: to everyone when a bot joins, and to each new connection.
 
 ### MatchState (server → client, reliable)
 

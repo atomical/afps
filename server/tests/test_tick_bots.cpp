@@ -3,10 +3,10 @@
 
 #include "signaling.h"
 #include "tick.h"
+#include "tick_probe.h"
 
 #include <algorithm>
 #include <cmath>
-#include <ctime>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -15,30 +15,10 @@
 #include <string>
 #include <vector>
 
-struct TickLoopProbe {
-  TickLoop &loop;
-
-  void Step() const { loop.Step(); }
-  int tick() const { return loop.server_tick_; }
-  const auto &players() const { return loop.players_; }
-  const auto &world() const { return loop.collision_world_; }
-  const auto &config() const { return loop.sim_config_; }
-  const auto &bots() const { return *loop.bots_; }
-  const auto &pickups() const { return loop.pickups_; }
-  const auto &weapon_config() const { return loop.weapon_config_; }
-  auto &combat() const { return loop.combat_states_; }
-  const auto &inputs() const { return loop.last_inputs_; }
-  int shots(const std::string &id) const { return loop.weapon_states_.at(id).shot_seq; }
-  const auto &weapon(const std::string &id) const { return loop.weapon_states_.at(id); }
-  void SeedSpawns(uint32_t seed) const { loop.spawn_rng_.seed(seed); }
-  size_t snapshots_sent() const { return loop.snapshot_count_; }
-  size_t tracked_receivers() const {
-    return loop.snapshot_acks_.size() + loop.match_state_sent_.size() +
-           loop.pickup_sync_sent_.size();
-  }
-};
-
 namespace {
+using tick_probe::CpuMicroseconds;
+using tick_probe::Quantile;
+
 constexpr int kTickRate = 60;
 
 using afps::bots::Difficulty;
@@ -76,21 +56,6 @@ struct BotGame {
   SignalingStore store{SignalingConfig{}};
   std::unique_ptr<TickLoop> loop;
 };
-
-double Quantile(std::vector<double> values, double share) {
-  if (values.empty()) {
-    return 0.0;
-  }
-  std::sort(values.begin(), values.end());
-  return values[static_cast<size_t>(share * static_cast<double>(values.size() - 1))];
-}
-
-// Of this thread only: wall time says more about the other programs on the machine.
-double CpuMicroseconds() {
-  timespec now{};
-  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
-  return static_cast<double>(now.tv_sec) * 1e6 + static_cast<double>(now.tv_nsec) / 1e3;
-}
 
 struct FightReport {
   int shots = 0;
@@ -211,7 +176,7 @@ FightReport Watch(const BotGame &game, int seconds) {
 }
 } // namespace
 
-// Not a test: prints the numbers in docs/BOTS.md. Run with
+// Not a test: prints the numbers in docs/GAMEPLAY_FEATURES.md. Run with
 // afps_server_tests --no-skip -tc="Bot report*".
 TEST_CASE("Bot report: accuracy, speed and reactions by difficulty" * doctest::skip()) {
   for (const auto &[name, difficulty] : {std::pair{"easy", Difficulty::Easy},
