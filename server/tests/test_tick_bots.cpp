@@ -260,6 +260,15 @@ TEST_CASE("Bots get around every map, pick things up and shoot only at what they
   CHECK(taken.size() == 2);
 }
 
+TEST_CASE("Bots with nobody to fight keep moving instead of circling a corner") {
+  double longest = 0.0;
+  for (uint32_t seed = 1; seed <= 40; ++seed) {
+    longest = std::max(longest, Watch(BotGame(1, seed), 60).longest_pause);
+  }
+  MESSAGE("longest time within a metre: ", longest, " s");
+  CHECK(longest < 1.0);
+}
+
 TEST_CASE("Bots play matches to the end and carry on after the reset") {
   afps::match::Config match;
   match.mode = afps::match::Mode::FreeForAll;
