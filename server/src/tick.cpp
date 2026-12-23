@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <type_traits>
 #include <unordered_set>
@@ -700,7 +701,8 @@ void LogSpawnState(const std::string &connection_id, const afps::sim::PlayerStat
 
 TickLoop::TickLoop(SignalingStore &store, int tick_rate, int snapshot_keyframe_interval,
                    uint32_t map_seed, const afps::world::MapWorldOptions &map_options,
-                   const afps::match::Config &match_config)
+                   const afps::match::Config &match_config,
+                   const afps::bots::Config &bot_config)
     : store_(store), accumulator_(tick_rate), match_(match_config, tick_rate),
       snapshot_keyframe_interval_(snapshot_keyframe_interval), map_seed_(map_seed),
       map_options_(map_options) {
@@ -754,6 +756,9 @@ TickLoop::TickLoop(SignalingStore &store, int tick_rate, int snapshot_keyframe_i
   for (const auto &pickup : generated.pickups) {
     pickups_.push_back({pickup, true, -1});
   }
+  bots_ = std::make_unique<afps::bots::Bots>(bot_config, collision_world_, sim_config_,
+                                             walkable_area_, weapon_config_,
+                                             accumulator_.tick_rate());
 }
 
 TickLoop::~TickLoop() {
@@ -833,7 +838,9 @@ void TickLoop::Run() {
 void TickLoop::Step() {
   server_tick_ += 1;
 
-  const auto active_ids = store_.ReadyConnectionIds();
+  // Everyone playing. Only connection_ids can be sent anything: the rest are bots.
+  const auto connection_ids = store_.ReadyConnectionIds();
+  const auto active_ids = AddBots(connection_ids);
   std::unordered_set<std::string> active_set(active_ids.begin(), active_ids.end());
   auto prune = [&active_set](auto &map) {
     for (auto iter = map.begin(); iter != map.end();) {
@@ -886,7 +893,7 @@ void TickLoop::Step() {
   fx_events.reserve(active_ids.size());
   std::unordered_map<std::string, std::vector<FxEventData>> reliable_decal_events;
   reliable_decal_events.reserve(active_ids.size());
-  for (const auto &connection_id : active_ids) {
+  for (const auto &connection_id : connection_ids) {
     fx_events.emplace(connection_id, std::vector<FxEventData>{});
     reliable_decal_events.emplace(connection_id, std::vector<FxEventData>{});
   }
@@ -951,7 +958,8 @@ void TickLoop::Step() {
     return fx;
   };
 
-  for (const auto &connection_id : active_ids) {
+  SendBotProfiles(connection_ids);
+  for (const auto &connection_id : connection_ids) {
     if (pickup_sync_sent_.find(connection_id) != pickup_sync_sent_.end()) {
       continue;
     }
@@ -1126,6 +1134,7 @@ void TickLoop::Step() {
   }
 
   auto batches = store_.DrainAllInputs();
+  ThinkBots(batches);
   for (const auto &batch : batches) {
     ++batch_count_;
     input_count_ += batch.inputs.size();
@@ -1150,7 +1159,10 @@ void TickLoop::Step() {
     }
   }
 
-  for (auto &batch : store_.DrainAllFireRequests()) {
+  auto fire_batches = store_.DrainAllFireRequests();
+  std::move(bot_fires_.begin(), bot_fires_.end(), std::back_inserter(fire_batches));
+  bot_fires_.clear();
+  for (auto &batch : fire_batches) {
     const auto ack_iter = snapshot_acks_.find(batch.connection_id);
     for (auto &request : batch.requests) {
       const auto seen_tick = ack_iter == snapshot_acks_.end()
@@ -1821,7 +1833,7 @@ void TickLoop::Step() {
         trace.hit_pos_z_q = QuantizeI16(hit_position.z, kShotTracePositionStepMeters);
 
         const double cull_sq = kTraceCullDistanceMeters * kTraceCullDistanceMeters;
-        for (const auto &recipient_id : active_ids) {
+        for (const auto &recipient_id : connection_ids) {
           auto recipient_state_iter = players_.find(recipient_id);
           if (recipient_state_iter == players_.end()) {
             continue;
@@ -2168,7 +2180,7 @@ void TickLoop::Step() {
       entry.second.delayed_shot.reset();
     }
   }
-  SendMatchState(active_ids);
+  SendMatchState(connection_ids);
 
   auto fx_priority = [](const FxEventData &event) {
     return std::visit(
@@ -2208,7 +2220,7 @@ void TickLoop::Step() {
         event);
   };
 
-  for (const auto &recipient_id : active_ids) {
+  for (const auto &recipient_id : connection_ids) {
     auto iter = fx_events.find(recipient_id);
     if (iter == fx_events.end() || iter->second.empty()) {
       continue;
@@ -2241,7 +2253,7 @@ void TickLoop::Step() {
   }
 
   constexpr size_t kMaxReliableDecalEventsPerMessage = 24;
-  for (const auto &recipient_id : active_ids) {
+  for (const auto &recipient_id : connection_ids) {
     auto iter = reliable_decal_events.find(recipient_id);
     if (iter == reliable_decal_events.end() || iter->second.empty()) {
       continue;
@@ -2360,7 +2372,7 @@ void TickLoop::Step() {
                               (sequence % snapshot_keyframe_interval_ == 0);
 
       if (needs_full) {
-        for (const auto &recipient_id : active_ids) {
+        for (const auto &recipient_id : connection_ids) {
           const uint32_t msg_seq = store_.NextServerMessageSeq(recipient_id);
           const auto payload =
               BuildStateSnapshot(snapshot, msg_seq, store_.LastClientMessageSeq(recipient_id));
@@ -2450,7 +2462,7 @@ void TickLoop::Step() {
         delta.loadout_bits = snapshot.loadout_bits;
       }
 
-      for (const auto &recipient_id : active_ids) {
+      for (const auto &recipient_id : connection_ids) {
         const uint32_t msg_seq = store_.NextServerMessageSeq(recipient_id);
         const auto payload =
             BuildStateSnapshotDelta(delta, msg_seq, store_.LastClientMessageSeq(recipient_id));
@@ -2478,7 +2490,7 @@ void TickLoop::KeepDepartedScores(const std::unordered_set<std::string> &active)
 }
 
 void TickLoop::RestoreScore(const std::string &connection_id) {
-  const auto &identity = identities_[connection_id] = store_.Identity(connection_id);
+  const auto &identity = identities_[connection_id] = IdentityOf(connection_id);
   if (!match_.KeepsScores() || identity.resume_nonce.empty()) {
     return;
   }

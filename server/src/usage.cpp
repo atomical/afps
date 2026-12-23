@@ -29,6 +29,8 @@ std::string UsageText(const char *argv0) {
   out << "  --match-time-limit <seconds> Length of a match (default 300, 0=no limit)\n";
   out << "  --match-warmup <seconds> Countdown before a match (default 10)\n";
   out << "  --match-results <seconds> How long the results are shown (default 12)\n";
+  out << "  --bots <n>      Bots fill the game up to n players while anyone is there (default 4, 0=none)\n";
+  out << "  --bot-difficulty <easy|normal|hard> How well bots play (default normal)\n";
   out << "  --http          Disable TLS (local development only)\n";
   out << "  -h, --help      Show this help text\n";
   return out.str();

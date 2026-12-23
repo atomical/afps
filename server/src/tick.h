@@ -27,6 +27,7 @@ private:
 #ifdef AFPS_ENABLE_WEBRTC
 #include <atomic>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string>
@@ -34,6 +35,7 @@ private:
 #include <unordered_map>
 #include <vector>
 
+#include "bots.h"
 #include "combat.h"
 #include "input_queue.h"
 #include "map_world.h"
@@ -51,7 +53,8 @@ public:
            int snapshot_keyframe_interval,
            uint32_t map_seed = 0,
            const afps::world::MapWorldOptions &map_options = {},
-           const afps::match::Config &match_config = {});
+           const afps::match::Config &match_config = {},
+           const afps::bots::Config &bot_config = {});
   ~TickLoop();
 
   void Start();
@@ -61,6 +64,8 @@ public:
   const afps::match::Match &match() const { return match_; }
 
 private:
+  friend struct TickLoopProbe; // tests drive and inspect ticks directly
+
   struct WeaponSlotState {
     int ammo_in_mag = 0;
     double cooldown = 0.0;
@@ -110,6 +115,11 @@ private:
   void KeepDepartedScores(const std::unordered_set<std::string> &active);
   void RestoreScore(const std::string &connection_id);
   void SendMatchState(const std::vector<std::string> &active_ids);
+  // Bots, in tick_bots.cpp. Everyone in the game is the connections followed by the bots.
+  std::vector<std::string> AddBots(const std::vector<std::string> &connection_ids);
+  PlayerIdentity IdentityOf(const std::string &id) const;
+  void SendBotProfiles(const std::vector<std::string> &connection_ids);
+  void ThinkBots(std::vector<InputBatch> &inputs);
   // Used for the first join and every respawn.
   afps::sim::PlayerState MakeSpawnState(const std::string &connection_id);
 
@@ -145,6 +155,10 @@ private:
   };
   // Scores of players who left this match, by connection nonce, in case they reconnect.
   std::unordered_map<std::string, KeptScore> departed_scores_;
+  std::unique_ptr<afps::bots::Bots> bots_;
+  std::vector<FireRequestBatch> bot_fires_; // decided this tick
+  std::unordered_map<std::string, int> bot_profiles_sent_; // newest bot number sent to a connection
+  std::unordered_map<std::string, int> heard_shots_;       // shot_seq bots have heard up to
   int next_projectile_id_ = 1;
   uint32_t map_seed_ = 0;
   afps::world::MapWorldOptions map_options_{};

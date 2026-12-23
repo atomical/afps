@@ -43,6 +43,8 @@ FetchContent_MakeAvailable(rapidcheck)
 
 set(AFPS_SERVER_SOURCES
   src/auth.cpp
+  src/bot_nav.cpp
+  src/bots.cpp
   src/character_manifest.cpp
   src/combat.cpp
   src/config.cpp
@@ -55,6 +57,7 @@ set(AFPS_SERVER_SOURCES
   src/rate_limiter.cpp
   src/security_headers.cpp
   src/tick.cpp
+  src/tick_bots.cpp
   src/weapon_config.cpp
   src/world_collision_mesh.cpp
   src/world_hit.cpp
@@ -116,6 +119,7 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/CTestCustom.cmake
 set(AFPS_SERVER_TEST_SOURCES
   tests/main.cpp
   tests/test_auth.cpp
+  tests/test_bots.cpp
   tests/test_combat.cpp
   tests/test_config.cpp
   tests/test_health.cpp
@@ -140,6 +144,7 @@ if (AFPS_ENABLE_WEBRTC)
     tests/test_rtc_echo.cpp
     tests/test_signaling.cpp
     tests/test_signaling_json.cpp
+    tests/test_tick_bots.cpp
     tests/test_tick_loop.cpp
   )
 endif()

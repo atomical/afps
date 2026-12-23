@@ -240,3 +240,27 @@ TEST_CASE("ValidateConfig rejects matches that could never end") {
   config.match_time_limit_seconds = 100000000;
   CHECK(ValidateConfig(config).size() == 1);
 }
+
+TEST_CASE("Bots fill up to four players by default and can be turned off") {
+  const auto defaults = BuildBotConfig(ServerConfig{});
+  CHECK(defaults.fill == 4);
+  CHECK(defaults.difficulty == afps::bots::Difficulty::Normal);
+
+  const char *args[] = {"server", "--bots", "0", "--bot-difficulty", "hard"};
+  const auto result = ParseArgs(5, args);
+  CHECK(result.errors.empty());
+  CHECK(BuildBotConfig(result.config).fill == 0);
+  CHECK(BuildBotConfig(result.config).difficulty == afps::bots::Difficulty::Hard);
+
+  ServerConfig config;
+  config.use_https = false;
+  config.auth_token = "secret";
+  CHECK(ValidateConfig(config).empty());
+  config.bots = 33;
+  CHECK(ValidateConfig(config).size() == 1);
+  config.bots = 0;
+  config.bot_difficulty = "impossible";
+  CHECK(ValidateConfig(config).size() == 1);
+  const char *negative[] = {"server", "--bots", "-1"};
+  CHECK(ParseArgs(3, negative).errors.size() == 1);
+}

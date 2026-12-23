@@ -574,9 +574,11 @@ int main(int argc, char **argv) {
   }
   SignalingStore signaling_store(signaling_config);
   afps::world::MapWorldOptions map_options = BuildMapOptions(parse.config);
+  afps::bots::Config bot_config = BuildBotConfig(parse.config);
+  bot_config.characters = signaling_config.allowed_character_ids;
   TickLoop tick_loop(signaling_store, kServerTickRate,
                      parse.config.snapshot_keyframe_interval, parse.config.map_seed, map_options,
-                     BuildMatchConfig(parse.config));
+                     BuildMatchConfig(parse.config), bot_config);
   tick_loop.Start();
 
   // Unknown tokens and ids are not counted, because the store rejects them cheaply and a bucket for
