@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 
 class TickAccumulator {
 public:
@@ -16,12 +17,18 @@ public:
   // Most ticks one Advance returns. After a longer stall the rest are dropped, because running them
   // all would only delay the server further.
   int max_catch_up_ticks() const;
+  // What the last Advance that returned ticks saw: how late it was for the first of them, and how
+  // many ticks it gave up on.
+  Clock::duration last_delay() const { return last_delay_; }
+  int64_t last_dropped() const { return last_dropped_; }
 
 private:
   int tick_rate_ = 1;
   Clock::duration tick_duration_{};
   Clock::time_point next_tick_time_{};
   bool initialized_ = false;
+  Clock::duration last_delay_{};
+  int64_t last_dropped_ = 0;
 };
 
 #ifdef AFPS_ENABLE_WEBRTC
@@ -93,6 +100,8 @@ private:
 
   void Run();
   void Step();
+  void RecordAdvance(int ticks);
+  void RecordInputQueues();
 
   SignalingStore &store_;
   TickAccumulator accumulator_;

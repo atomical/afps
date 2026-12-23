@@ -45,6 +45,7 @@ JsonParseAnswerResult ParseAnswerRequest(const std::string &body);
 JsonParseCandidateResult ParseCandidateRequest(const std::string &body);
 
 std::string BuildSessionResponse(const SessionInfo &session);
+std::string BuildJoinTokenResponse(const std::string &token, const std::string &expires_at);
 std::string BuildConnectResponse(const ConnectionOffer &offer);
 std::string BuildCandidatesResponse(const std::vector<IceCandidate> &candidates);
 std::string BuildOkResponse();

@@ -137,6 +137,13 @@ std::string BuildSessionResponse(const SessionInfo &session) {
   return payload.dump();
 }
 
+std::string BuildJoinTokenResponse(const std::string &token, const std::string &expires_at) {
+  nlohmann::json payload;
+  payload["joinToken"] = token;
+  payload["expiresAt"] = expires_at;
+  return payload.dump();
+}
+
 std::string BuildConnectResponse(const ConnectionOffer &offer) {
   nlohmann::json payload;
   payload["connectionId"] = offer.connection_id;

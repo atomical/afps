@@ -5,6 +5,9 @@
 #include <string>
 
 namespace {
+// Tokens are public, so a short secret could be guessed from one of them.
+constexpr size_t kMinJoinSecretBytes = 16;
+
 int ParsePort(const std::string &value, std::vector<std::string> &errors) {
   try {
     size_t idx = 0;
@@ -188,12 +191,61 @@ ParseResult ParseArgs(int argc, const char *const *argv) {
           result.config.handshake_timeout_seconds = seconds;
         }
       }
+    } else if (arg == "--max-players") {
+      auto value = require_value("--max-players");
+      if (!value.empty()) {
+        const int limit = ParseNonNegativeInt(value, "max players", result.errors);
+        if (limit >= 0) {
+          result.config.max_players = limit;
+        }
+      }
+    } else if (arg == "--join-secret") {
+      result.config.join_secret = require_value("--join-secret");
+    } else if (arg == "--join-token-ttl") {
+      auto value = require_value("--join-token-ttl");
+      if (!value.empty()) {
+        const int ttl = ParseNonNegativeInt(value, "join token ttl", result.errors);
+        if (ttl >= 0) {
+          result.config.join_token_ttl_seconds = ttl;
+        }
+      }
+    } else if (arg == "--public-join") {
+      result.config.public_join = true;
+    } else if (arg == "--metrics-token") {
+      result.config.metrics_token = require_value("--metrics-token");
+    } else if (arg == "--udp-ports") {
+      auto value = require_value("--udp-ports");
+      if (!value.empty()) {
+        const size_t dash = value.find('-');
+        const int begin = ParsePort(value.substr(0, dash), result.errors);
+        const int end = dash == std::string::npos
+                            ? begin
+                            : ParsePort(value.substr(dash + 1), result.errors);
+        if (begin > 0 && end > 0) {
+          result.config.udp_port_begin = begin;
+          result.config.udp_port_end = end;
+        }
+      }
     } else {
       result.errors.push_back("Unknown argument: " + arg);
     }
   }
 
   return result;
+}
+
+void ApplySecretsFromEnvironment(ServerConfig &config,
+                                 const std::function<const char *(const char *)> &getenv) {
+  const auto fill = [&getenv](std::string &target, const char *name) {
+    const char *value = target.empty() ? getenv(name) : nullptr;
+    if (value) {
+      target = value;
+    }
+  };
+  fill(config.auth_token, "AFPS_AUTH_TOKEN");
+  fill(config.join_secret, "AFPS_JOIN_SECRET");
+  fill(config.metrics_token, "AFPS_METRICS_TOKEN");
+  fill(config.turn_secret, "AFPS_TURN_SECRET");
 }
 
 std::vector<std::string> ValidateConfig(const ServerConfig &config) {
@@ -208,7 +260,7 @@ std::vector<std::string> ValidateConfig(const ServerConfig &config) {
     }
   }
   if (runtime_mode && config.auth_token.empty()) {
-    errors.push_back("Missing --auth-token value");
+    errors.push_back("Missing --auth-token value (or AFPS_AUTH_TOKEN)");
   }
   if (config.snapshot_keyframe_interval < 0) {
     errors.push_back("Snapshot keyframe interval must be >= 0");
@@ -218,6 +270,18 @@ std::vector<std::string> ValidateConfig(const ServerConfig &config) {
   }
   if (config.handshake_timeout_seconds <= 0) {
     errors.push_back("Handshake timeout must be > 0");
+  }
+  if (config.join_token_ttl_seconds <= 0) {
+    errors.push_back("Join token TTL must be > 0");
+  }
+  if (!config.join_secret.empty() && config.join_secret.size() < kMinJoinSecretBytes) {
+    errors.push_back("Join secret must have at least 16 characters");
+  }
+  if (config.udp_port_begin > config.udp_port_end) {
+    errors.push_back("--udp-ports must be <first>-<last>");
+  } else if (config.udp_port_begin > 0 && config.max_players > 0 &&
+             config.udp_port_end - config.udp_port_begin + 1 < config.max_players) {
+    errors.push_back("--udp-ports needs at least one port per player");
   }
   if (!config.turn_secret.empty() && config.turn_ttl_seconds <= 0) {
     errors.push_back("TURN TTL must be > 0 when --turn-secret is set");

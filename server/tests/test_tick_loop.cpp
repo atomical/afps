@@ -3,6 +3,7 @@
 #include "signaling.h"
 #include "tick.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -189,6 +191,18 @@ public:
     return loadout_;
   }
 
+  struct SnapshotStats {
+    int messages = 0;
+    size_t largest_message = 0;
+    int deltas = 0;
+    int orphan_deltas = 0;           // their keyframe never arrived
+    std::map<int, std::vector<std::string>> players_by_tick;
+  };
+  SnapshotStats snapshot_stats() {
+    std::scoped_lock lock(mutex_);
+    return {snapshot_messages_, largest_snapshot_message_, deltas_, orphan_deltas_, seen_};
+  }
+
 private:
   static rtc::Configuration Config() {
     rtc::Configuration config;
@@ -218,15 +232,30 @@ private:
       return;
     }
     std::scoped_lock lock(mutex_);
-    if (envelope.header.msg_type == MessageType::StateSnapshot) {
-      const auto *snapshot = flatbuffers::GetRoot<fbs::StateSnapshot>(envelope.payload.data());
-      if (snapshot->client_id()->str() == id_) {
-        snapshots_ += 1;
-        health_ = snapshot->health();
-        ammo_ = snapshot->ammo_in_mag();
-        loadout_ = snapshot->loadout_bits();
-        speed_ = std::hypot(snapshot->vel_x(), snapshot->vel_y());
-        snapshot_seqs_[snapshot->server_tick()] = envelope.header.msg_seq;
+    if (envelope.header.msg_type == MessageType::SnapshotBatch) {
+      const auto *batch = flatbuffers::GetRoot<fbs::SnapshotBatch>(envelope.payload.data());
+      snapshot_messages_ += 1;
+      largest_snapshot_message_ = std::max(largest_snapshot_message_, bytes.size());
+      for (unsigned i = 0; batch->keyframes() && i < batch->keyframes()->size(); ++i) {
+        const auto *snapshot = batch->keyframes()->Get(i);
+        const std::string id = snapshot->client_id()->str();
+        keyframe_ticks_[id].insert(snapshot->server_tick());
+        seen_[snapshot->server_tick()].push_back(id);
+        if (id == id_) {
+          snapshots_ += 1;
+          health_ = snapshot->health();
+          ammo_ = snapshot->ammo_in_mag();
+          loadout_ = snapshot->loadout_bits();
+          speed_ = std::hypot(snapshot->vel_x(), snapshot->vel_y());
+          snapshot_seqs_[snapshot->server_tick()] = envelope.header.msg_seq;
+        }
+      }
+      for (unsigned i = 0; batch->deltas() && i < batch->deltas()->size(); ++i) {
+        const auto *delta = batch->deltas()->Get(i);
+        const std::string id = delta->client_id()->str();
+        seen_[delta->server_tick()].push_back(id);
+        deltas_ += 1;
+        orphan_deltas_ += keyframe_ticks_[id].count(delta->base_tick()) == 0 ? 1 : 0;
       }
     } else if (envelope.header.msg_type == MessageType::GameEvent) {
       const auto *batch = flatbuffers::GetRoot<fbs::GameEvent>(envelope.payload.data());
@@ -247,6 +276,12 @@ private:
   std::string id_;
   std::vector<Shot> shots_;
   int snapshots_ = 0;
+  int snapshot_messages_ = 0;
+  size_t largest_snapshot_message_ = 0;
+  int deltas_ = 0;
+  int orphan_deltas_ = 0;
+  std::map<std::string, std::set<int>> keyframe_ticks_;
+  std::map<int, std::vector<std::string>> seen_;
   int hit_confirms_ = 0;
   double health_ = 0.0;
   int ammo_ = 0;
@@ -261,7 +296,8 @@ private:
 };
 
 struct Game {
-  Game() : store(SignalingConfig{}), loop(store, kTickRate, 0) {
+  explicit Game(int keyframe_interval = 0)
+      : store(SignalingConfig{}), loop(store, kTickRate, keyframe_interval) {
     rtc::InitLogger(rtc::LogLevel::None);
     loop.Start();
   }
@@ -428,4 +464,53 @@ TEST_CASE("TickLoop aims a shot held for a weapon switch as it was fired") {
                std::hypot(held.x - first.x, held.y - first.y) < 0.2;
   }
   CHECK(unmoved >= 1);
+}
+
+TEST_CASE("TickLoop sends every player in few messages that fit in a packet") {
+  Game game(kSnapshotKeyframeInterval);
+  std::vector<std::unique_ptr<Player>> players;
+  for (int i = 0; i < 10; ++i) {
+    players.push_back(std::make_unique<Player>(game.store));
+    REQUIRE(players.back()->joined());
+  }
+  const int last_join_tick = players[0]->snapshot_stats().players_by_tick.rbegin()->first;
+  REQUIRE(WaitUntil([&] {
+    return players[0]->snapshot_stats().players_by_tick.rbegin()->first > last_join_tick + 90;
+  }));
+
+  const auto stats = players[0]->snapshot_stats();
+  CHECK(stats.largest_message <= kMaxSnapshotMessageBytes);
+  CHECK(stats.deltas > 0);
+  // Each delta builds on a keyframe that was sent before it.
+  CHECK(stats.orphan_deltas <= 9 * kSnapshotKeyframeInterval);
+  size_t complete = 0;
+  size_t ticks = 0;
+  for (auto [tick, ids] : stats.players_by_tick) {
+    if (tick <= last_join_tick) {
+      continue;
+    }
+    ++ticks;
+    std::sort(ids.begin(), ids.end());
+    CHECK(std::adjacent_find(ids.begin(), ids.end()) == ids.end());
+    complete += ids.size() == players.size() ? 1 : 0;
+  }
+  // The newest tick may still be arriving, and the loopback interface can drop a packet.
+  CHECK(complete + 3 >= ticks);
+  // Ten players used to take ten messages per snapshot tick.
+  CHECK(static_cast<size_t>(stats.messages) < stats.players_by_tick.size() * 3);
+}
+
+TEST_CASE("TickLoop reports its ticks and queues") {
+  Game game;
+  Player player(game.store);
+  REQUIRE(player.joined());
+  auto &metrics = game.store.tick_metrics();
+  const uint64_t run = metrics.run;
+  CHECK(WaitUntil([&] { return metrics.run >= run + 30; }));
+  CHECK(metrics.due == metrics.run + metrics.dropped);
+  CHECK(metrics.players == 1);
+  const auto duration = metrics.duration_seconds.Summarize();
+  CHECK(duration.count > 0);
+  CHECK(duration.max > 0.0);
+  CHECK(duration.p50 <= duration.max);
 }

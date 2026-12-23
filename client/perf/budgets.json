@@ -18,7 +18,8 @@
     "sampleFrames": 120
   },
   "snapshotBandwidth": {
-    "maxKbps": 40
+    "maxKbps": 40,
+    "maxKbpsFullServer": 400
   },
   "memoryLeak": {
     "maxDeltaMb": 25,

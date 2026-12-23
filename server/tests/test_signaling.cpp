@@ -151,6 +151,7 @@ public:
       const auto local = store_.DrainLocalCandidates(token_, id_);
       if (local.ok) {
         for (const auto &candidate : *local.value) {
+          server_candidates_.push_back(candidate.candidate);
           peer_.AddRemoteCandidate(rtc::Candidate(candidate.candidate, candidate.mid));
         }
       }
@@ -171,6 +172,7 @@ public:
 
   bool joined() const { return joined_; }
   const std::string &token() const { return token_; }
+  const std::vector<std::string> &server_candidates() const { return server_candidates_; }
   bool IsReady() {
     const auto ids = store_.ReadyConnectionIds();
     return std::find(ids.begin(), ids.end(), id_) != ids.end();
@@ -191,6 +193,7 @@ private:
   RtcEchoPeer peer_;
   std::string token_;
   std::string id_;
+  std::vector<std::string> server_candidates_;
   bool joined_ = false;
 };
 }  // namespace
@@ -1371,4 +1374,117 @@ TEST_CASE("The unreliable channel drops messages it cannot send in time") {
   CHECK(reliability->unordered);
   REQUIRE(reliability->maxPacketLifeTime.has_value());
   CHECK(*reliability->maxPacketLifeTime == std::chrono::milliseconds(100));
+}
+
+TEST_CASE("SignalingStore refuses players beyond the limit until one leaves") {
+  SignalingConfig config;
+  config.max_players = 1;
+  SignalingStore store(config);
+  // Starts joining while there is still room, and finishes after the last slot is gone.
+  const auto early_session = store.CreateSession();
+  const auto early = store.CreateConnection(early_session.token, std::chrono::milliseconds(2000));
+  REQUIRE(early.ok);
+
+  JoinedClient first(store);
+  REQUIRE(first.joined());
+
+  const auto session = store.CreateSession();
+  const auto refused = store.CreateConnection(session.token, std::chrono::milliseconds(2000));
+  CHECK_FALSE(refused.ok);
+  CHECK(refused.error == SignalingError::ServerFull);
+  CHECK(std::string(SignalingStore::ErrorCode(refused.error)) == "server_full");
+  CHECK(store.counters().joins_refused_full == 1);
+
+  RtcEchoPeer late(LoopbackConfig(), false);
+  std::mutex mutex;
+  std::optional<rtc::Description> answer;
+  std::vector<rtc::Candidate> candidates;
+  std::string error_code;
+  late.SetCallbacks({[&](const rtc::Description &description) {
+                       std::scoped_lock lock(mutex);
+                       answer = description;
+                     },
+                     [&](const rtc::Candidate &candidate) {
+                       std::scoped_lock lock(mutex);
+                       candidates.push_back(candidate);
+                     },
+                     nullptr, nullptr, nullptr,
+                     [&](const std::string &, const rtc::binary &message) {
+                       DecodedEnvelope envelope;
+                       std::string error;
+                       if (DecodeEnvelope(ToByteVector(message), envelope, error) &&
+                           envelope.header.msg_type == MessageType::Error) {
+                         std::scoped_lock lock(mutex);
+                         error_code = flatbuffers::GetRoot<afps::protocol::Error>(
+                                          envelope.payload.data())
+                                          ->code()
+                                          ->str();
+                       }
+                     }});
+  const std::string id = early.value->connection_id;
+  late.SetRemoteDescription(early.value->offer);
+  late.SetLocalDescription();
+  REQUIRE(WaitUntil([&] {
+    std::scoped_lock lock(mutex);
+    return answer.has_value();
+  }));
+  store.ApplyAnswer(early_session.token, id, std::string(*answer), answer->typeString());
+  bool sent = false;
+  CHECK(WaitUntil([&] {
+    const auto local = store.DrainLocalCandidates(early_session.token, id);
+    if (local.ok) {
+      for (const auto &candidate : *local.value) {
+        late.AddRemoteCandidate(rtc::Candidate(candidate.candidate, candidate.mid));
+      }
+    }
+    std::scoped_lock lock(mutex);
+    for (const auto &candidate : candidates) {
+      store.AddRemoteCandidate(early_session.token, id, candidate.candidate(), candidate.mid());
+    }
+    candidates.clear();
+    if (!sent) {
+      sent = late.SendOn(kReliableChannelLabel,
+                         ToRtcBinary(BuildClientHelloBinary(early_session.token, id)));
+    }
+    return error_code == "server_full";
+  }));
+  CHECK(store.ReadyConnectionIds().size() == 1);
+  late.SetCallbacks({});
+
+  first.Close();
+  CHECK(WaitUntil([&] { return store.ReadyConnectionIds().empty(); }));
+  CHECK(store.CreateConnection(session.token, std::chrono::milliseconds(2000)).ok);
+}
+
+TEST_CASE("SignalingStore keeps game traffic inside the configured ports") {
+  SignalingConfig config;
+  config.udp_port_begin = 42110;
+  config.udp_port_end = 42119;
+  SignalingStore store(config);
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+  REQUIRE_FALSE(client.server_candidates().empty());
+  for (const auto &candidate : client.server_candidates()) {
+    INFO(candidate);
+    CHECK(candidate.find(" 4211") != std::string::npos);
+  }
+}
+
+TEST_CASE("SignalingStore counts traffic and rejected messages") {
+  SignalingConfig config;
+  SignalingStore store(config);
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+  const auto &counters = store.counters();
+  // ServerHello and the player's own profile.
+  CHECK(WaitUntil([&] { return counters.reliable_messages_out == 2; }));
+  CHECK(counters.reliable_bytes_out > 2 * kProtocolHeaderBytes);
+  CHECK(counters.messages_in == 1);
+
+  CHECK(client.Send(BuildInputCmdBinary(1, 5)));
+  CHECK(client.Send(BuildInputCmdBinary(2, 4)));
+  CHECK(client.Send(BuildFireRequestBinary(-1, 6)));
+  CHECK(WaitUntil([&] { return counters.messages_in == 4; }));
+  CHECK(counters.stale_messages == 1);
+  CHECK(counters.invalid_messages == 1);
 }

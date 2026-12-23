@@ -39,6 +39,22 @@ TEST_CASE("TickAccumulator drops the backlog after a long stall") {
   CHECK(accumulator.Advance(resumed + accumulator.tick_duration()) == 1);
 }
 
+TEST_CASE("TickAccumulator reports how late it was and what it dropped") {
+  using Clock = TickAccumulator::Clock;
+  TickAccumulator accumulator(60);
+  const auto t0 = Clock::time_point{};
+  accumulator.Advance(t0);
+  const auto due = accumulator.next_tick_time();
+
+  CHECK(accumulator.Advance(due + std::chrono::milliseconds(3)) == 1);
+  CHECK(accumulator.last_delay() == std::chrono::milliseconds(3));
+  CHECK(accumulator.last_dropped() == 0);
+
+  const auto next = accumulator.next_tick_time();
+  CHECK(accumulator.Advance(next + accumulator.tick_duration() * 39) == 30);
+  CHECK(accumulator.last_dropped() == 10);
+}
+
 TEST_CASE("TickAccumulator survives a stall longer than an int of ticks") {
   using Clock = TickAccumulator::Clock;
   TickAccumulator accumulator(1000000);

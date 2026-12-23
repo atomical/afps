@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,15 @@ struct ServerConfig {
   std::string character_manifest_path;
   int max_pending_connections = 4;
   int handshake_timeout_seconds = 30;
+  int max_players = 16; // 0 = no limit
+  // Signs join tokens. Random for each run when empty.
+  std::string join_secret;
+  int join_token_ttl_seconds = 120;
+  bool public_join = false; // hand join tokens to anyone who asks
+  std::string metrics_token;
+  // UDP ports for game traffic. 0 lets the system choose.
+  int udp_port_begin = 0;
+  int udp_port_end = 0;
   bool use_https = true;
   bool show_help = false;
 };
@@ -34,4 +44,8 @@ struct ParseResult {
 };
 
 ParseResult ParseArgs(int argc, const char *const *argv);
+// Fills secrets that were not given as arguments from AFPS_AUTH_TOKEN, AFPS_JOIN_SECRET,
+// AFPS_METRICS_TOKEN and AFPS_TURN_SECRET. Arguments are visible to every user of the machine.
+void ApplySecretsFromEnvironment(ServerConfig &config,
+                                 const std::function<const char *(const char *)> &getenv);
 std::vector<std::string> ValidateConfig(const ServerConfig &config);

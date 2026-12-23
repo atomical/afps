@@ -25,3 +25,9 @@ TEST_CASE("BuildHealthJson escapes strings") {
 
   CHECK(json == "{\"status\":\"ok\\\"\",\"build\":\"dev\",\"utc\":\"2026-01-31T00:00:00Z\",\"https\":false}");
 }
+
+TEST_CASE("BuildVersion comes from the build") {
+  const std::string version = BuildVersion();
+  CHECK_FALSE(version.empty());
+  CHECK(version != "dev");
+}

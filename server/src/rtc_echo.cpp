@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "protocol.h"
+
 namespace {
 using State = RtcEchoPeerState;
 
@@ -93,9 +95,11 @@ void AttachDataChannel(const std::shared_ptr<State> &state, const std::shared_pt
 }
 }  // namespace
 
-RtcEchoPeer::RtcEchoPeer(const rtc::Configuration &config, bool echo_incoming)
+RtcEchoPeer::RtcEchoPeer(const rtc::Configuration &config, bool echo_incoming,
+                         std::shared_ptr<TransportCounters> counters)
     : peer_(config), state_(std::make_shared<State>()) {
   state_->echo_incoming = echo_incoming;
+  state_->counters = std::move(counters);
   std::weak_ptr<State> weak_state = state_;
 
   peer_.onLocalDescription([weak_state](const rtc::Description &description) {
@@ -213,14 +217,33 @@ bool RtcEchoPeer::SendOn(const std::string &label, const rtc::binary &message) {
     channel = iter->second;
   }
   if (!channel || !channel->isOpen()) {
+    CountSend(label, message.size(), false);
     return false;
   }
   try {
     channel->send(message);
-    return true;
   } catch (...) {
+    CountSend(label, message.size(), false);
     return false;
   }
+  CountSend(label, message.size(), true);
+  return true;
+}
+
+void RtcEchoPeer::CountSend(const std::string &label, size_t bytes, bool sent) {
+  auto *counters = state_->counters.get();
+  if (!counters) {
+    return;
+  }
+  if (!sent) {
+    counters->send_failures.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  const bool reliable = label == kReliableChannelLabel;
+  (reliable ? counters->reliable_messages_out : counters->unreliable_messages_out)
+      .fetch_add(1, std::memory_order_relaxed);
+  (reliable ? counters->reliable_bytes_out : counters->unreliable_bytes_out)
+      .fetch_add(bytes, std::memory_order_relaxed);
 }
 
 std::string RtcEchoPeer::PrimaryLabel() {

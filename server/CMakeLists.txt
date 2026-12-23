@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 project(afps_server LANGUAGES CXX)
 
+# Without a build type CMake compiles everything unoptimized.
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
@@ -42,14 +47,19 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(rapidcheck)
 
 set(AFPS_SERVER_SOURCES
+  src/async_log.cpp
   src/auth.cpp
+  src/build_version.cpp
   src/character_manifest.cpp
   src/combat.cpp
   src/config.cpp
   src/health.cpp
+  src/join_token.cpp
   src/map_world.cpp
+  src/metrics.cpp
   src/rate_limiter.cpp
   src/security_headers.cpp
+  src/thread_priority.cpp
   src/tick.cpp
   src/weapon_config.cpp
   src/world_collision_mesh.cpp
@@ -67,6 +77,19 @@ if (AFPS_ENABLE_WEBRTC)
 endif()
 
 add_library(afps_server_lib ${AFPS_SERVER_SOURCES})
+
+set(AFPS_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+add_custom_target(afps_build_version
+  COMMAND ${CMAKE_COMMAND}
+    -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+    -DOUTPUT=${AFPS_GENERATED_DIR}/build_version.h
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_version.cmake
+  BYPRODUCTS ${AFPS_GENERATED_DIR}/build_version.h
+  COMMENT "Checking build version")
+add_dependencies(afps_server_lib afps_build_version)
+set_source_files_properties(src/build_version.cpp PROPERTIES
+  OBJECT_DEPENDS ${AFPS_GENERATED_DIR}/build_version.h
+  INCLUDE_DIRECTORIES ${AFPS_GENERATED_DIR})
 
 target_include_directories(afps_server_lib PUBLIC src third_party ${CMAKE_CURRENT_SOURCE_DIR}/../shared
   ${CMAKE_CURRENT_SOURCE_DIR}/../shared/schema/generated/cpp)
@@ -89,8 +112,17 @@ endif()
 
 target_link_libraries(afps_server PRIVATE afps_server_lib)
 
-add_executable(afps_server_loadtest src/load_test.cpp)
-target_link_libraries(afps_server_loadtest PRIVATE afps_server_lib)
+if (AFPS_ENABLE_WEBRTC AND UNIX)
+  add_executable(afps_server_loadtest
+    loadtest/headless_client.cpp
+    loadtest/main.cpp
+    loadtest/udp_shaper.cpp)
+  target_link_libraries(afps_server_loadtest PRIVATE afps_server_lib)
+  if (AFPS_ENABLE_HTTPS)
+    target_compile_definitions(afps_server_loadtest PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+    target_link_libraries(afps_server_loadtest PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+  endif()
+endif()
 
 if (AFPS_ENABLE_FUZZ AND AFPS_ENABLE_WEBRTC)
   add_executable(afps_fuzz_protocol fuzz/fuzz_protocol.cpp)
@@ -106,11 +138,14 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/CTestCustom.cmake
 
 set(AFPS_SERVER_TEST_SOURCES
   tests/main.cpp
+  tests/test_async_log.cpp
   tests/test_auth.cpp
   tests/test_combat.cpp
   tests/test_config.cpp
   tests/test_health.cpp
+  tests/test_join_token.cpp
   tests/test_map_world.cpp
+  tests/test_metrics.cpp
   tests/test_property.cpp
   tests/test_rate_limiter.cpp
   tests/test_security_headers.cpp

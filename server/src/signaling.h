@@ -10,6 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "metrics.h"
 #include "protocol.h"
 #include "rate_limiter.h"
 #include "rtc_echo.h"
@@ -60,6 +61,7 @@ enum class SignalingError {
   ConnectionNotFound,
   OfferTimeout,
   TooManyConnections,
+  ServerFull,
   InvalidRequest
 };
 
@@ -84,6 +86,10 @@ struct SignalingConfig {
   // how long each may take.
   int max_pending_connections = 4;
   std::chrono::seconds handshake_timeout = std::chrono::seconds(30);
+  int max_players = 0; // 0 = no limit
+  // UDP ports for game traffic. 0 lets the system choose.
+  int udp_port_begin = 0;
+  int udp_port_end = 0;
 };
 
 template <typename T>
@@ -128,6 +134,8 @@ public:
   // Connections that were closed but whose peer has not been destroyed yet.
   size_t RetiredConnectionCount() const;
   static const char *ErrorCode(SignalingError error);
+  TransportCounters &counters() { return *counters_; }
+  TickMetrics &tick_metrics() { return tick_metrics_; }
 
 private:
   struct Session {
@@ -170,6 +178,10 @@ private:
 
   bool IsSessionValidLocked(const std::string &session_token, SignalingError &error) const;
   bool HasPendingCapacityLocked(const std::string &session_token) const;
+  bool IsFullLocked() const;
+  // Marks the player as joined unless the server is full, in one step, so that players finishing
+  // the handshake at the same time cannot exceed the limit.
+  bool TryJoin(ConnectionState &connection);
   // Collects connections removed while mutex_ is held and shuts them down when it goes out of
   // scope. Declare it before taking mutex_: peers must never be closed or destroyed under the lock.
   class Reaper {
@@ -197,6 +209,9 @@ private:
 
   SignalingConfig config_;
   RateLimiter input_limiter_;
+  // Shared with the peers, which may outlive the store by a callback.
+  std::shared_ptr<TransportCounters> counters_ = std::make_shared<TransportCounters>();
+  TickMetrics tick_metrics_;
   mutable std::mutex mutex_;
   std::unordered_map<std::string, Session> sessions_;
   std::unordered_map<std::string, std::shared_ptr<ConnectionState>> connections_;

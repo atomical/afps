@@ -1,5 +1,7 @@
 #include "tick.h"
 
+#include "thread_priority.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -32,6 +34,8 @@ int TickAccumulator::Advance(Clock::time_point now) {
   }
   const auto elapsed = now - next_tick_time_;
   const auto ticks_due = 1 + elapsed / tick_duration_;
+  last_delay_ = elapsed;
+  last_dropped_ = std::max<int64_t>(0, static_cast<int64_t>(ticks_due) - max_catch_up_ticks());
   if (ticks_due > max_catch_up_ticks()) {
     next_tick_time_ = now + tick_duration_;
     return max_catch_up_ticks();
@@ -890,6 +894,9 @@ void TickLoop::Stop() {
 }
 
 void TickLoop::Run() {
+  if (!RaisePeriodicThreadPriority(accumulator_.tick_duration())) {
+    std::cout << "[tick] running at normal priority, so other programs can delay ticks\n";
+  }
   last_log_time_ = TickAccumulator::Clock::now();
   while (running_.load()) {
     auto now = TickAccumulator::Clock::now();
@@ -898,10 +905,19 @@ void TickLoop::Run() {
       std::this_thread::sleep_until(accumulator_.next_tick_time());
       continue;
     }
+    RecordAdvance(ticks);
+    auto &metrics = store_.tick_metrics();
     for (int i = 0; i < ticks; ++i) {
+      const auto step_start = TickAccumulator::Clock::now();
+      const double cpu_start = ThreadCpuSeconds();
       Step();
       ++tick_count_;
+      metrics.cpu_seconds.Add(ThreadCpuSeconds() - cpu_start);
+      metrics.duration_seconds.Add(
+          std::chrono::duration<double>(TickAccumulator::Clock::now() - step_start).count());
+      metrics.run.fetch_add(1, std::memory_order_relaxed);
     }
+    RecordInputQueues();
     now = TickAccumulator::Clock::now();
     if (now - last_log_time_ >= std::chrono::seconds(1)) {
       const auto connections = store_.ConnectionCount();
@@ -915,6 +931,31 @@ void TickLoop::Run() {
       last_log_time_ = now;
     }
   }
+}
+
+void TickLoop::RecordAdvance(int ticks) {
+  auto &metrics = store_.tick_metrics();
+  const auto delay = accumulator_.last_delay();
+  const int64_t dropped = accumulator_.last_dropped();
+  metrics.start_delay_seconds.Add(std::chrono::duration<double>(delay).count());
+  metrics.due.fetch_add(static_cast<uint64_t>(ticks + dropped), std::memory_order_relaxed);
+  metrics.dropped.fetch_add(static_cast<uint64_t>(dropped), std::memory_order_relaxed);
+  // Every tick but the last was due at least one interval ago.
+  metrics.late.fetch_add(static_cast<uint64_t>(dropped > 0 ? ticks : ticks - 1),
+                         std::memory_order_relaxed);
+}
+
+void TickLoop::RecordInputQueues() {
+  size_t total = 0;
+  size_t longest = 0;
+  for (const auto &entry : input_queues_) {
+    total += entry.second.size();
+    longest = std::max(longest, entry.second.size());
+  }
+  auto &metrics = store_.tick_metrics();
+  metrics.players.store(players_.size(), std::memory_order_relaxed);
+  metrics.queued_inputs.store(total, std::memory_order_relaxed);
+  metrics.queued_inputs_max.store(longest, std::memory_order_relaxed);
 }
 
 void TickLoop::Step() {
@@ -2259,6 +2300,8 @@ void TickLoop::Step() {
   }
   if (snapshot_accumulator_ >= 1.0) {
     snapshot_accumulator_ -= 1.0;
+    std::vector<StateSnapshot> keyframes;
+    std::vector<StateSnapshotDelta> deltas;
     for (const auto &connection_id : active_ids) {
       StateSnapshot snapshot;
       snapshot.server_tick = server_tick_;
@@ -2340,15 +2383,7 @@ void TickLoop::Step() {
                               (sequence % snapshot_keyframe_interval_ == 0);
 
       if (needs_full) {
-        for (const auto &recipient_id : active_ids) {
-          const uint32_t msg_seq = store_.NextServerMessageSeq(recipient_id);
-          const auto payload =
-              BuildStateSnapshot(snapshot, msg_seq, store_.LastClientMessageSeq(recipient_id));
-          if (store_.SendUnreliable(recipient_id, payload)) {
-            snapshot_acks_[recipient_id].Record(msg_seq, server_tick_);
-            snapshot_count_ += 1;
-          }
-        }
+        keyframes.push_back(snapshot);
         last_full_snapshots_[connection_id] = snapshot;
         sequence += 1;
         continue;
@@ -2430,16 +2465,22 @@ void TickLoop::Step() {
         delta.loadout_bits = snapshot.loadout_bits;
       }
 
-      for (const auto &recipient_id : active_ids) {
+      deltas.push_back(std::move(delta));
+      sequence += 1;
+    }
+
+    const auto payloads = BuildSnapshotBatchPayloads(keyframes, deltas);
+    for (const auto &recipient_id : active_ids) {
+      for (const auto &payload : payloads) {
         const uint32_t msg_seq = store_.NextServerMessageSeq(recipient_id);
-        const auto payload =
-            BuildStateSnapshotDelta(delta, msg_seq, store_.LastClientMessageSeq(recipient_id));
-        if (store_.SendUnreliable(recipient_id, payload)) {
+        const auto message = EncodeEnvelope(MessageType::SnapshotBatch, payload.data(),
+                                            payload.size(), msg_seq,
+                                            store_.LastClientMessageSeq(recipient_id));
+        if (store_.SendUnreliable(recipient_id, message)) {
           snapshot_acks_[recipient_id].Record(msg_seq, server_tick_);
           snapshot_count_ += 1;
         }
       }
-      sequence += 1;
     }
   }
 }

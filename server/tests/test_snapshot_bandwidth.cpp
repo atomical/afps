@@ -62,3 +62,44 @@ TEST_CASE("Snapshot bandwidth stays within budget") {
 
   CHECK(kbps <= max_kbps);
 }
+
+TEST_CASE("Snapshots of a full server stay within budget") {
+  std::ifstream file("../../client/perf/budgets.json");
+  REQUIRE(file.is_open());
+  nlohmann::json payload;
+  file >> payload;
+  const double max_kbps = payload.at("snapshotBandwidth").at("maxKbpsFullServer").get<double>();
+
+  std::vector<StateSnapshot> keyframes(16);
+  std::vector<StateSnapshotDelta> deltas(16);
+  for (size_t i = 0; i < 16; ++i) {
+    keyframes[i].client_id = deltas[i].client_id = std::string(24, static_cast<char>('a' + i));
+    keyframes[i].server_tick = deltas[i].server_tick = 120;
+    deltas[i].base_tick = 117;
+    deltas[i].last_processed_input_seq = keyframes[i].last_processed_input_seq = 118;
+    // What changes for a player who runs, turns and shoots.
+    deltas[i].mask = kSnapshotMaskPosX | kSnapshotMaskPosY | kSnapshotMaskVelX |
+                     kSnapshotMaskVelY | kSnapshotMaskViewYawQ | kSnapshotMaskAmmoInMag;
+    keyframes[i].pos_x = deltas[i].pos_x = 10.1;
+    keyframes[i].pos_y = deltas[i].pos_y = -2.4;
+    keyframes[i].vel_x = deltas[i].vel_x = 2.1;
+    keyframes[i].vel_y = deltas[i].vel_y = 0.1;
+    keyframes[i].view_yaw_q = deltas[i].view_yaw_q = 1000;
+    keyframes[i].ammo_in_mag = deltas[i].ammo_in_mag = 12;
+    keyframes[i].health = 85.0;
+  }
+  const auto bytes = [](const std::vector<std::vector<uint8_t>> &payloads) {
+    size_t total = 0;
+    for (const auto &entry : payloads) {
+      total += entry.size() + kProtocolHeaderBytes;
+    }
+    return static_cast<double>(total);
+  };
+  const double per_tick = (bytes(BuildSnapshotBatchPayloads(keyframes, {})) +
+                           (kSnapshotKeyframeInterval - 1) *
+                               bytes(BuildSnapshotBatchPayloads({}, deltas))) /
+                          kSnapshotKeyframeInterval;
+  const double kbps = per_tick * kSnapshotRate * 8.0 / 1000.0;
+  CHECK(kbps <= max_kbps);
+  MESSAGE("16 players: " << kbps << " kbit/s per client");
+}

@@ -363,6 +363,11 @@ SignalingResult<ConnectionOffer> SignalingStore::CreateConnection(const std::str
     if (!HasPendingCapacityLocked(session_token)) {
       return {false, std::nullopt, SignalingError::TooManyConnections};
     }
+    // Spares the player a whole connection setup. TryJoin has the final say.
+    if (IsFullLocked()) {
+      counters_->joins_refused_full.fetch_add(1, std::memory_order_relaxed);
+      return {false, std::nullopt, SignalingError::ServerFull};
+    }
 
     expires_at = sessions_.find(session_token)->second.expires_at;
   }
@@ -375,7 +380,7 @@ SignalingResult<ConnectionOffer> SignalingStore::CreateConnection(const std::str
   const auto now = std::chrono::system_clock::now();
   auto ice_servers = BuildIceServers(now);
   auto rtc_config = BuildRtcConfig(ice_servers);
-  connection->peer = std::make_shared<RtcEchoPeer>(rtc_config, false);
+  connection->peer = std::make_shared<RtcEchoPeer>(rtc_config, false, counters_);
   LogAudit(FormatUtc(std::chrono::system_clock::now()), "connection_created",
            connection->id, session_token, "");
   connection->peer->SetCallbacks({
@@ -788,6 +793,8 @@ const char *SignalingStore::ErrorCode(SignalingError error) {
       return "offer_timeout";
     case SignalingError::TooManyConnections:
       return "too_many_connections";
+    case SignalingError::ServerFull:
+      return "server_full";
     case SignalingError::InvalidRequest:
       return "invalid_request";
   }
@@ -824,6 +831,31 @@ bool SignalingStore::HasPendingCapacityLocked(const std::string &session_token) 
     }
   }
   return pending < config_.max_pending_connections;
+}
+
+bool SignalingStore::IsFullLocked() const {
+  if (config_.max_players <= 0) {
+    return false;
+  }
+  int players = 0;
+  for (const auto &entry : connections_) {
+    std::scoped_lock lock(entry.second->mutex);
+    if (entry.second->handshake_complete && !entry.second->closed) {
+      players += 1;
+    }
+  }
+  return players >= config_.max_players;
+}
+
+bool SignalingStore::TryJoin(ConnectionState &connection) {
+  std::scoped_lock lock(mutex_);
+  if (IsFullLocked()) {
+    counters_->joins_refused_full.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  std::scoped_lock connection_lock(connection.mutex);
+  connection.handshake_complete = true;
+  return true;
 }
 
 void SignalingStore::PruneLocked(Reaper &reaper) {
@@ -893,6 +925,10 @@ std::string SignalingStore::FormatUtc(std::chrono::system_clock::time_point time
 rtc::Configuration SignalingStore::BuildRtcConfig(const std::vector<IceServerConfig> &ice_servers) const {
   rtc::Configuration config;
   config.iceServers.clear();
+  if (config_.udp_port_begin > 0) {
+    config.portRangeBegin = static_cast<uint16_t>(config_.udp_port_begin);
+    config.portRangeEnd = static_cast<uint16_t>(config_.udp_port_end);
+  }
   for (const auto &entry : ice_servers) {
     rtc::IceServer server(entry.url);
     if (!entry.username.empty() || !entry.credential.empty()) {
@@ -922,6 +958,8 @@ std::vector<IceServerConfig> SignalingStore::BuildIceServers(
 
 void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> &connection,
                                          const std::string &label, const rtc::binary &message) {
+  counters_->messages_in.fetch_add(1, std::memory_order_relaxed);
+  counters_->bytes_in.fetch_add(message.size(), std::memory_order_relaxed);
   const auto message_bytes = ToByteVector(message);
   auto log_event = [&connection, this](const std::string &event, const std::string &detail) {
     LogAudit(FormatUtc(std::chrono::system_clock::now()),
@@ -948,6 +986,7 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
   };
 
   auto record_invalid = [&connection, &close_connection, &log_event, this](const std::string &reason) {
+    counters_->invalid_messages.fetch_add(1, std::memory_order_relaxed);
     bool should_close = false;
     {
       std::scoped_lock lock(connection->mutex);
@@ -960,6 +999,7 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
   };
 
   auto record_rate_limit = [&connection, &close_connection, &log_event, this](const std::string &reason) {
+    counters_->rate_limited_messages.fetch_add(1, std::memory_order_relaxed);
     int drops = 0;
     {
       std::scoped_lock lock(connection->mutex);
@@ -1113,10 +1153,18 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
       if (connection->closed) {
         return;
       }
-      connection->handshake_complete = true;
       connection->client_build = hello.build;
       connection->nickname = nickname;
       connection->character_id = character_id;
+    }
+    if (!TryJoin(*connection)) {
+      log_event("handshake_error", "server_full");
+      const auto seq = NextServerMessageSeq(connection->id);
+      const auto ack = LastClientMessageSeq(connection->id);
+      connection->peer->Send(ToRtcBinary(BuildProtocolError("server_full",
+                                                            "the server is full",
+                                                            seq, ack)));
+      return;
     }
     log_event("handshake_complete", hello.build);
 
@@ -1250,6 +1298,7 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
         std::max(connection->last_client_seq_ack, envelope.header.server_seq_ack);
   }
   if (stale && envelope.header.msg_type != MessageType::FireWeaponRequest) {
+    counters_->stale_messages.fetch_add(1, std::memory_order_relaxed);
     return;
   }
 
