@@ -48,6 +48,7 @@ set(AFPS_SERVER_SOURCES
   src/config.cpp
   src/health.cpp
   src/map_world.cpp
+  src/spawn_points.cpp
   src/rate_limiter.cpp
   src/security_headers.cpp
   src/tick.cpp
@@ -116,6 +117,7 @@ set(AFPS_SERVER_TEST_SOURCES
   tests/test_security_headers.cpp
   tests/test_shared_sim.cpp
   tests/test_snapshot_bandwidth.cpp
+  tests/test_spawn_points.cpp
   tests/test_tick.cpp
   tests/test_world_collision_mesh.cpp
   tests/test_world_hit.cpp
