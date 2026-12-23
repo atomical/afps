@@ -44,7 +44,7 @@ The server rejects non-monotonic sequences and logs abuse events.
 
 ## Tick model
 
-- Server tick: `60 Hz`.
+- Server tick: `60 Hz`. After a stall the server runs at most half a second of missed ticks and drops the rest.
 - Snapshot rate: `20 Hz`.
 - Client prediction uses the server tick rate after `ServerHello`.
 - Clients can read `snapshotKeyframeInterval` from `ServerHello` for diagnostics.

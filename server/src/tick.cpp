@@ -31,9 +31,17 @@ int TickAccumulator::Advance(Clock::time_point now) {
     return 0;
   }
   const auto elapsed = now - next_tick_time_;
-  const auto ticks = 1 + static_cast<int>(elapsed / tick_duration_);
-  next_tick_time_ += tick_duration_ * ticks;
-  return ticks;
+  const auto ticks_due = 1 + elapsed / tick_duration_;
+  if (ticks_due > max_catch_up_ticks()) {
+    next_tick_time_ = now + tick_duration_;
+    return max_catch_up_ticks();
+  }
+  next_tick_time_ += tick_duration_ * ticks_due;
+  return static_cast<int>(ticks_due);
+}
+
+int TickAccumulator::max_catch_up_ticks() const {
+  return std::max(1, tick_rate_ / 2);
 }
 
 int TickAccumulator::tick_rate() const {

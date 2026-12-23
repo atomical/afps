@@ -13,6 +13,9 @@ public:
   Clock::duration tick_duration() const;
   Clock::time_point next_tick_time() const;
   bool initialized() const;
+  // Most ticks one Advance returns. After a longer stall the rest are dropped, because running them
+  // all would only delay the server further.
+  int max_catch_up_ticks() const;
 
 private:
   int tick_rate_ = 1;

@@ -25,6 +25,28 @@ TEST_CASE("TickAccumulator clamps invalid tick rate") {
   CHECK(accumulator.tick_duration().count() > 0);
 }
 
+TEST_CASE("TickAccumulator drops the backlog after a long stall") {
+  using Clock = TickAccumulator::Clock;
+  TickAccumulator accumulator(60);
+  const auto t0 = Clock::time_point{};
+  accumulator.Advance(t0);
+
+  const auto resumed = t0 + std::chrono::seconds(60);
+  CHECK(accumulator.max_catch_up_ticks() == 30);
+  CHECK(accumulator.Advance(resumed) == 30);
+  CHECK(accumulator.Advance(resumed) == 0);
+  CHECK(accumulator.next_tick_time() == resumed + accumulator.tick_duration());
+  CHECK(accumulator.Advance(resumed + accumulator.tick_duration()) == 1);
+}
+
+TEST_CASE("TickAccumulator survives a stall longer than an int of ticks") {
+  using Clock = TickAccumulator::Clock;
+  TickAccumulator accumulator(1000000);
+  accumulator.Advance(Clock::time_point{});
+  CHECK(accumulator.Advance(Clock::time_point{} + std::chrono::hours(2)) ==
+        accumulator.max_catch_up_ticks());
+}
+
 #ifdef AFPS_ENABLE_WEBRTC
 TEST_CASE("mesh_only backend rejects building AABB fallback") {
   afps::server::WorldHitFallbackPolicyInput input;
