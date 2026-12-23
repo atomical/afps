@@ -1503,6 +1503,10 @@ const settings = createSettingsOverlay(document, {
   initialAudioSettings: savedAudioSettings,
   initialFxSettings: fxSettings,
   initialLoadoutBits: localLoadoutBits,
+  if (visible) {
+    // Keys held while the menu opens must not keep moving the player.
+    sampler?.reset?.();
+  }
   onSensitivityChange: (value) => {
     app.setLookSensitivity(value);
     hudStore.dispatch({ type: 'sensitivity', value });
@@ -2904,7 +2908,9 @@ const debugFxLog = (...args: unknown[]) => {
         sampler = createInputSampler({
           target: window,
           weaponSlots: WEAPON_DEFS.length,
-          isMouseActive: () => !settingsVisible && shouldApplyLook()
+          isMouseActive: () => !settingsVisible && shouldApplyLook(),
+          isKeyboardActive: () => !settingsVisible,
+          initialWeaponSlot: currentWeaponSlot
         });
         const lastFireTimes = new Map<number, number>();
         let clientShotSeq = 0;

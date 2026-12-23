@@ -80,4 +80,24 @@ describe('createPointerLockController', () => {
 
     controller.dispose();
   });
+
+  it('swallows a rejected lock request', async () => {
+    const canvas = document.createElement('canvas');
+    const rejected = Promise.reject(new Error('SecurityError'));
+    let handled = false;
+    const then = rejected.then.bind(rejected);
+    rejected.then = ((onFulfilled, onRejected) => {
+      handled = true;
+      return then(onFulfilled, onRejected);
+    }) as typeof rejected.then;
+    // Not vi.fn(): it handles returned promises itself, which would hide a missing handler.
+    canvas.requestPointerLock = () => rejected;
+    const controller = createPointerLockController({ document, element: canvas, bindClick: false });
+
+    controller.request();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(handled).toBe(true);
+    controller.dispose();
+  });
 });

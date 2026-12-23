@@ -65,13 +65,18 @@ export interface InputSamplerOptions {
   weaponSlots?: number;
   /** While this returns false (menu open, pointer free) mouse buttons and wheel do not reach the game. */
   isMouseActive?: () => boolean;
+  /** While this returns false (menu open) keys do not reach the game. */
+  isKeyboardActive?: () => boolean;
+  initialWeaponSlot?: number;
 }
 
 export const createInputSampler = ({
   target,
   bindings = DEFAULT_BINDINGS,
   weaponSlots = 2,
-  isMouseActive = () => true
+  isMouseActive = () => true,
+  isKeyboardActive = () => true,
+  initialWeaponSlot = 0
 }: InputSamplerOptions): InputSampler => {
   const pressed = new Set<string>();
   // Presses since the last sample, so a tap that ends before the next sample still registers once.
@@ -82,7 +87,6 @@ export const createInputSampler = ({
   let suppressContextMenu = false;
   let lookDeltaX = 0;
   let lookDeltaY = 0;
-  let weaponSlot = 0;
   let currentBindings = bindings;
   const weaponSlotCount =
     typeof weaponSlots === 'number' && Number.isFinite(weaponSlots) ? Math.max(1, Math.floor(weaponSlots)) : 2;
@@ -92,7 +96,12 @@ export const createInputSampler = ({
     return ((next % weaponSlotCount) + weaponSlotCount) % weaponSlotCount;
   };
 
+  let weaponSlot = Number.isFinite(initialWeaponSlot) ? wrapWeaponSlot(initialWeaponSlot) : 0;
+
   const onKeyDown = (event: KeyboardEvent) => {
+    if (!isKeyboardActive()) {
+      return;
+    }
     pressed.add(event.code);
     if (!event.repeat) {
       tapped.add(event.code);
@@ -105,6 +114,11 @@ export const createInputSampler = ({
   };
 
   const onKeyUp = (event: KeyboardEvent) => {
+    if (event.code === 'MetaLeft' || event.code === 'MetaRight') {
+      // macOS sends no keyup for keys released while Cmd is held, so they would stay pressed.
+      pressed.clear();
+      return;
+    }
     pressed.delete(event.code);
   };
 
@@ -185,6 +199,10 @@ export const createInputSampler = ({
       fire = false;
       fireTapped = false;
       ads = false;
+    }
+    if (!isKeyboardActive()) {
+      pressed.clear();
+      tapped.clear();
     }
     const forward = isAnyPressed(pressed, currentBindings.forward);
     const backward = isAnyPressed(pressed, currentBindings.backward);
