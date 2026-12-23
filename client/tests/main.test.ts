@@ -21,6 +21,7 @@ let beforeRenderHook: ((deltaSeconds: number, nowMs: number) => void) | null = n
 const appInstance = {
   ingestSnapshot: vi.fn(),
   setSnapshotRate: vi.fn(),
+  setBeforePose: vi.fn(),
   setBeforeRender: vi.fn((hook: ((deltaSeconds: number, nowMs: number) => void) | null) => {
     beforeRenderHook = hook;
   }),
@@ -71,6 +72,7 @@ const inputSenderInstance = {
   sendOnce: vi.fn()
 };
 const samplerInstance = {
+  takeLook: vi.fn(() => ({ x: 0, y: 0 })),
   sample: vi.fn(),
   setBindings: vi.fn(),
   reset: vi.fn(),
@@ -2460,6 +2462,18 @@ describe('main entry', () => {
       } finally {
         nowSpy.mockRestore();
       }
+    });
+
+    it('turns the camera on frames between inputs', async () => {
+      const { sendCmd } = await connectSession();
+      const beforePose = appInstance.setBeforePose.mock.calls.at(-1)?.[0] as () => void;
+      samplerInstance.takeLook.mockReturnValueOnce({ x: 8, y: -3 });
+      appInstance.applyLookDelta.mockClear();
+      beforePose();
+      expect(appInstance.applyLookDelta).toHaveBeenCalledWith(8, -3);
+      // Already applied, but the input still reports it.
+      expect(sendCmd({ inputSeq: 1, lookDeltaX: 1, lookDeltaY: 0 })).toMatchObject({ lookDeltaX: 9, lookDeltaY: -3 });
+      expect(appInstance.applyLookDelta).toHaveBeenLastCalledWith(1, 0);
     });
 
     it('activates mouse actions only while locked with settings closed', async () => {

@@ -29,6 +29,16 @@ const createRng = (seed: number) => {
 const pick = <T,>(list: T[], rand: () => number) => list[Math.floor(rand() * list.length)];
 
 describe('input sampler', () => {
+  it('hands mouse movement out once, between samples or with the next one', () => {
+    const sampler = createInputSampler({ target: window });
+    dispatchMove(3, 4);
+    expect(sampler.takeLook()).toEqual({ x: 3, y: 4 });
+    expect(sampler.takeLook()).toEqual({ x: 0, y: 0 });
+    dispatchMove(5, 0);
+    expect(sampler.sample()).toMatchObject({ lookDeltaX: 5, lookDeltaY: 0 });
+    sampler.dispose();
+  });
+
   it('tracks keyboard movement and sprint', () => {
     const sampler = createInputSampler({ target: window });
 

@@ -1291,6 +1291,21 @@ const updateLocalAvatar = (nowMs: number) => {
     });
   }
 };
+// Turn the camera with the mouse on every frame; inputs only go out on ticks.
+let lookSinceInput = { x: 0, y: 0 };
+const resolveLookScale = () => 1 - adsBlend * (1 - ADS_SENSITIVITY_MULTIPLIER);
+app.setBeforePose(() => {
+  const look = sampler?.takeLook();
+  if (!look || reconnecting || (look.x === 0 && look.y === 0)) {
+    return;
+  }
+  const scale = resolveLookScale();
+  const scaled = { x: look.x * scale, y: look.y * scale };
+  if (shouldApplyLook()) {
+    app.applyLookDelta(scaled.x, scaled.y);
+  }
+  lookSinceInput = { x: lookSinceInput.x + scaled.x, y: lookSinceInput.y + scaled.y };
+});
 app.setBeforeRender((deltaSeconds, nowMs) => {
   if (reconnecting) {
     return;
@@ -2957,11 +2972,12 @@ const debugFxLog = (...args: unknown[]) => {
             const lookX = cmd.lookDeltaX;
             const lookY = cmd.lookDeltaY;
             adsTarget = cmd.ads ? 1 : 0;
-            const adsSensitivity = 1 - adsBlend * (1 - ADS_SENSITIVITY_MULTIPLIER);
+            const adsSensitivity = resolveLookScale();
             const scaledLookX = lookX * adsSensitivity;
             const scaledLookY = lookY * adsSensitivity;
-            cmd.lookDeltaX = scaledLookX;
-            cmd.lookDeltaY = scaledLookY;
+            cmd.lookDeltaX = scaledLookX + lookSinceInput.x;
+            cmd.lookDeltaY = scaledLookY + lookSinceInput.y;
+            lookSinceInput = { x: 0, y: 0 };
             if (shouldApplyLook()) {
               app.applyLookDelta(scaledLookX, scaledLookY);
             }

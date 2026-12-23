@@ -532,6 +532,53 @@ describe('createApp', () => {
     expect(app.state.camera.position.x).toBeCloseTo(expected);
   });
 
+  it('moves the camera between input ticks and eases server corrections in', () => {
+    const three = createFakeThree();
+    const canvas = document.createElement('canvas');
+    const app = createApp({ three, canvas, width: 640, height: 480, devicePixelRatio: 1 });
+    const cmd = (inputSeq: number) => ({
+      type: 'InputCmd' as const, inputSeq, moveX: 1, moveY: 0, lookDeltaX: 0, lookDeltaY: 0, viewYaw: 0,
+      viewPitch: 0, weaponSlot: 0, jump: false, fire: false, sprint: false, dash: false, grapple: false,
+      shield: false, shockwave: false
+    });
+    const tickMs = 1000 / 60;
+    for (let seq = 1; seq <= 30; seq += 1) {
+      app.recordInput(cmd(seq) as never, seq * tickMs);
+    }
+    const cameraAt = (tick: number) => {
+      app.renderFrame(0.004, tick * tickMs);
+      return app.state.camera.position.x;
+    };
+    const early = cameraAt(30.25);
+    const late = cameraAt(30.75);
+    expect(late - early).toBeCloseTo((SIM_CONFIG.moveSpeed * tickMs) / 2000, 3);
+
+    // Everything is acked and the server disagrees by 40 cm sideways.
+    const { posX } = app.getPlayerPose();
+    app.ingestSnapshot(
+      {
+        type: 'StateSnapshot', serverTick: 31, lastProcessedInputSeq: 30, posX, posY: 0.4, posZ: 0, velX: 0,
+        velY: 0, velZ: 0, weaponSlot: 0, ammoInMag: 1, dashCooldown: 0, health: 100, kills: 0, deaths: 0,
+        playerFlags: 0
+      } as never,
+      31 * tickMs
+    );
+    app.renderFrame(0.016, 30.75 * tickMs);
+    expect(app.state.camera.position.z).toBeLessThan(0.05);
+    app.renderFrame(0.016, 80 * tickMs);
+    expect(app.state.camera.position.z).toBeCloseTo(0.4, 2);
+  });
+
+  it('poses the camera with look input applied at the start of the same frame', () => {
+    const three = createFakeThree();
+    const canvas = document.createElement('canvas');
+    const app = createApp({ three, canvas, width: 640, height: 480, devicePixelRatio: 1 });
+    app.setBeforePose(() => app.applyLookDelta(100, 0));
+    app.renderFrame(0.016, 0);
+    expect(app.state.camera.rotation.y).toBeCloseTo(-app.getLookAngles().yaw);
+    expect(app.getLookAngles().yaw).toBeGreaterThan(0);
+  });
+
   it('records and decays weapon cooldowns', () => {
     const three = createFakeThree();
     const canvas = document.createElement('canvas');

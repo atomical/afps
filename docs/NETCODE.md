@@ -109,6 +109,7 @@ The server rejects non-monotonic sequences and logs abuse events.
 - Positions follow the snapshot velocities between snapshots, except across impacts and dashes, where they move in a straight line. Yaw turns the short way round. Weapon, flags and health change when playback reaches their snapshot.
 - When snapshots are missing, players are extrapolated for up to 100 ms and then held. They glide back to the real path when data returns. Deaths, respawns and teleports snap.
 - `GameEvent` effects are played on the same clock, so they line up with the players on screen.
+- The camera glides between predicted ticks and eases server corrections in over about 0.2 s (`client/src/net/view_smoother.ts`). Corrections over 1.5 m, such as respawns, are applied at once. Mouse look turns the camera on every frame.
 - The local player has a separate snapshot buffer. If prediction has not started yet, rendering uses the interpolated snapshot.
 
 ---

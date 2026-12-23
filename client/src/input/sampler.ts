@@ -17,6 +17,8 @@ export interface InputSample {
 
 export interface InputSampler {
   sample: () => InputSample;
+  /** Mouse movement since the last call or sample. It is then left out of the next sample. */
+  takeLook: () => { x: number; y: number };
   setBindings: (bindings: InputBindings) => void;
   reset: () => void;
   dispose: () => void;
@@ -242,5 +244,12 @@ export const createInputSampler = ({
     currentBindings = nextBindings;
   };
 
-  return { sample, setBindings, reset: clearState, dispose };
+  const takeLook = () => {
+    const look = { x: safeNumber(lookDeltaX), y: safeNumber(lookDeltaY) };
+    lookDeltaX = 0;
+    lookDeltaY = 0;
+    return look;
+  };
+
+  return { sample, takeLook, setBindings, reset: clearState, dispose };
 };

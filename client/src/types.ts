@@ -192,6 +192,8 @@ export interface App {
   state: AppState;
   renderFrame: (deltaSeconds: number, nowMs?: number) => void;
   resize: (width: number, height: number, dpr: number) => void;
+  /** Runs first in every frame, before the camera is posed. */
+  setBeforePose: (hook: (() => void) | null) => void;
   setBeforeRender: (hook: ((deltaSeconds: number, nowMs: number) => void) | null) => void;
   getPlayerPose: () => {
     posX: number;

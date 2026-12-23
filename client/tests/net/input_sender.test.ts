@@ -7,6 +7,7 @@ import { FakeDataChannel } from './fakes';
 import type { InputSampler } from '../../src/input/sampler';
 
 const createSampler = (sampleOverride?: Partial<ReturnType<InputSampler['sample']>>): InputSampler => ({
+  takeLook: () => ({ x: 0, y: 0 }),
   sample: () => ({
     moveX: 0,
     moveY: 0,

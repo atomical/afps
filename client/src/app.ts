@@ -1,6 +1,7 @@
 import type { App, AppDimensions, AppState, NetworkSnapshot, Object3DLike, ThreeLike } from './types';
 import type { InputCmd } from './net/input_cmd';
 import { ClientPrediction, type PredictionSim } from './net/prediction';
+import { ViewSmoother } from './net/view_smoother';
 import { SnapshotBuffer } from './net/snapshot_buffer';
 import { createProceduralCloudLayer, type ProceduralCloudLayer } from './environment/procedural_clouds';
 import { loadRetroUrbanMap, type LoadedRetroUrbanMap } from './environment/retro_urban_map';
@@ -543,6 +544,10 @@ export const createApp = ({
   };
 
   let beforeRenderHook: ((deltaSeconds: number, nowMs: number) => void) | null = null;
+  let beforePoseHook: (() => void) | null = null;
+  const setBeforePose = (hook: (() => void) | null) => {
+    beforePoseHook = hook;
+  };
   const setBeforeRender = (hook: ((deltaSeconds: number, nowMs: number) => void) | null) => {
     beforeRenderHook = hook;
   };
@@ -550,6 +555,7 @@ export const createApp = ({
   const snapshotBuffer = new SnapshotBuffer(DEFAULTS.snapshotRate);
   const prediction = new ClientPrediction();
   prediction.setTickRate(DEFAULTS.tickRate);
+  const viewSmoother = new ViewSmoother();
   let worldColliders: AabbCollider[] = [];
   let mapHandle: LoadedRetroUrbanMap | null = null;
   let cloudLayer: ProceduralCloudLayer | null = null;
@@ -640,10 +646,11 @@ export const createApp = ({
       const predicted = prediction.getState();
       const crouched = Boolean(predicted.crouched);
       const eyeHeight = Number.isFinite(predicted.eyeHeight) ? predicted.eyeHeight : resolvePoseEyeHeight(crouched);
+      const view = viewSmoother.sample(nowMs) ?? predicted;
       return {
-        posX: predicted.x,
-        posY: predicted.y,
-        posZ: predicted.z,
+        posX: view.x,
+        posY: view.y,
+        posZ: view.z,
         velX: predicted.velX,
         velY: predicted.velY,
         velZ: predicted.velZ,
@@ -972,15 +979,20 @@ export const createApp = ({
     if (Number.isFinite(snapshot.health)) {
       lastSnapshotHealth = snapshot.health;
     }
-    return prediction.reconcile(snapshot);
+    const error = prediction.reconcile(snapshot);
+    viewSmoother.correct(prediction.getState());
+    return error;
   };
 
   const setSnapshotRate = (snapshotRate: number) => {
     snapshotBuffer.setSnapshotRate(snapshotRate);
   };
 
-  const recordInput = (cmd: InputCmd) => {
+  const recordInput = (cmd: InputCmd, nowMs = performance.now()) => {
     prediction.recordInput(cmd);
+    if (prediction.isActive()) {
+      viewSmoother.step(prediction.getState(), nowMs);
+    }
   };
 
   const recordWeaponFired = (slot: number, cooldownSeconds: number) => {
@@ -1044,6 +1056,7 @@ export const createApp = ({
 
   const startSession = () => {
     prediction.startSession();
+    viewSmoother.reset();
     // A restarted server counts ticks from zero, which the old buffer would reject as stale.
     snapshotBuffer.clear();
     lastRenderTick = null;
@@ -1052,6 +1065,7 @@ export const createApp = ({
 
   const setTickRate = (tickRate: number) => {
     prediction.setTickRate(tickRate);
+    viewSmoother.setTickRate(tickRate);
   };
 
   const setPredictionSim = (sim: PredictionSim) => {
@@ -1100,6 +1114,7 @@ export const createApp = ({
   const renderFrame = (deltaSeconds: number, nowMs?: number) => {
     const now = nowMs ?? performance.now();
     const safeDelta = Math.max(0, deltaSeconds);
+    beforePoseHook?.();
     if (safeDelta > 0) {
       for (const [slot, cooldown] of fireCooldowns.entries()) {
         if (cooldown <= 0) {
@@ -1233,6 +1248,7 @@ export const createApp = ({
     state,
     renderFrame,
     resize,
+    setBeforePose,
     setBeforeRender,
     getPlayerPose,
     ingestSnapshot,
