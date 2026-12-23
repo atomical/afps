@@ -4,6 +4,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutlinePass } from 'three/examples/jsm/postprocessing/OutlinePass.js';
 import { startApp } from './bootstrap';
+import { describeConnectFailure } from './net/connect_refused';
 import { connectIfConfigured } from './net/runtime';
 import {
   getLookSensitivity,
@@ -1778,10 +1779,6 @@ if (!signalingUrl) {
   status.setState('disabled', 'Set VITE_SIGNALING_URL');
   connectionProblem = true;
   refreshStatusVisibility();
-} else if (!signalingAuthToken) {
-  status.setState('disabled', 'Set VITE_SIGNALING_AUTH_TOKEN');
-  connectionProblem = true;
-  refreshStatusVisibility();
 } else {
   status.setState('idle', 'Awaiting pre-join');
   const storedProfile = loadProfile(localStorageRef);
@@ -3229,8 +3226,15 @@ const debugFxLog = (...args: unknown[]) => {
           remotePruneInterval = null;
         }
         remoteAvatars.dispose();
-        const detail = error instanceof Error ? error.message : String(error);
-        if (reconnecting) {
+        const { message: detail, retry } = describeConnectFailure(error);
+        if (!retry) {
+          connectionProblem = true;
+          connectionActions.setMode('failed');
+          status.setState('error', detail);
+          document.exitPointerLock?.();
+          refreshStatusVisibility();
+          refreshHudLockState();
+        } else if (reconnecting) {
           scheduleReconnect(`network error (${detail})`);
         } else {
           status.setState('error', detail);

@@ -22,7 +22,10 @@ import { ReloadFxT } from '../../src/net/fbs/afps/protocol/reload-fx';
 import { ServerHello } from '../../src/net/fbs/afps/protocol/server-hello';
 import { ShotFiredFxT } from '../../src/net/fbs/afps/protocol/shot-fired-fx';
 import { StateSnapshot } from '../../src/net/fbs/afps/protocol/state-snapshot';
-import { StateSnapshotDelta } from '../../src/net/fbs/afps/protocol/state-snapshot-delta';
+import { StateSnapshotDelta, StateSnapshotDeltaT } from '../../src/net/fbs/afps/protocol/state-snapshot-delta';
+import { StateSnapshotT } from '../../src/net/fbs/afps/protocol/state-snapshot';
+import { SnapshotBatchT } from '../../src/net/fbs/afps/protocol/snapshot-batch';
+import { ErrorT } from '../../src/net/fbs/afps/protocol/error';
 
 const createTimers = () => ({
   setInterval: (callback: () => void, ms: number) => window.setInterval(callback, ms),
@@ -180,6 +183,18 @@ const buildStateSnapshotDelta = (delta: {
   );
   builder.finish(offset);
   return encodeEnvelope(MessageType.StateSnapshotDelta, builder.asUint8Array(), msgSeq, 0);
+};
+
+const buildSnapshotBatch = (batch: Partial<SnapshotBatchT>, msgSeq = 2) => {
+  const builder = new flatbuffers.Builder(256);
+  builder.finish(Object.assign(new SnapshotBatchT(), batch).pack(builder));
+  return encodeEnvelope(MessageType.SnapshotBatch, builder.asUint8Array(), msgSeq, 0);
+};
+
+const buildError = (code: string, message: string) => {
+  const builder = new flatbuffers.Builder(128);
+  builder.finish(new ErrorT(code, message).pack(builder));
+  return encodeEnvelope(MessageType.Error, builder.asUint8Array(), 1, 0);
 };
 
 const buildPlayerProfile = (profile: { clientId: string; nickname: string; characterId: string }, msgSeq = 2) => {
@@ -591,6 +606,82 @@ describe('webrtc connector', () => {
     });
     session.close();
     vi.useRealTimers();
+  });
+
+  it('reads every player from a snapshot batch and survives a lost one', async () => {
+    vi.useFakeTimers();
+    const signaling = new FakeSignalingClient();
+    const rtcFactory = new FakePeerConnectionFactory();
+    const onSnapshot = vi.fn();
+    const connectPromise = createWebRtcConnector({
+      signaling,
+      rtcFactory,
+      logger: silentLogger,
+      pollIntervalMs: 100,
+      connectTimeoutMs: 1000,
+      timers: createTimers(),
+      onSnapshot
+    }).connect();
+    const pc = await waitForPeer(rtcFactory);
+    const reliable = new FakeDataChannel('afps_reliable');
+    const unreliable = new FakeDataChannel('afps_unreliable');
+    pc.emitDataChannel(reliable);
+    pc.emitDataChannel(unreliable);
+    reliable.open();
+    unreliable.open();
+    await Promise.resolve();
+    reliable.emitMessage(buildServerHello(signaling.connectionId));
+    const session = await connectPromise;
+
+    const keyframe = (clientId: string, serverTick: number, posX: number) =>
+      Object.assign(new StateSnapshotT(), { clientId, serverTick, posX, health: 100 });
+    const delta = (clientId: string, serverTick: number, baseTick: number, posX: number) =>
+      Object.assign(new StateSnapshotDeltaT(), { clientId, serverTick, baseTick, posX, mask: SNAPSHOT_MASK_POS_X });
+    const seen = () => onSnapshot.mock.calls.map(([s]) => [s.clientId, s.serverTick, s.posX, s.health]);
+
+    unreliable.emitMessage(buildSnapshotBatch({ keyframes: [keyframe('a', 3, 1), keyframe('b', 3, 2)] }));
+    unreliable.emitMessage(buildSnapshotBatch({ keyframes: [keyframe('c', 6, 9)], deltas: [delta('a', 6, 3, 5)] }));
+    expect(seen()).toEqual([
+      ['a', 3, 1, 100],
+      ['b', 3, 2, 100],
+      ['c', 6, 9, 100],
+      ['a', 6, 5, 100]
+    ]);
+
+    // The batch with a's keyframe at tick 9 was lost, so its delta means nothing; b's still applies.
+    onSnapshot.mockClear();
+    unreliable.emitMessage(buildSnapshotBatch({ deltas: [delta('a', 12, 9, 7), delta('b', 12, 3, 8)] }));
+    expect(seen()).toEqual([['b', 12, 8, 100]]);
+
+    onSnapshot.mockClear();
+    unreliable.emitMessage(encodeEnvelope(MessageType.SnapshotBatch, new Uint8Array([1, 2]), 9, 0));
+    expect(onSnapshot).not.toHaveBeenCalled();
+    session.close();
+    vi.useRealTimers();
+  });
+
+  it('reports why the server refused the player at once', async () => {
+    const signaling = new FakeSignalingClient();
+    const rtcFactory = new FakePeerConnectionFactory();
+    const connectPromise = createWebRtcConnector({
+      signaling,
+      rtcFactory,
+      logger: silentLogger,
+      pollIntervalMs: 100,
+      connectTimeoutMs: 60_000,
+      timers: createTimers()
+    }).connect();
+    const pc = await waitForPeer(rtcFactory);
+    const reliable = new FakeDataChannel('afps_reliable');
+    pc.emitDataChannel(reliable);
+    pc.emitDataChannel(new FakeDataChannel('afps_unreliable'));
+    reliable.open();
+    await Promise.resolve();
+    reliable.emitMessage(buildError('server_full', 'all 2 player slots are taken'));
+    await expect(connectPromise).rejects.toMatchObject({
+      code: 'server_full',
+      message: 'all 2 player slots are taken'
+    });
   });
 
   it('forwards player profiles from reliable channel', async () => {

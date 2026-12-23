@@ -8,11 +8,14 @@ import type {
   SessionResponse,
   SignalingClient
 } from './types';
+import { ConnectRefusedError } from './connect_refused';
+import type { TokenSource } from './join_token';
 
 interface SignalingClientOptions {
   baseUrl: string;
   fetcher?: FetchLike;
-  authToken?: string;
+  /** A fixed token, or where to get one for each new session. */
+  authToken?: string | TokenSource;
 }
 
 class SignalingClientError extends Error {
@@ -150,11 +153,26 @@ const readJson = async (response: ResponseLike) => {
   }
 };
 
+// Refusals the player should hear about in words. Everything else stays a plain request error.
+const REFUSAL_CODES = new Set(['server_full', 'join_token_expired', 'invalid_token']);
+
+const requestError = async (response: ResponseLike) => {
+  const text = await response.text();
+  try {
+    const { error, message } = JSON.parse(text) as { error?: unknown; message?: unknown };
+    if (typeof error === 'string' && REFUSAL_CODES.has(error)) {
+      return new ConnectRefusedError(error, typeof message === 'string' ? message : error);
+    }
+  } catch {
+    // Not one of the server's own errors.
+  }
+  return new SignalingClientError(`Request failed: ${response.status} ${text}`, response.status);
+};
+
 const requestJson = async <T>(fetcher: FetchLike, url: string, init: RequestInit, parser: (payload: unknown) => T) => {
   const response = await fetcher(url, init);
   if (!response.ok) {
-    const text = await response.text();
-    throw new SignalingClientError(`Request failed: ${response.status} ${text}`, response.status);
+    throw await requestError(response);
   }
   const payload = await readJson(response);
   return parser(payload);
@@ -163,8 +181,7 @@ const requestJson = async <T>(fetcher: FetchLike, url: string, init: RequestInit
 const requestOk = async (fetcher: FetchLike, url: string, init: RequestInit) => {
   const response = await fetcher(url, init);
   if (!response.ok) {
-    const text = await response.text();
-    throw new SignalingClientError(`Request failed: ${response.status} ${text}`, response.status);
+    throw await requestError(response);
   }
 };
 
@@ -194,10 +211,10 @@ export const createSignalingClient = ({
   const answerUrl = buildUrl(baseUrl, '/webrtc/answer');
   const candidateUrl = buildUrl(baseUrl, '/webrtc/candidate');
   const candidatesUrl = buildUrl(baseUrl, '/webrtc/candidates');
-  const sessionHeaders = buildAuthHeader(authToken);
 
   return {
     async createSession() {
+      const sessionHeaders = buildAuthHeader(typeof authToken === 'function' ? await authToken() : authToken);
       return requestJson(
         fetcher,
         sessionUrl,
