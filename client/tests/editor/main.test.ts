@@ -118,4 +118,29 @@ describe('weapon mount editor', () => {
     );
     expect(byId<HTMLButtonElement>('save-file').disabled).toBe(true);
   });
+
+  it('does not create overrides by browsing weapons and scopes', async () => {
+    await openEditor({ manifest, mounts });
+    const scope = byId<HTMLSelectElement>('scope-select');
+    const weapon = byId<HTMLSelectElement>('weapon-select');
+    const select = (element: HTMLSelectElement, value: string) => {
+      element.value = value;
+      element.dispatchEvent(new Event('change'));
+    };
+    const other = WEAPON_DEFS[1]!.id;
+    select(scope, 'weapon');
+    byId('remove-override').click();
+    select(weapon, other);
+    await vi.waitFor(() => expect(Number(byId<HTMLInputElement>('pos-x').value)).toBe(1));
+    select(weapon, weaponId);
+    select(scope, 'default');
+    select(scope, 'weapon');
+    expect(exported().entries[0]!.weaponOffsetsById).toBeUndefined();
+
+    const posX = byId<HTMLInputElement>('pos-x');
+    posX.value = '4';
+    posX.dispatchEvent(new Event('change'));
+    expect(exported().entries[0]!.weaponOffsetsById?.[weaponId]?.position).toEqual([4, 0, 0]);
+    expect(exported().entries[0]!.weaponOffset.position).toEqual([1, 0, 0]);
+  });
 });
