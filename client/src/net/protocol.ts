@@ -489,7 +489,8 @@ const toInputCmdT = (cmd: InputCmd, recent: InputCmdT[] = []) => {
     report?.traceHitNormalX ?? 0,
     report?.traceHitNormalY ?? 0,
     report?.traceHitNormalZ ?? 0,
-    recent
+    recent,
+    cmd.reload
   );
 };
 

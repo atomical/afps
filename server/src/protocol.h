@@ -82,6 +82,7 @@ struct InputCmd {
   bool shield = false;
   bool shockwave = false;
   bool crouch = false;
+  bool reload = false;
   bool debug_decal_report_present = false;
   int debug_decal_server_tick = 0;
   int debug_decal_shot_seq = 0;

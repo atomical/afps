@@ -19,8 +19,10 @@ Living spec: `docs/LIVING_SPEC.md`.
 - `Space`: jump
 - `C`: crouch
 - Mouse left/right: fire / ADS
-- `1` / `2` (or mouse wheel): weapon select
-- `Escape`: settings (audio + keyboard tabs)
+- `R`: reload
+- `1` to `9`, `0`, `-`, `=`, `[`, `]` (or mouse wheel): weapon select
+- `V`: shockwave
+- `Escape`: settings (audio, keys, controls, graphics, loadout)
 - `P` (hold): scoreboard overlay (player + kills)
 - `N`: toggle player name tags
 - `` ` `` (backquote): toggle debug overlays and print local coords

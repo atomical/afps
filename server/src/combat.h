@@ -201,6 +201,9 @@ void UpdateSwitchLockout(WeaponSwitchLockout &lockout, double dt);
 // gets the new capacity filled; otherwise changing the loadout would work as an instant reload.
 int MagazineAfterLoadoutChange(int ammo_in_mag, int next_max, bool fired_since_spawn);
 
+// Whether a requested reload does anything: not while one is running, and not with a full magazine.
+bool CanStartReload(int ammo_in_mag, int max_ammo, double reload_timer, double reload_seconds);
+
 // Adds pickup ammo (amount <= 0 fills the magazine). A full magazine ends any reload in progress.
 void ApplyAmmoPickup(int &ammo_in_mag, double &reload_timer, int amount, int max_ammo);
 

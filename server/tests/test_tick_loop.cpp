@@ -170,7 +170,8 @@ public:
     builder.Finish(request.Finish());
     Send(kUnreliableChannelLabel, MessageType::FireWeaponRequest, builder, server_seq_ack);
   }
-  void Input(int slot, bool decal_report = false, double move_x = 0.0, double move_y = 0.0) {
+  void Input(int slot, bool decal_report = false, double move_x = 0.0, double move_y = 0.0,
+             bool reload = false) {
     flatbuffers::FlatBufferBuilder builder;
     fbs::InputCmdBuilder input(builder);
     input.add_input_seq(++input_seq_);
@@ -178,6 +179,7 @@ public:
     input.add_debug_decal_report_present(decal_report);
     input.add_move_x(move_x);
     input.add_move_y(move_y);
+    input.add_reload(reload);
     builder.Finish(input.Finish());
     Send(kUnreliableChannelLabel, MessageType::InputCmd, builder);
   }
@@ -190,6 +192,10 @@ public:
   std::vector<Shot> shots() {
     std::scoped_lock lock(mutex_);
     return shots_;
+  }
+  int reloads() {
+    std::scoped_lock lock(mutex_);
+    return reloads_;
   }
   int hit_confirms() {
     std::scoped_lock lock(mutex_);
@@ -285,6 +291,8 @@ private:
           shots_.push_back({shot->weapon_slot(), batch->server_tick()});
         } else if (type == fbs::FxEvent::HitConfirmedFx) {
           hit_confirms_ += 1;
+        } else if (type == fbs::FxEvent::ReloadFx) {
+          reloads_ += 1;
         }
       }
     }
@@ -296,6 +304,7 @@ private:
   std::vector<Shot> shots_;
   int snapshots_ = 0;
   int hit_confirms_ = 0;
+  int reloads_ = 0;
   double health_ = 0.0;
   int deaths_ = 0;
   std::string nonce_;
@@ -382,6 +391,59 @@ TEST_CASE("TickLoop does not refill magazines when the loadout changes") {
   player.Loadout(kLoadoutExtendedMag);
   REQUIRE(WaitUntil([&] { return player.loadout() == kLoadoutExtendedMag; }));
   CHECK(player.ammo() == base);
+}
+
+TEST_CASE("TickLoop reloads once when asked, and only a used magazine") {
+  Game game;
+  Player player(game.store);
+  REQUIRE(player.joined());
+  player.Input(0);
+  const int full = player.ammo();
+  const auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(150)); };
+
+  // A full magazine has nothing to reload.
+  player.Input(0, false, 0.0, 0.0, true);
+  pause();
+  CHECK(player.reloads() == 0);
+
+  player.Input(0);
+  player.Fire(0);
+  REQUIRE(WaitUntil([&] { return player.ammo() == full - 1; }));
+  // The key is held from here on. The server also repeats the last input while none arrives.
+  player.Input(0, false, 0.0, 0.0, true);
+  REQUIRE(WaitUntil([&] { return player.reloads() == 1; }));
+  player.Input(0, false, 0.0, 0.0, true);
+  // Pressing again during the reload does not start over.
+  player.Input(0);
+  player.Input(0, false, 0.0, 0.0, true);
+  // Nothing fires until it is done.
+  player.Fire(0);
+  pause();
+  CHECK(player.shots().size() == 1);
+  REQUIRE(WaitUntil([&] { return player.ammo() == full; }));
+
+  // Still held: the next shot must not trigger another reload.
+  player.Fire(0);
+  REQUIRE(WaitUntil([&] { return player.ammo() == full - 1; }));
+  player.Input(0, false, 0.0, 0.0, true);
+  pause();
+  CHECK(player.reloads() == 1);
+}
+
+TEST_CASE("TickLoop fires a shot sent just before the reload key") {
+  Game game;
+  Player player(game.store);
+  REQUIRE(player.joined());
+  player.Input(0);
+  player.Fire(0);
+  REQUIRE(WaitUntil([&] { return player.shots().size() == 1; }));
+  // The second weapon's shot is held for the switch lockout, and the reload waits for it.
+  player.Fire(0);
+  player.Fire(2);
+  player.Input(2, false, 0.0, 0.0, true);
+  REQUIRE(WaitUntil([&] { return player.reloads() == 1; }));
+  const auto shots = player.shots();
+  CHECK(shots.back().slot == 2);
 }
 
 TEST_CASE("TickLoop does not confirm hits on the shooter") {

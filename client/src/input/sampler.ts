@@ -1,3 +1,14 @@
+import {
+  DEFAULT_BINDINGS,
+  WEAPON_SLOT_ACTIONS,
+  isMouseCode,
+  mouseCode,
+  type InputAction,
+  type InputBindings
+} from './actions';
+
+export { DEFAULT_BINDINGS, type InputBindings };
+
 export interface InputSample {
   moveX: number;
   moveY: number;
@@ -12,7 +23,14 @@ export interface InputSample {
   grapple: boolean;
   shield: boolean;
   shockwave: boolean;
+  /** True for one sample per press, so that holding the key does not ask again. */
+  reload: boolean;
   weaponSlot: number;
+}
+
+export interface InputToggles {
+  ads: boolean;
+  crouch: boolean;
 }
 
 export interface InputSampler {
@@ -20,41 +38,13 @@ export interface InputSampler {
   /** Mouse movement since the last call or sample. It is then left out of the next sample. */
   takeLook: () => { x: number; y: number };
   setBindings: (bindings: InputBindings) => void;
+  /** Makes a press switch aiming or crouching on or off instead of lasting while held. */
+  setToggles: (toggles: InputToggles) => void;
+  /** Ends aiming and crouching that were switched on by a press. */
+  releaseToggles: () => void;
   reset: () => void;
   dispose: () => void;
 }
-
-export interface InputBindings {
-  forward: string[];
-  backward: string[];
-  left: string[];
-  right: string[];
-  jump: string[];
-  sprint: string[];
-  crouch: string[];
-  dash: string[];
-  grapple: string[];
-  shield: string[];
-  shockwave: string[];
-  weaponSlot1: string[];
-  weaponSlot2: string[];
-}
-
-export const DEFAULT_BINDINGS: InputBindings = {
-  forward: ['KeyW', 'ArrowUp'],
-  backward: ['KeyS', 'ArrowDown'],
-  left: ['KeyA', 'ArrowLeft'],
-  right: ['KeyD', 'ArrowRight'],
-  jump: ['Space'],
-  sprint: ['ShiftLeft', 'ShiftRight'],
-  crouch: ['KeyC'],
-  dash: ['KeyE'],
-  grapple: ['KeyQ'],
-  shield: ['KeyF'],
-  shockwave: ['KeyR'],
-  weaponSlot1: ['Digit1', 'Numpad1'],
-  weaponSlot2: ['Digit2', 'Numpad2']
-};
 
 const safeNumber = (value: number) => (Number.isFinite(value) ? value : 0);
 
@@ -70,6 +60,7 @@ export interface InputSamplerOptions {
   /** While this returns false (menu open) keys do not reach the game. */
   isKeyboardActive?: () => boolean;
   initialWeaponSlot?: number;
+  toggles?: InputToggles;
 }
 
 export const createInputSampler = ({
@@ -78,14 +69,15 @@ export const createInputSampler = ({
   weaponSlots = 2,
   isMouseActive = () => true,
   isKeyboardActive = () => true,
-  initialWeaponSlot = 0
+  initialWeaponSlot = 0,
+  toggles = { ads: false, crouch: false }
 }: InputSamplerOptions): InputSampler => {
   const pressed = new Set<string>();
   // Presses since the last sample, so a tap that ends before the next sample still registers once.
   const tapped = new Set<string>();
-  let fire = false;
-  let fireTapped = false;
-  let ads = false;
+  let currentToggles = toggles;
+  let adsOn = false;
+  let crouchOn = false;
   let suppressContextMenu = false;
   let lookDeltaX = 0;
   let lookDeltaY = 0;
@@ -100,28 +92,63 @@ export const createInputSampler = ({
 
   let weaponSlot = Number.isFinite(initialWeaponSlot) ? wrapWeaponSlot(initialWeaponSlot) : 0;
 
+  const isAction = (action: InputAction, code: string) => currentBindings[action]?.includes(code) ?? false;
+  const isUsed = (code: string) => Object.values(currentBindings).some((codes) => codes.includes(code));
+
+  const dropCodes = (codes: Set<string>, matches: (code: string) => boolean) => {
+    for (const code of codes) {
+      if (matches(code)) {
+        codes.delete(code);
+      }
+    }
+  };
+
+  const press = (code: string) => {
+    tapped.add(code);
+    if (isAction('ads', code)) {
+      adsOn = !adsOn;
+    }
+    if (isAction('crouch', code)) {
+      crouchOn = !crouchOn;
+    }
+    const slot = WEAPON_SLOT_ACTIONS.findIndex((action) => isAction(action, code));
+    if (slot >= 0 && slot < weaponSlotCount) {
+      weaponSlot = slot;
+    } else if (isAction('nextWeapon', code)) {
+      weaponSlot = wrapWeaponSlot(weaponSlot + 1);
+    } else if (isAction('previousWeapon', code)) {
+      weaponSlot = wrapWeaponSlot(weaponSlot - 1);
+    }
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
     if (!isKeyboardActive()) {
       return;
     }
+    if (isMouseActive() && !event.metaKey && isUsed(event.code)) {
+      // While playing, keys such as Tab, or S with Ctrl held to crouch, belong to the game.
+      event.preventDefault();
+    }
     pressed.add(event.code);
     if (!event.repeat) {
-      tapped.add(event.code);
-    }
-    if (currentBindings.weaponSlot1.includes(event.code)) {
-      weaponSlot = 0;
-    } else if (currentBindings.weaponSlot2.includes(event.code)) {
-      weaponSlot = 1;
+      press(event.code);
     }
   };
 
   const onKeyUp = (event: KeyboardEvent) => {
     if (event.code === 'MetaLeft' || event.code === 'MetaRight') {
       // macOS sends no keyup for keys released while Cmd is held, so they would stay pressed.
-      pressed.clear();
+      dropCodes(pressed, (code) => !isMouseCode(code));
       return;
     }
     pressed.delete(event.code);
+  };
+
+  // Middle click scrolls and the side buttons leave the page.
+  const blockBrowserAction = (event: MouseEvent) => {
+    if (isMouseActive() && event.button !== 0 && event.button !== 2) {
+      event.preventDefault();
+    }
   };
 
   const onMouseDown = (event: MouseEvent) => {
@@ -132,22 +159,14 @@ export const createInputSampler = ({
     if (!isMouseActive()) {
       return;
     }
-    if (event.button === 0) {
-      fire = true;
-      fireTapped = true;
-    }
-    if (event.button === 2) {
-      ads = true;
-    }
+    blockBrowserAction(event);
+    pressed.add(mouseCode(event.button));
+    press(mouseCode(event.button));
   };
 
   const onMouseUp = (event: MouseEvent) => {
-    if (event.button === 0) {
-      fire = false;
-    }
-    if (event.button === 2) {
-      ads = false;
-    }
+    blockBrowserAction(event);
+    pressed.delete(mouseCode(event.button));
   };
 
   const onMouseMove = (event: MouseEvent) => {
@@ -156,23 +175,25 @@ export const createInputSampler = ({
   };
 
   const onWheel = (event: WheelEvent) => {
-    if (weaponSlotCount <= 1 || !isMouseActive()) {
+    if (!isMouseActive()) {
       return;
     }
     if (!Number.isFinite(event.deltaY) || event.deltaY === 0) {
       return;
     }
     event.preventDefault();
-    const dir = event.deltaY > 0 ? 1 : -1;
-    weaponSlot = wrapWeaponSlot(weaponSlot + dir);
+    press(event.deltaY > 0 ? 'WheelDown' : 'WheelUp');
+  };
+
+  const releaseToggles = () => {
+    adsOn = false;
+    crouchOn = false;
   };
 
   const clearState = () => {
     pressed.clear();
     tapped.clear();
-    fire = false;
-    fireTapped = false;
-    ads = false;
+    releaseToggles();
     suppressContextMenu = false;
     lookDeltaX = 0;
     lookDeltaY = 0;
@@ -198,13 +219,14 @@ export const createInputSampler = ({
 
   const sample = (): InputSample => {
     if (!isMouseActive()) {
-      fire = false;
-      fireTapped = false;
-      ads = false;
+      dropCodes(pressed, isMouseCode);
+      dropCodes(tapped, isMouseCode);
+      adsOn = false;
     }
     if (!isKeyboardActive()) {
-      pressed.clear();
-      tapped.clear();
+      dropCodes(pressed, (code) => !isMouseCode(code));
+      dropCodes(tapped, (code) => !isMouseCode(code));
+      releaseToggles();
     }
     const forward = isAnyPressed(pressed, currentBindings.forward);
     const backward = isAnyPressed(pressed, currentBindings.backward);
@@ -212,7 +234,9 @@ export const createInputSampler = ({
     const right = isAnyPressed(pressed, currentBindings.right);
     const jump = isPressedOrTapped(currentBindings.jump);
     const sprint = isAnyPressed(pressed, currentBindings.sprint);
-    const crouch = isAnyPressed(pressed, currentBindings.crouch);
+    const crouch = currentToggles.crouch ? crouchOn : isAnyPressed(pressed, currentBindings.crouch);
+    const ads = currentToggles.ads ? adsOn : isAnyPressed(pressed, currentBindings.ads);
+    const fire = isPressedOrTapped(currentBindings.fire);
     const dash = isPressedOrTapped(currentBindings.dash);
     const grapple = isPressedOrTapped(currentBindings.grapple);
     const shield = isPressedOrTapped(currentBindings.shield);
@@ -227,7 +251,7 @@ export const createInputSampler = ({
       lookDeltaX: safeNumber(lookDeltaX),
       lookDeltaY: safeNumber(lookDeltaY),
       jump,
-      fire: fire || fireTapped,
+      fire,
       ads,
       sprint,
       crouch,
@@ -235,13 +259,13 @@ export const createInputSampler = ({
       grapple,
       shield,
       shockwave,
+      reload: isAnyPressed(tapped, currentBindings.reload),
       weaponSlot
     };
 
     lookDeltaX = 0;
     lookDeltaY = 0;
     tapped.clear();
-    fireTapped = false;
 
     return sampleValue;
   };
@@ -262,6 +286,11 @@ export const createInputSampler = ({
     currentBindings = nextBindings;
   };
 
+  const setToggles = (next: InputToggles) => {
+    currentToggles = next;
+    releaseToggles();
+  };
+
   const takeLook = () => {
     const look = { x: safeNumber(lookDeltaX), y: safeNumber(lookDeltaY) };
     lookDeltaX = 0;
@@ -269,5 +298,5 @@ export const createInputSampler = ({
     return look;
   };
 
-  return { sample, takeLook, setBindings, reset: clearState, dispose };
+  return { sample, takeLook, setBindings, setToggles, releaseToggles, reset: clearState, dispose };
 };

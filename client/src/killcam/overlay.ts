@@ -1,6 +1,8 @@
 export interface KillCamOverlay {
   show: (killer: string, weapon: string | null) => void;
   hide: () => void;
+  /** Name of the key that skips, or an empty string when there is none. */
+  setSkipKey: (key: string) => void;
 }
 
 export const createKillCamOverlay = (doc: Document, containerId = 'app'): KillCamOverlay => {
@@ -19,7 +21,10 @@ export const createKillCamOverlay = (doc: Document, containerId = 'app'): KillCa
   weaponLine.className = 'killcam-weapon';
   const hint = doc.createElement('div');
   hint.className = 'killcam-hint';
-  hint.textContent = 'X to skip';
+  const setSkipKey = (key: string) => {
+    hint.textContent = key ? `${key} to skip` : '';
+  };
+  setSkipKey('X');
   caption.append(killerLine, weaponLine, hint);
   element.append(title, caption);
   host.appendChild(element);
@@ -35,6 +40,7 @@ export const createKillCamOverlay = (doc: Document, containerId = 'app'): KillCa
     hide: () => {
       element.dataset.visible = 'false';
       delete host.dataset.killcam;
-    }
+    },
+    setSkipKey
   };
 };

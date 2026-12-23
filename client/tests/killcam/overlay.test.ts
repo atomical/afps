@@ -15,6 +15,11 @@ describe('kill cam overlay', () => {
     expect(element.textContent).toContain('Rifle');
     expect(element.querySelector('b')).toBeNull();
     expect(host.dataset.killcam).toBe('true');
+    expect(element.textContent).toContain('X to skip');
+    overlay.setSkipKey('Space');
+    expect(element.textContent).toContain('Space to skip');
+    overlay.setSkipKey('');
+    expect(element.textContent).not.toContain('to skip');
     overlay.hide();
     expect(element.dataset.visible).toBe('false');
     expect(host.dataset.killcam).toBeUndefined();

@@ -48,4 +48,24 @@ describe('startApp', () => {
 
     result.stop();
   });
+
+  it('draws at the ratio it is given, on resize and when asked again', () => {
+    const win = createFakeWindow();
+    let scale = 0.5;
+    const { app, stop, refreshViewport } = startApp({
+      three: createFakeThree(),
+      document,
+      window: win as unknown as Window,
+      resolvePixelRatio: (deviceRatio) => deviceRatio * scale
+    });
+    const renderer = app.state.renderer as FakeRenderer;
+    expect(renderer.pixelRatio).toBe(1);
+    scale = 0.75;
+    refreshViewport();
+    expect(renderer.pixelRatio).toBe(1.5);
+    expect(renderer.size).toEqual({ width: 800, height: 600 });
+    win.triggerResize(1024, 768, 4);
+    expect(renderer.pixelRatio).toBe(3);
+    stop();
+  });
 });

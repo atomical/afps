@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createInputSampler, type InputBindings } from '../../src/input/sampler';
+import { DEFAULT_BINDINGS, createInputSampler, type InputBindings } from '../../src/input/sampler';
 
 const dispatchKey = (type: 'keydown' | 'keyup', code: string) => {
   window.dispatchEvent(new KeyboardEvent(type, { code }));
@@ -49,7 +49,7 @@ describe('input sampler', () => {
     dispatchKey('keydown', 'KeyE');
     dispatchKey('keydown', 'KeyQ');
     dispatchKey('keydown', 'KeyF');
-    dispatchKey('keydown', 'KeyR');
+    dispatchKey('keydown', 'KeyV');
     dispatchKey('keydown', 'Digit2');
 
     let sample = sampler.sample();
@@ -70,7 +70,7 @@ describe('input sampler', () => {
     dispatchKey('keyup', 'KeyE');
     dispatchKey('keyup', 'KeyQ');
     dispatchKey('keyup', 'KeyF');
-    dispatchKey('keyup', 'KeyR');
+    dispatchKey('keyup', 'KeyV');
     dispatchKey('keyup', 'Digit2');
 
     sample = sampler.sample();
@@ -130,6 +130,108 @@ describe('input sampler', () => {
     window.dispatchEvent(contextAfter);
     expect(contextAfter.defaultPrevented).toBe(false);
 
+    sampler.dispose();
+  });
+
+  it('asks for a reload once per press, however long the key is held', () => {
+    const sampler = createInputSampler({ target: window });
+    dispatchKey('keydown', 'KeyR');
+    expect(sampler.sample().reload).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', repeat: true }));
+    expect(sampler.sample().reload).toBe(false);
+    dispatchKey('keyup', 'KeyR');
+    dispatchKey('keydown', 'KeyR');
+    expect(sampler.sample().reload).toBe(true);
+    sampler.dispose();
+  });
+
+  it('selects all 14 weapons with keys', () => {
+    const sampler = createInputSampler({ target: window, weaponSlots: 14 });
+    const codes = ['Digit1', 'Numpad2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0'];
+    [...codes, 'Minus', 'Equal', 'BracketLeft', 'BracketRight'].forEach((code, slot) => {
+      dispatchKey('keydown', code);
+      expect(sampler.sample().weaponSlot).toBe(slot);
+      dispatchKey('keyup', code);
+    });
+    sampler.dispose();
+
+    const few = createInputSampler({ target: window, weaponSlots: 2 });
+    dispatchKey('keydown', 'Digit3');
+    expect(few.sample().weaponSlot).toBe(0);
+    few.dispose();
+  });
+
+  it('moves any action to another key, mouse button or the wheel', () => {
+    const bindings = {
+      ...DEFAULT_BINDINGS,
+      fire: ['KeyG'],
+      ads: ['Mouse3'],
+      jump: ['WheelDown'],
+      nextWeapon: ['Mouse1'],
+      forward: ['Mouse4']
+    };
+    const sampler = createInputSampler({ target: window, weaponSlots: 4, bindings });
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 0 }));
+    expect(sampler.sample().fire).toBe(false);
+    dispatchKey('keydown', 'KeyG');
+    const side = new MouseEvent('mousedown', { button: 3, cancelable: true });
+    window.dispatchEvent(side);
+    // The browser would go back a page.
+    expect(side.defaultPrevented).toBe(true);
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 4 }));
+    window.dispatchEvent(new MouseEvent('mousedown', { button: 1 }));
+    dispatchWheel(1);
+    expect(sampler.sample()).toMatchObject({ fire: true, ads: true, moveY: 1, jump: true, weaponSlot: 1 });
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 3 }));
+    expect(sampler.sample()).toMatchObject({ fire: true, ads: false, moveY: 1, jump: false, weaponSlot: 1 });
+    sampler.dispose();
+  });
+
+  it('keeps bound keys from the browser only while playing', () => {
+    let playing = true;
+    const sampler = createInputSampler({ target: window, isMouseActive: () => playing });
+    const press = (code: string, init: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent('keydown', { code, cancelable: true, ...init });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(press('KeyS', { ctrlKey: true })).toBe(true);
+    expect(press('KeyS', { metaKey: true })).toBe(false);
+    expect(press('F5')).toBe(false);
+    playing = false;
+    expect(press('KeyS')).toBe(false);
+    sampler.dispose();
+  });
+
+  it('switches aiming and crouching on and off when set to toggle', () => {
+    const sampler = createInputSampler({ target: window });
+    const aim = () => {
+      window.dispatchEvent(new MouseEvent('mousedown', { button: 2 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { button: 2 }));
+    };
+    const crouch = () => {
+      dispatchKey('keydown', 'KeyC');
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyC', repeat: true }));
+      dispatchKey('keyup', 'KeyC');
+    };
+    aim();
+    crouch();
+    expect(sampler.sample()).toMatchObject({ ads: false, crouch: false });
+
+    sampler.setToggles({ ads: true, crouch: true });
+    expect(sampler.sample()).toMatchObject({ ads: false, crouch: false });
+    aim();
+    crouch();
+    expect(sampler.sample()).toMatchObject({ ads: true, crouch: true });
+    expect(sampler.sample()).toMatchObject({ ads: true, crouch: true });
+    aim();
+    expect(sampler.sample()).toMatchObject({ ads: false, crouch: true });
+    aim();
+    sampler.releaseToggles();
+    expect(sampler.sample()).toMatchObject({ ads: false, crouch: false });
+    crouch();
+    sampler.reset();
+    expect(sampler.sample().crouch).toBe(false);
     sampler.dispose();
   });
 
@@ -253,6 +355,7 @@ describe('input sampler', () => {
   it('supports custom bindings updates', () => {
     const sampler = createInputSampler({ target: window });
     const custom: InputBindings = {
+      ...DEFAULT_BINDINGS,
       forward: ['KeyI'],
       backward: ['KeyK'],
       left: ['KeyJ'],
@@ -357,7 +460,7 @@ describe('input sampler', () => {
 
   it('reports a tap that ends between samples exactly once', () => {
     const sampler = createInputSampler({ target: window });
-    const actions = { jump: 'Space', dash: 'KeyE', grapple: 'KeyQ', shield: 'KeyF', shockwave: 'KeyR' } as const;
+    const actions = { jump: 'Space', dash: 'KeyE', grapple: 'KeyQ', shield: 'KeyF', shockwave: 'KeyV', reload: 'KeyR' } as const;
 
     for (const code of Object.values(actions)) {
       dispatchKey('keydown', code);
@@ -443,10 +546,10 @@ describe('input sampler', () => {
     dispatchKey('keydown', 'KeyW');
     expect(sampler.sample().moveY).toBe(1);
     menuOpen = true;
-    for (const code of ['KeyD', 'Space', 'KeyR', 'KeyF', 'Digit2']) {
+    for (const code of ['KeyD', 'Space', 'KeyV', 'KeyR', 'KeyF', 'Digit2']) {
       dispatchKey('keydown', code);
     }
-    const idle = { moveX: 0, moveY: 0, jump: false, shockwave: false, shield: false, weaponSlot: 0 };
+    const idle = { moveX: 0, moveY: 0, jump: false, shockwave: false, reload: false, shield: false, weaponSlot: 0 };
     expect(sampler.sample()).toMatchObject(idle);
 
     menuOpen = false;
