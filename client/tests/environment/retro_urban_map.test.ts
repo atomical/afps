@@ -215,6 +215,58 @@ describe('retro urban map loader', () => {
     }
   });
 
+  it('hands out the final colliders before any model loads', async () => {
+    mode = 'ok';
+    const { scene } = makeScene();
+    let loadsBefore = -1;
+    let early: unknown;
+    const loaded = await loadRetroUrbanMap(scene, {
+      procedural: true,
+      seed: 5,
+      arenaHalfSize: 30,
+      onColliders: (colliders) => {
+        loadsBefore = loadCalls.length;
+        early = structuredClone(colliders);
+      }
+    });
+    expect(loadsBefore).toBe(0);
+    expect(loaded.colliders.length).toBeGreaterThan(0);
+    expect(early).toEqual(loaded.colliders);
+  });
+
+  it('keeps colliders and cleans up when the load fails part way', async () => {
+    mode = 'ok';
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const removed: unknown[] = [];
+    let adds = 0;
+    const scene = {
+      add: () => {
+        adds += 1;
+        if (adds > 3) {
+          throw new Error('scene failed');
+        }
+      },
+      remove: (child: unknown) => removed.push(child)
+    };
+    const options = { procedural: true, seed: 5, arenaHalfSize: 30 };
+    const failed = await loadRetroUrbanMap(scene, options);
+    expect(failed.colliders).toEqual((await loadRetroUrbanMap(makeScene().scene, options)).colliders);
+    failed.dispose();
+    expect(removed).toHaveLength(3);
+    warnSpy.mockRestore();
+  });
+
+  it('retries models that failed on the next load', async () => {
+    const options = { procedural: true, seed: 5, arenaHalfSize: 30 };
+    mode = 'error';
+    const broken = await loadRetroUrbanMap(makeScene().scene, options);
+    expect(broken.loaded).toBe(0);
+    mode = 'ok';
+    const retried = await loadRetroUrbanMap(makeScene().scene, options);
+    expect(retried.failed).toBe(0);
+    expect(retried.loaded).toBe(broken.placements);
+  });
+
   it('filters invalid placements and handles loader failures gracefully', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,

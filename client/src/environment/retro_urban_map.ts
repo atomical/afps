@@ -29,6 +29,8 @@ export interface LoadRetroUrbanMapOptions {
   generator?: ProceduralGeneratorType;
   arenaHalfSize?: number;
   tickRate?: number;
+  /** Called with the final colliders before any model loads, so movement does not wait for assets. */
+  onColliders?: (colliders: AabbCollider[]) => void;
 }
 
 export interface LoadedRetroUrbanMap {
@@ -599,6 +601,12 @@ const getTemplate = (
     }
   });
   templateCache.set(url, pending);
+  void pending.then((gltf) => {
+    // A failure may be transient, so the next load tries again.
+    if (!gltf && templateCache.get(url) === pending) {
+      templateCache.delete(url);
+    }
+  });
   return pending;
 };
 
@@ -705,6 +713,17 @@ export const loadRetroUrbanMap = async (
   const enableInteriors =
     debugInteriors || (import.meta.env?.[ENABLE_INTERIORS_FLAG] ?? '') === 'true';
   const added: Object3DLike[] = [];
+  let colliders: AabbCollider[] = [];
+
+  const dispose = () => {
+    if (!scene.remove) {
+      return;
+    }
+    for (let i = added.length - 1; i >= 0; i -= 1) {
+      scene.remove(added[i]!);
+    }
+    added.length = 0;
+  };
 
   try {
     const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
@@ -719,6 +738,9 @@ export const loadRetroUrbanMap = async (
           })
         )
       : await loadLegacyManifest(tickRate);
+
+    colliders = sanitizeColliders(manifest.colliders);
+    options.onColliders?.(colliders);
 
     maybeSetMapDebug(manifest.debug);
     if (
@@ -816,23 +838,12 @@ export const loadRetroUrbanMap = async (
       await addRoadGraphDebug(scene, manifest.debug, added);
     }
 
-    const colliders = sanitizeColliders(manifest.colliders);
     if (debugColliders) {
       await addColliderDebugMeshes(scene, colliders, added);
     }
 
     stats.complete = true;
     maybeSetMapStats(stats);
-
-    const dispose = () => {
-      if (!scene.remove) {
-        return;
-      }
-      for (let i = added.length - 1; i >= 0; i -= 1) {
-        scene.remove(added[i]!);
-      }
-      added.length = 0;
-    };
 
     return {
       seed: manifest.seed >>> 0,
@@ -850,12 +861,12 @@ export const loadRetroUrbanMap = async (
     maybeSetMapDebug(undefined);
     return {
       seed: seed >>> 0,
-      colliders: [],
+      colliders,
       pickupSpawns: [],
       placements: 0,
       loaded: 0,
       failed: 0,
-      dispose: () => {}
+      dispose
     };
   }
 };

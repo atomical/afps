@@ -597,14 +597,19 @@ export const createApp = ({
       seed,
       procedural,
       arenaHalfSize: SIM_CONFIG.arenaHalfSize,
-      tickRate: DEFAULTS.tickRate
+      tickRate: DEFAULTS.tickRate,
+      onColliders: (colliders) => {
+        if (token === mapLoadToken) {
+          setWorldColliders(colliders);
+        }
+      }
     });
-    if (!next) {
-      setWorldColliders([]);
+    if (token !== mapLoadToken) {
+      next?.dispose();
       return;
     }
-    if (token !== mapLoadToken) {
-      next.dispose();
+    if (!next) {
+      setWorldColliders([]);
       return;
     }
     mapHandle?.dispose();
@@ -615,7 +620,8 @@ export const createApp = ({
 
   const setMapSeed = (seed: number) => {
     const safeSeed = Number.isFinite(seed) ? Math.floor(seed) >>> 0 : 0;
-    if (mapHandle && safeSeed === activeMapSeed) {
+    // A map with missing models is loaded again when the next session starts.
+    if (mapHandle && safeSeed === activeMapSeed && !(mapHandle.failed > 0)) {
       return;
     }
     activeMapSeed = safeSeed;
