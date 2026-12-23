@@ -47,6 +47,8 @@ export const startMatch = async (serverArgs: string[] = []): Promise<Match> => {
     ],
     { cwd: join(CLIENT_DIR, '../server') }
   );
+  // Also when the test runner dies without cleaning up.
+  process.once('exit', () => server.kill());
   const failed = new Promise<never>((_, fail) => {
     server.once('error', fail);
     server.once('exit', (code) => fail(new Error(`server exited with ${code}\n${log.slice(-2000)}`)));
@@ -152,6 +154,10 @@ const openPage = async (browser: Browser, url: string, name: string): Promise<Pa
       }
       WebGL2RenderingContext.prototype.drawArraysInstanced = () => {};
       WebGL2RenderingContext.prototype.drawElementsInstanced = () => {};
+      // Ten frames a second is plenty: input, prediction and the network run on timers of their own.
+      const nextFrame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (callback) => window.setTimeout(() => nextFrame(callback), 100);
+      window.cancelAnimationFrame = (id) => window.clearTimeout(id);
     });
   }
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 120_000 });
