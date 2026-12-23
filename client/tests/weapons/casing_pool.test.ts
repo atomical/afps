@@ -331,4 +331,25 @@ describe('createCasingPool', () => {
       expect.objectContaining({ x: expect.any(Number) })
     );
   });
+
+  it('lands casings on the surface below them', async () => {
+    const baseModel = makeMesh();
+    loadMock.mockImplementation((_file: string, onLoad: (gltf: { scene: unknown }) => void) => {
+      onLoad({ scene: baseModel });
+    });
+    const pool = createCasingPool({
+      three: {} as unknown as Parameters<typeof createCasingPool>[0]['three'],
+      scene: makeScene() as unknown as Parameters<typeof createCasingPool>[0]['scene'],
+      audio: { playPositional: vi.fn() } as unknown as Parameters<typeof createCasingPool>[0]['audio'],
+      impactSounds: [],
+      getSurfaceHeight: () => 2.8
+    });
+    await pool.ready;
+    pool.spawn({ ...makePayload(), position: { x: 0, y: 4, z: 0 }, lifetimeSeconds: 5 });
+    for (let i = 0; i < 120; i += 1) {
+      pool.update(1 / 60);
+    }
+    expect(baseModel.position.y).toBeGreaterThan(2.7);
+    expect(baseModel.position.y).toBeLessThan(2.9);
+  });
 });

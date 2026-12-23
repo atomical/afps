@@ -425,4 +425,44 @@ describe('input sampler', () => {
 
     sampler.dispose();
   });
+
+  it('keeps keys out of the game while a menu is open', () => {
+    let menuOpen = false;
+    const sampler = createInputSampler({ target: window, isKeyboardActive: () => !menuOpen });
+
+    dispatchKey('keydown', 'KeyW');
+    expect(sampler.sample().moveY).toBe(1);
+    menuOpen = true;
+    for (const code of ['KeyD', 'Space', 'KeyR', 'KeyF', 'Digit2']) {
+      dispatchKey('keydown', code);
+    }
+    const idle = { moveX: 0, moveY: 0, jump: false, shockwave: false, shield: false, weaponSlot: 0 };
+    expect(sampler.sample()).toMatchObject(idle);
+
+    menuOpen = false;
+    expect(sampler.sample()).toMatchObject(idle);
+    dispatchKey('keydown', 'KeyW');
+    expect(sampler.sample().moveY).toBe(1);
+    sampler.dispose();
+  });
+
+  it('releases keys whose keyup macOS swallowed while Cmd was held', () => {
+    const sampler = createInputSampler({ target: window });
+    dispatchKey('keydown', 'KeyW');
+    dispatchKey('keydown', 'MetaLeft');
+    dispatchKey('keyup', 'MetaLeft');
+    expect(sampler.sample().moveY).toBe(0);
+    sampler.dispose();
+  });
+
+  it('starts at the given weapon slot', () => {
+    const slotOf = (initialWeaponSlot: number) => {
+      const sampler = createInputSampler({ target: window, weaponSlots: 14, initialWeaponSlot });
+      const { weaponSlot } = sampler.sample();
+      sampler.dispose();
+      return weaponSlot;
+    };
+    expect(slotOf(6)).toBe(6);
+    expect(slotOf(Number.NaN)).toBe(0);
+  });
 });

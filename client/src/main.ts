@@ -60,6 +60,11 @@ import { createKillCam, describeKillWeapon } from './killcam/killcam';
 import { createKillCamOverlay } from './killcam/overlay';
 import { loadKillCamEnabled, saveKillCamEnabled } from './killcam/settings';
 import { createReplayStage, viewDirection } from './killcam/stage';
+import { resolveViewmodelTracer } from './environment/viewmodel_muzzle';
+import { createRetryPolicy, MAX_RETRY_ATTEMPTS } from './net/retry_policy';
+import { resolveStorage } from './profile/safe_storage';
+import { createConnectionActions } from './ui/connection_actions';
+import { createLoadoutSync, type LoadoutSync } from './weapons/loadout_sync';
 
 const three = {
   ...THREE,
@@ -89,7 +94,6 @@ const PLAYER_STALE_MS = 8000;
 const SERVER_STALE_TIMEOUT_MS = 4000;
 const SERVER_STALE_POLL_INTERVAL_MS = 500;
 const FOOTSTEP_STRIDE = resolvePlayerHeight(SIM_CONFIG);
-const RECONNECT_DELAY_MS = 1000;
 const PROJECTILE_IMPACT_SIZE_DEFAULT = 0.5;
 const PROJECTILE_IMPACT_TTL_DEFAULT = 0.16;
 const GRENADE_PROJECTILE_IMPACT_SIZE = 1.35;
@@ -967,46 +971,7 @@ const createWorldSurfaceProjector = (
   };
 };
 
-const createMemoryStorage = (): Storage => {
-  const entries = new Map<string, string>();
-  return {
-    getItem: (key) => entries.get(key) ?? null,
-    setItem: (key, value) => {
-      entries.set(key, value);
-    },
-    removeItem: (key) => {
-      entries.delete(key);
-    },
-    clear: () => {
-      entries.clear();
-    },
-    key: (index) => Array.from(entries.keys())[index] ?? null,
-    get length() {
-      return entries.size;
-    }
-  };
-};
-
-const ensureStorage = (storage?: Storage) => {
-  if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
-    return storage;
-  }
-  const memoryStorage = createMemoryStorage();
-  if (storage && typeof storage === 'object') {
-    try {
-      Object.assign(storage, memoryStorage);
-    } catch {}
-  }
-  if (typeof window !== 'undefined') {
-    try {
-      Object.defineProperty(window, 'localStorage', { value: memoryStorage, configurable: true });
-    } catch {}
-  }
-  return memoryStorage;
-};
-
-const localStorageRef =
-  typeof window !== 'undefined' ? ensureStorage(window.localStorage) : ensureStorage(undefined);
+const localStorageRef = resolveStorage(() => window.localStorage);
 const PROJECTION_TELEMETRY_HISTORY_LIMIT = 120;
 const projectionTelemetryHistory: ProjectionTelemetryEvent[] = [];
 let projectionTelemetryEnabled = false;
@@ -1153,7 +1118,8 @@ const casingPool = createCasingPool({
   three,
   scene: app.state.scene,
   audio: liveAudio,
-  impactSounds: ['casing:impact:1', 'casing:impact:2']
+  impactSounds: ['casing:impact:1', 'casing:impact:2'],
+  getSurfaceHeight: app.getSurfaceHeight
 });
 if (shouldValidateWeapons) {
   void casingPool.ready.then((ready) => {
@@ -1381,7 +1347,8 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
   }
   const pose = app.getPlayerPose();
   const horizontalSpeed = Math.hypot(pose.velX, pose.velY);
-  if (pose.posZ <= 0.05 && horizontalSpeed > 0.2) {
+  // Vertical speed is zero on the ground and on roofs alike.
+  if (Math.abs(pose.velZ) < 0.05 && horizontalSpeed > 0.2) {
     if (lastFootstepPos) {
       const dx = pose.posX - lastFootstepPos.x;
       const dy = pose.posY - lastFootstepPos.y;
@@ -1516,12 +1483,15 @@ let adsBlend = 0;
 let recoilPitch = 0;
 let recoilYaw = 0;
 let recoilRecovery = 0;
-let sendLoadoutBits: ((bits: number) => void) | null = null;
+let loadoutSync: LoadoutSync | null = null;
 let footstepDistance = 0;
 let lastFootstepAt = 0;
 let lastFootstepPos: { x: number; y: number } | null = null;
 let reconnecting = false;
 let reconnectTimer: number | null = null;
+// Set from the first failure until a session is up, so the player always sees why nothing happens.
+let connectionProblem = false;
+const retryPolicy = createRetryPolicy();
 let activeSession: WebRtcSession | null = null;
 let activeCleanup: (() => void) | null = null;
 let activeProfile: LocalPlayerProfile | null = null;
@@ -1563,7 +1533,7 @@ const settings = createSettingsOverlay(document, {
   onLoadoutBitsChange: (nextBits) => {
     localLoadoutBits = nextBits;
     saveLoadoutBits(nextBits, localStorageRef);
-    sendLoadoutBits?.(nextBits);
+    loadoutSync?.request(nextBits, window.performance.now());
   }
 });
 settings.setAudioSettings(savedAudioSettings);
@@ -1571,6 +1541,10 @@ let settingsVisible = false;
 const setSettingsVisible = (visible: boolean) => {
   settingsVisible = visible;
   settings.setVisible(visible);
+  if (visible) {
+    // Keys held while the menu opens must not keep moving the player.
+    sampler?.reset?.();
+  }
   if (visible && typeof document.exitPointerLock === 'function') {
     document.exitPointerLock();
   }
@@ -1691,7 +1665,8 @@ const logPlayerCoords = () => {
   });
 };
 const refreshStatusVisibility = () => {
-  status.setVisible(debugOverlaysVisible || reconnecting);
+  status.setVisible(debugOverlaysVisible || reconnecting || connectionProblem);
+  status.element.dataset.problem = connectionProblem ? 'true' : 'false';
   status.setMetricsVisible(debugOverlaysVisible || metricsVisible);
   status.element.dataset.reconnect = reconnecting ? 'true' : 'false';
   status.element.dataset.debug = debugOverlaysVisible ? 'true' : 'false';
@@ -1779,15 +1754,47 @@ window.addEventListener('blur', () => {
 
 if (!signalingUrl) {
   status.setState('disabled', 'Set VITE_SIGNALING_URL');
+  connectionProblem = true;
+  refreshStatusVisibility();
 } else if (!signalingAuthToken) {
   status.setState('disabled', 'Set VITE_SIGNALING_AUTH_TOKEN');
+  connectionProblem = true;
+  refreshStatusVisibility();
 } else {
   status.setState('idle', 'Awaiting pre-join');
   const storedProfile = loadProfile(localStorageRef);
-  const queueReconnectAttempt = () => {
+  const connectionActions = createConnectionActions(document, status.element, {
+    onRetry: () => {
+      retryPolicy.reset();
+      connectionActions.setMode('retrying');
+      if (activeProfile) {
+        void bootstrapNetwork(activeProfile);
+      }
+    },
+    // The pre-join screen is built once per page load and restores the saved name and character.
+    onLeave: () => window.location.reload()
+  });
+  window.addEventListener('beforeunload', () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  });
+  const queueReconnectAttempt = (reason: string) => {
     if (reconnectTimer !== null) {
       return;
     }
+    connectionProblem = true;
+    const retry = retryPolicy.next();
+    connectionActions.setMode(retry ? 'retrying' : 'failed');
+    if (!retry) {
+      status.setState('error', `Could not reach the server: ${reason}`);
+      document.exitPointerLock?.();
+      return;
+    }
+    status.setDetail(
+      `${reason}. Next try in ${retry.delayMs / 1000} s (${retry.attempt} of ${MAX_RETRY_ATTEMPTS})`
+    );
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null;
       if (!activeProfile) {
@@ -1797,7 +1804,7 @@ if (!signalingUrl) {
         return;
       }
       void bootstrapNetwork(activeProfile);
-    }, RECONNECT_DELAY_MS);
+    }, retry.delayMs);
   };
   const scheduleReconnect = (reason: string) => {
     if (!activeProfile) {
@@ -1821,9 +1828,9 @@ if (!signalingUrl) {
       }
     }
     status.setState('connecting', `Reconnecting: ${reason}`);
+    queueReconnectAttempt(`Reconnecting: ${reason}`);
     refreshStatusVisibility();
     refreshHudLockState();
-    queueReconnectAttempt();
   };
   const handlePlayerProfile = (profile: NetPlayerProfile) => {
     playerProfiles.set(profile.clientId, profile);
@@ -1982,9 +1989,15 @@ if (!signalingUrl) {
         Boolean(snapshot.clientId) &&
         snapshot.clientId === localConnectionId;
       if (snapshot.clientId) {
+        const previous = lastSnapshots.get(snapshot.clientId);
         lastSnapshots.set(snapshot.clientId, snapshot);
         playerLastSeenAt.set(snapshot.clientId, now);
-        refreshScoreboard();
+        if (!previous || previous.kills !== snapshot.kills) {
+          refreshScoreboard();
+        }
+      }
+      if (isLocalSnapshot) {
+        loadoutSync?.observe(snapshot.loadoutBits, now);
       }
       if (snapshot.clientId && !isLocalSnapshot) {
         remoteAvatars.upsertSnapshot(snapshot, now);
@@ -2586,7 +2599,12 @@ const debugFxLog = (...args: unknown[]) => {
               } else {
                 liveAudio.play(fireKey, { group: 'sfx', volume: baseVolume, playbackRate });
               }
-              if (fxSettings.muzzleFlash && muzzlePos && dir) {
+              // The traced muzzle is just in front of the eye; the shooter's own effects start at the
+              // gun on screen instead.
+              const isLocalShot = Boolean(localConnectionId) && event.shooterId === localConnectionId;
+              const viewmodelMuzzle = isLocalShot ? app.getViewmodelMuzzle() : null;
+              const flashPos = isLocalShot ? viewmodelMuzzle : muzzlePos;
+              if (fxSettings.muzzleFlash && flashPos && dir) {
                 const seed = (hashString(event.shooterId) ^ (event.shotSeq >>> 0)) >>> 0;
                 let size = weapon.kind === 'projectile' ? 0.42 : 0.34;
                 if (hasSuppressor) {
@@ -2598,7 +2616,7 @@ const debugFxLog = (...args: unknown[]) => {
                 if (hasOptic) {
                   size *= 0.95;
                 }
-                app.spawnMuzzleFlashVfx({ position: muzzlePos, dir, seed, size });
+                app.spawnMuzzleFlashVfx({ position: flashPos, dir, seed, size, followViewmodel: isLocalShot });
               }
               if (weapon.kind === 'hitscan' && trace && trace.showTracer && muzzlePos && fxSettings.tracers) {
                 let hitDistance = trace.hitDistance > 0 ? trace.hitDistance : weapon.range;
@@ -2620,11 +2638,16 @@ const debugFxLog = (...args: unknown[]) => {
                 } else if (hasCompensator) {
                   length *= 1.1;
                 }
-                app.spawnTracerVfx({
-                  origin: muzzlePos,
-                  dir: trace.dir,
-                  length
-                });
+                const fromGun = viewmodelMuzzle
+                  ? resolveViewmodelTracer(viewmodelMuzzle, advance(muzzlePos, trace.dir, length), trace.dir)
+                  : null;
+                if (fromGun || !viewmodelMuzzle) {
+                  app.spawnTracerVfx({
+                    origin: viewmodelMuzzle ?? muzzlePos,
+                    dir: fromGun?.dir ?? trace.dir,
+                    length: fromGun?.length ?? length
+                  });
+                }
               }
               if (dir && muzzlePos && !killCam.isActive()) {
                 spawnCasingFromShot(weapon, muzzlePos, dir, event.shooterId, event.shotSeq);
@@ -2881,6 +2904,9 @@ const debugFxLog = (...args: unknown[]) => {
             : '';
         status.setState('connected', `conn ${session.connectionId}${keyframeDetail}`);
         reconnecting = false;
+        connectionProblem = false;
+        retryPolicy.reset();
+        connectionActions.setMode('hidden');
         if (reconnectTimer !== null) {
           window.clearTimeout(reconnectTimer);
           reconnectTimer = null;
@@ -2897,19 +2923,21 @@ const debugFxLog = (...args: unknown[]) => {
         hudStore.dispatch({ type: 'weaponCooldown', value: app.getWeaponCooldown(currentWeaponSlot) });
         hudStore.dispatch({ type: 'abilityCooldowns', value: app.getAbilityCooldowns() });
 
-        sendLoadoutBits = (bits: number) => {
+        loadoutSync = createLoadoutSync((bits: number) => {
           const channel = session.unreliableChannel;
           if (!channel || channel.readyState !== 'open') {
             return;
           }
           channel.send(encodeSetLoadoutRequest(bits, session.nextClientMessageSeq(), session.getServerSeqAck()));
-        };
-        sendLoadoutBits(localLoadoutBits);
+        });
+        loadoutSync.request(localLoadoutBits, window.performance.now());
 
         sampler = createInputSampler({
           target: window,
           weaponSlots: WEAPON_DEFS.length,
-          isMouseActive: () => !settingsVisible && shouldApplyLook()
+          isMouseActive: () => !settingsVisible && shouldApplyLook(),
+          isKeyboardActive: () => !settingsVisible,
+          initialWeaponSlot: currentWeaponSlot
         });
         const lastFireTimes = new Map<number, number>();
         let clientShotSeq = 0;
@@ -3035,10 +3063,15 @@ const debugFxLog = (...args: unknown[]) => {
                       session.getServerSeqAck()
                     )
                   );
-                  const kick = resolveRecoilKick(weapon, localLoadoutBits, adsBlend, clientShotSeq);
-                  // Look pitch is positive downward, so an upward kick is negative.
-                  recoilPitch = Math.max(recoilPitch - kick.pitch, -0.6);
-                  recoilYaw = Math.max(-0.6, Math.min(0.6, recoilYaw + kick.yaw));
+                  // The server keeps the magazine at zero until a reload finishes, so this covers both.
+                  const own = localConnectionId ? lastSnapshots.get(localConnectionId) : undefined;
+                  const magazineEmpty = own?.weaponSlot === currentWeaponSlot && own.ammoInMag <= 0;
+                  if (!magazineEmpty) {
+                    const kick = resolveRecoilKick(weapon, localLoadoutBits, adsBlend, clientShotSeq);
+                    // Look pitch is positive downward, so an upward kick is negative.
+                    recoilPitch = Math.max(recoilPitch - kick.pitch, -0.6);
+                    recoilYaw = Math.max(-0.6, Math.min(0.6, recoilYaw + kick.yaw));
+                  }
                 }
               }
             }
@@ -3105,7 +3138,7 @@ const debugFxLog = (...args: unknown[]) => {
             window.clearInterval(remotePruneInterval);
             remotePruneInterval = null;
           }
-          sendLoadoutBits = null;
+          loadoutSync = null;
           remoteAvatars.dispose();
           killCam.reset(window.performance.now());
           casingPool.dispose();
@@ -3133,8 +3166,8 @@ const debugFxLog = (...args: unknown[]) => {
           scheduleReconnect(`network error (${detail})`);
         } else {
           status.setState('error', detail);
+          queueReconnectAttempt(detail);
           refreshStatusVisibility();
-          reconnecting = false;
           refreshHudLockState();
         }
         console.error('network bootstrap failed', error);
@@ -3158,6 +3191,9 @@ const debugFxLog = (...args: unknown[]) => {
   })().catch((error: unknown) => {
     const detail = error instanceof Error ? error.message : String(error);
     status.setState('error', detail);
+    connectionProblem = true;
+    connectionActions.setMode('retrying');
+    refreshStatusVisibility();
     console.error('pre-join bootstrap failed', error);
   });
 }

@@ -105,6 +105,7 @@ vi.mock('../src/weapons/config', () => ({
     ];
   })()
 }));
+import * as THREE from 'three';
 import { Euler, Vector3 } from 'three';
 import { createApp } from '../src/app';
 import { WEAPON_DEFS } from '../src/weapons/config';
@@ -1717,6 +1718,135 @@ describe('createApp', () => {
     expect(renderer.pixelRatio).toBe(1);
     expect(camera.aspect).toBe(2);
     expect(camera.updateProjectionMatrixCalls).toBe(1);
+  });
+
+  it('passes a new pixel ratio on to the composer', () => {
+    const composer = { addPass: vi.fn(), render: vi.fn(), setSize: vi.fn(), setPixelRatio: vi.fn() };
+    const three = { ...createFakeThree(), EffectComposer: vi.fn(() => composer) };
+    three.EffectComposer.mockImplementation(function () {
+      return composer;
+    });
+    const outlineSizes = vi.spyOn(three.OutlinePass.prototype, 'setSize');
+    const canvas = document.createElement('canvas');
+    const app = createApp({ three, canvas, width: 320, height: 200, devicePixelRatio: 1 });
+    outlineSizes.mockClear();
+
+    app.resize(1024, 512, 2);
+    expect(composer.setPixelRatio).toHaveBeenCalledWith(2);
+    expect(composer.setSize).toHaveBeenCalledWith(1024, 512);
+    // The composer sizes its passes in device pixels; CSS pixels here would halve the outlines.
+    expect(outlineSizes).not.toHaveBeenCalledWith(1024, 512);
+    outlineSizes.mockRestore();
+  });
+
+  it('does not tip the death camera past straight down', () => {
+    const app = createApp({
+      three: createFakeThree(),
+      canvas: document.createElement('canvas'),
+      width: 640,
+      height: 480,
+      devicePixelRatio: 1,
+      lookSensitivity: 0.01
+    });
+    app.applyLookDelta(0, 90);
+    app.ingestSnapshot(
+      {
+        type: 'StateSnapshot',
+        serverTick: 10,
+        lastProcessedInputSeq: 10,
+        posX: 0,
+        posY: 0,
+        posZ: 0,
+        velX: 0,
+        velY: 0,
+        velZ: 0,
+        weaponSlot: 0,
+        ammoInMag: 30,
+        dashCooldown: 0,
+        health: 0,
+        kills: 0,
+        deaths: 1
+      },
+      100
+    );
+    app.renderFrame(0, 100);
+    expect(app.state.camera.rotation.x).toBeGreaterThan(-Math.PI / 2);
+    expect(app.state.camera.rotation.x).toBeLessThan(-1.5);
+  });
+
+  it('uses map colliders before the models finish loading and reloads maps with missing models', async () => {
+    const roof = { id: 1, minX: -1, minY: -1, minZ: 0, maxX: 1, maxY: 1, maxZ: 3 };
+    const pending: Array<{ onColliders: (colliders: unknown[]) => void; resolve: (map: unknown) => void }> = [];
+    loadRetroUrbanMapMock.mockImplementation(
+      (_scene: unknown, options: { onColliders: (colliders: unknown[]) => void }) =>
+        new Promise((resolve) => pending.push({ onColliders: options.onColliders, resolve }))
+    );
+    const app = createApp({
+      three: createFakeThree(),
+      canvas: document.createElement('canvas'),
+      width: 640,
+      height: 480,
+      devicePixelRatio: 1,
+      loadEnvironment: true
+    });
+    const height = () => app.getSurfaceHeight({ x: 0, y: 5, z: 0 });
+    expect(height()).toBe(0);
+    pending[0]!.onColliders([roof]);
+    expect(height()).toBe(3);
+    pending[0]!.resolve({ colliders: [roof], failed: 2, dispose: vi.fn() });
+    await flushAsync();
+
+    app.setMapSeed(0);
+    expect(pending).toHaveLength(2);
+    // A load that has been replaced must not change the colliders any more.
+    pending[0]!.onColliders([]);
+    expect(height()).toBe(3);
+    pending[1]!.resolve({ colliders: [roof], failed: 0, dispose: vi.fn() });
+    await flushAsync();
+    app.setMapSeed(0);
+    expect(pending).toHaveLength(2);
+    app.dispose();
+  });
+
+  it('keeps the first-person flash on the gun while the player moves', async () => {
+    const root = new THREE.Group();
+    const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 1));
+    barrel.position.z = -0.5;
+    root.add(barrel);
+    root.position.set(0.4, -0.3, -0.5);
+    loadWeaponViewmodelMock.mockResolvedValue(root);
+    attachWeaponViewmodelMock.mockImplementation((_scene, camera: THREE.Camera, gun: THREE.Object3D) => {
+      camera.add(gun);
+      return camera;
+    });
+    const fake = createFakeThree();
+    const app = createApp({
+      three: { ...fake, Vector3: THREE.Vector3, PerspectiveCamera: THREE.PerspectiveCamera } as unknown as typeof fake,
+      canvas: document.createElement('canvas'),
+      width: 640,
+      height: 480,
+      devicePixelRatio: 1,
+      loadEnvironment: true
+    });
+    expect(app.getViewmodelMuzzle()).toBeNull();
+    await flushAsync();
+
+    app.renderFrame(0, 0);
+    const start = app.getViewmodelMuzzle()!;
+    const add = vi.spyOn(app.state.scene, 'add');
+    const flash = { position: start, dir: { x: 0, y: 0, z: -1 }, seed: 1 };
+    app.spawnMuzzleFlashVfx({ ...flash, followViewmodel: true });
+    app.spawnMuzzleFlashVfx(flash);
+    const [following, fixed] = add.mock.calls.map(([mesh]) => mesh as FakeMesh);
+    const fixedX = fixed!.position.x;
+
+    app.applyLookDelta(Math.PI / 2 / 0.002, 0);
+    app.renderFrame(0.001, 1);
+    const turned = app.getViewmodelMuzzle()!;
+    expect(Math.hypot(turned.x - start.x, turned.z - start.z)).toBeGreaterThan(0.5);
+    expect(following!.position.x).toBeCloseTo(turned.x, 5);
+    expect(fixed!.position.x).toBe(fixedX);
+    app.dispose();
   });
 
   it('disposes renderer resources', () => {

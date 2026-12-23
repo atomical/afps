@@ -68,10 +68,35 @@ describe('quantization helpers', () => {
     expect(right.z).toBeCloseTo(0);
 
     const wrappedPositive = decodeOct16(__test.INT16_MAX, __test.INT16_MAX);
-    expect(wrappedPositive.z).toBeGreaterThan(0.99);
+    expect(wrappedPositive.z).toBeLessThan(-0.99);
 
     const wrappedNegative = decodeOct16(-__test.INT16_MAX, __test.INT16_MAX);
-    expect(wrappedNegative.z).toBeGreaterThan(0.99);
+    expect(wrappedNegative.z).toBeLessThan(-0.99);
+  });
+
+  it('decodes what the server encodes in every direction', () => {
+    // EncodeOct16 in server/src/tick.cpp.
+    const sign = (value: number) => (value < 0 ? -1 : 1);
+    const encode = (x: number, y: number, z: number): [number, number] => {
+      const l1 = Math.abs(x) + Math.abs(y) + Math.abs(z);
+      let ox = x / l1;
+      let oy = y / l1;
+      if (z < 0) {
+        [ox, oy] = [(1 - Math.abs(oy)) * sign(ox), (1 - Math.abs(ox)) * sign(oy)];
+      }
+      return [Math.round(ox * 32767), Math.round(oy * 32767)];
+    };
+    for (let yaw = 0; yaw < 360; yaw += 15) {
+      for (let pitch = -90; pitch <= 90; pitch += 7.5) {
+        const a = (yaw * Math.PI) / 180;
+        const b = (pitch * Math.PI) / 180;
+        const dir = { x: Math.sin(a) * Math.cos(b), y: Math.cos(a) * Math.cos(b), z: Math.sin(b) };
+        const decoded = decodeOct16(...encode(dir.x, dir.y, dir.z));
+        expect(decoded.x).toBeCloseTo(dir.x, 3);
+        expect(decoded.y).toBeCloseTo(dir.y, 3);
+        expect(decoded.z).toBeCloseTo(dir.z, 3);
+      }
+    }
   });
 
   it('normalizes vectors defensively', () => {

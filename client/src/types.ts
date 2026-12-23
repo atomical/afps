@@ -76,6 +76,7 @@ export interface EffectComposerLike {
   addPass: (pass: unknown) => void;
   render: () => void;
   setSize?: (width: number, height: number) => void;
+  setPixelRatio?: (ratio: number) => void;
 }
 
 export interface OutlinePassLike {
@@ -220,6 +221,10 @@ export interface App {
     crouched?: boolean;
     eyeHeight?: number;
   };
+  /** Height of the roof or ground under a three-space position. */
+  getSurfaceHeight: (position: { x: number; y: number; z: number }) => number;
+  /** World position of the first-person gun's muzzle, or null while no gun model is shown. */
+  getViewmodelMuzzle: () => { x: number; y: number; z: number } | null;
   ingestSnapshot: (snapshot: NetworkSnapshot, nowMs: number) => number;
   setSnapshotRate: (snapshotRate: number) => void;
   recordInput: (cmd: {
@@ -259,6 +264,7 @@ export interface App {
     seed: number;
     size?: number;
     ttl?: number;
+    followViewmodel?: boolean;
   }) => void;
   spawnImpactVfx: (payload: {
     position: { x: number; y: number; z: number };

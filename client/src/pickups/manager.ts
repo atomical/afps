@@ -21,6 +21,22 @@ export interface PickupManager {
   dispose: () => void;
 }
 
+type Disposable = { dispose?: () => void };
+
+const disposeVisual = (root: Object3DLike) => {
+  // Each pickup owns its geometry and material.
+  const release = (node: unknown) => {
+    const { geometry, material } = node as { geometry?: Disposable; material?: Disposable };
+    geometry?.dispose?.();
+    material?.dispose?.();
+  };
+  if (root.traverse) {
+    root.traverse(release);
+  } else {
+    release(root);
+  }
+};
+
 export const createPickupManager = ({
   three,
   scene
@@ -125,12 +141,9 @@ export const createPickupManager = ({
   };
 
   const dispose = () => {
-    if (!scene.remove) {
-      entries.clear();
-      return;
-    }
     for (const entry of entries.values()) {
-      scene.remove(entry.root);
+      scene.remove?.(entry.root);
+      disposeVisual(entry.root);
     }
     entries.clear();
   };

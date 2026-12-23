@@ -21,6 +21,7 @@ vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
   }
 }));
 
+import { loadCharacterCatalog } from '../../src/characters/catalog';
 import { createPrejoinOverlay } from '../../src/ui/prejoin';
 
 const entry = { id: 'a', displayName: 'A', modelUrl: '/models/a.glb' };
@@ -45,4 +46,23 @@ describe('prejoin preview', () => {
     await flush();
     expect(rendererCtor).toHaveBeenCalledTimes(1);
   }, 15000);
+
+  it('submits a listed character when the stored one no longer exists', async () => {
+    const submitWith = async (characters: Parameters<typeof createPrejoinOverlay>[1]['catalog']) => {
+      const overlay = createPrejoinOverlay(document, {
+        catalog: characters,
+        initialProfile: { nickname: 'Pilot', characterId: 'removed' }
+      });
+      overlay.element.querySelector<HTMLButtonElement>('.prejoin-join')!.click();
+      const profile = await overlay.waitForSubmit();
+      overlay.dispose();
+      return profile.characterId;
+    };
+    expect(await submitWith(catalog)).toBe('a');
+
+    // A manifest that failed to load proves nothing about the stored character.
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await submitWith(await loadCharacterCatalog('test://missing'))).toBe('removed');
+  });
 });

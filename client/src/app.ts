@@ -5,10 +5,11 @@ import { SnapshotBuffer } from './net/snapshot_buffer';
 import { createProceduralCloudLayer, type ProceduralCloudLayer } from './environment/procedural_clouds';
 import { loadRetroUrbanMap, type LoadedRetroUrbanMap } from './environment/retro_urban_map';
 import { attachWeaponViewmodel, loadWeaponViewmodel } from './environment/weapon_viewmodel';
+import { findMuzzleLocal, viewmodelPointToWorld } from './environment/viewmodel_muzzle';
 import { SIM_CONFIG, resolveEyeHeight } from './sim/config';
 import { WEAPON_DEFS } from './weapons/config';
 import { generateDecalTexture, generateImpactTexture, generateMuzzleFlashTexture, hashString } from './rendering/procedural_textures';
-import type { AabbCollider } from './world/collision';
+import { resolveSurfaceHeight, type AabbCollider } from './world/collision';
 
 export interface CreateAppOptions {
   three: ThreeLike;
@@ -130,6 +131,7 @@ type TimedMeshVfx = {
   seed: number;
   /** Placed while another view was showing, so it is left out of that view. */
   hiddenFromOverride?: boolean;
+  followOffset?: { x: number; y: number; z: number } | null;
 };
 
 export const createApp = ({
@@ -482,6 +484,12 @@ export const createApp = ({
   let weaponViewmodelRoot: Object3DLike | null = null;
   let weaponViewmodelParent: Object3DLike | null = null;
   let weaponViewmodelToken = 0;
+  let weaponMuzzleLocal: { x: number; y: number; z: number } | null = null;
+  const muzzleScratch = three.Vector3 ? new three.Vector3() : null;
+  const getViewmodelMuzzle = () =>
+    weaponViewmodelRoot && weaponMuzzleLocal && muzzleScratch
+      ? viewmodelPointToWorld(camera, weaponViewmodelRoot, weaponMuzzleLocal, muzzleScratch)
+      : null;
   const createFallbackViewmodel = () => {
     const geometry = new three.BoxGeometry(0.32, 0.18, 0.8);
     const material = new three.MeshToonMaterial({ color: 0x2f2f2f, gradientMap: toonRamp });
@@ -524,6 +532,7 @@ export const createApp = ({
       disposeViewmodel(weaponViewmodelRoot);
       weaponViewmodelParent = attachWeaponViewmodel(scene, camera, nextRoot);
       weaponViewmodelRoot = nextRoot;
+      weaponMuzzleLocal = root && muzzleScratch ? findMuzzleLocal(root, muzzleScratch) : null;
       refreshViewmodelOutline();
     });
   };
@@ -663,14 +672,19 @@ export const createApp = ({
       seed,
       procedural,
       arenaHalfSize: SIM_CONFIG.arenaHalfSize,
-      tickRate: DEFAULTS.tickRate
+      tickRate: DEFAULTS.tickRate,
+      onColliders: (colliders) => {
+        if (token === mapLoadToken) {
+          setWorldColliders(colliders);
+        }
+      }
     });
-    if (!next) {
-      setWorldColliders([]);
+    if (token !== mapLoadToken) {
+      next?.dispose();
       return;
     }
-    if (token !== mapLoadToken) {
-      next.dispose();
+    if (!next) {
+      setWorldColliders([]);
       return;
     }
     mapHandle?.dispose();
@@ -681,7 +695,8 @@ export const createApp = ({
 
   const setMapSeed = (seed: number) => {
     const safeSeed = Number.isFinite(seed) ? Math.floor(seed) >>> 0 : 0;
-    if (mapHandle && safeSeed === activeMapSeed) {
+    // A map with missing models is loaded again when the next session starts.
+    if (mapHandle && safeSeed === activeMapSeed && !(mapHandle.failed > 0)) {
       return;
     }
     activeMapSeed = safeSeed;
@@ -904,6 +919,8 @@ export const createApp = ({
     seed: number;
     size?: number;
     ttl?: number;
+    /** Keeps the flash on the first-person gun while the player moves and turns. */
+    followViewmodel?: boolean;
   }) => {
     const position = payload.position;
     if (!Number.isFinite(position.x) || !Number.isFinite(position.y) || !Number.isFinite(position.z)) {
@@ -935,6 +952,9 @@ export const createApp = ({
     }
     vfx.ttl = ttl;
     vfx.seed = seed;
+    vfx.followOffset = payload.followViewmodel
+      ? { x: safeDir.x * forwardOffset, y: safeDir.y * forwardOffset, z: safeDir.z * forwardOffset }
+      : null;
     muzzleFlashes.push(vfx);
   };
 
@@ -1165,6 +1185,21 @@ export const createApp = ({
   });
 
   const getPlayerPose = () => ({ ...lastPlayerPose });
+
+  const getSurfaceHeight = (position: { x: number; y: number; z: number }) =>
+    resolveSurfaceHeight(worldColliders, position.x, position.z, position.y);
+
+  const updateFollowingMuzzleFlashes = () => {
+    if (!muzzleFlashes.some((vfx) => vfx.followOffset)) {
+      return;
+    }
+    const muzzle = getViewmodelMuzzle();
+    for (const { mesh, followOffset } of muzzle ? muzzleFlashes : []) {
+      if (followOffset) {
+        mesh.position.set(muzzle!.x + followOffset.x, muzzle!.y + followOffset.y, muzzle!.z + followOffset.z);
+      }
+    }
+  };
   const getRenderTick = () => lastRenderTick;
 
   const setLookSensitivity = (value: number) => {
@@ -1264,9 +1299,10 @@ export const createApp = ({
     const deadBlend = isDead ? 1 : 0;
     camera.position.set(pose.posX, cameraEyeHeight + height - DEAD_CAMERA_DROP_METERS * deadBlend, pose.posY);
     camera.rotation.y = -lookYaw;
-    camera.rotation.x = -lookPitch - DEAD_CAMERA_FALL_PITCH * deadBlend;
+    camera.rotation.x = Math.max(-DEFAULTS.maxPitch, -lookPitch - DEAD_CAMERA_FALL_PITCH * deadBlend);
     camera.rotation.z = -DEAD_CAMERA_FALL_ROLL * deadBlend;
     beforeRenderHook?.(safeDelta, now);
+    updateFollowingMuzzleFlashes();
     cloudLayer?.update(safeDelta, {
       x: camera.position.x,
       y: camera.position.y,
@@ -1286,9 +1322,9 @@ export const createApp = ({
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(nextDpr);
     renderer.setSize(nextWidth, nextHeight);
+    // The composer resizes its passes itself, in device pixels.
+    composer?.setPixelRatio?.(nextDpr);
     composer?.setSize?.(nextWidth, nextHeight);
-    outlinePasses.forEach((pass) => pass.setSize?.(nextWidth, nextHeight));
-    viewmodelOutlinePass?.setSize?.(nextWidth, nextHeight);
   };
 
   const dispose = () => {
@@ -1312,6 +1348,8 @@ export const createApp = ({
     setBeforeRender,
     setViewOverride,
     getPlayerPose,
+    getSurfaceHeight,
+    getViewmodelMuzzle,
     ingestSnapshot,
     setSnapshotRate,
     recordInput,
