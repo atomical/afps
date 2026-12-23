@@ -281,8 +281,6 @@ export const createReplayStage = ({
       clip = next;
       fx ??= createReplayFx(three, layer);
       lastTick = next.startTick;
-      // The manager hides the "local" player: here that is whoever we are looking through.
-      avatars.setLocalClientId(next.kill.killerId);
       scene.add(layer);
     },
     render,

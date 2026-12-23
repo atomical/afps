@@ -90,6 +90,7 @@ describe('kill cam', () => {
     // The replay got through the kill and its tail before the respawn.
     const clip = t.stage.start.mock.calls[0]![0];
     expect(t.stage.render.mock.calls.at(-1)![0]).toBe(clip.endTick);
+    expect(t.stage.render.mock.calls.at(-1)![1]).toBeGreaterThan(0);
 
     t.killCam.recordSnapshot(makeSnapshot('me', KILL_TICK + 180), msAt(KILL_TICK + 180));
     expect(t.killCam.isActive()).toBe(false);

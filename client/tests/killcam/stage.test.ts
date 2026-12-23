@@ -18,6 +18,24 @@ vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
   }
 }));
 
+const avatarUpdate = vi.hoisted(() => vi.fn());
+vi.mock('../../src/players/remote_avatars', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/players/remote_avatars')>();
+  return {
+    ...actual,
+    createRemoteAvatarManager: (...args: Parameters<typeof actual.createRemoteAvatarManager>) => {
+      const manager = actual.createRemoteAvatarManager(...args);
+      return {
+        ...manager,
+        update: (deltaSeconds: number) => {
+          avatarUpdate(deltaSeconds);
+          manager.update(deltaSeconds);
+        }
+      };
+    }
+  };
+});
+
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const setup = () => {
@@ -212,6 +230,7 @@ describe('replay stage', () => {
     const view = t.stage.render(clip.endTick, 0.016, 1016);
     const blast = t.layer()!.children.find((child) => !before.has(child))!;
     expect(blast.visible).toBe(true);
+    expect(avatarUpdate).toHaveBeenLastCalledWith(0.016);
     const facing = new THREE.Vector3(0, 0, 1).applyEuler(blast.rotation);
     const toCamera = new THREE.Vector3(view.position.x, view.position.y, view.position.z).normalize();
     expect(Math.abs(facing.dot(toCamera))).toBeCloseTo(1, 2);
@@ -220,5 +239,7 @@ describe('replay stage', () => {
       t.stage.render(clip.endTick, 0.016, 1032 + i * 16);
     }
     expect(blast.visible).toBe(false);
+    // Bodies stand still on the held frame instead of running on the spot.
+    expect(avatarUpdate).toHaveBeenLastCalledWith(0);
   });
 });
