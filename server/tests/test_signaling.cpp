@@ -1124,9 +1124,50 @@ TEST_CASE("SignalingStore keeps a fire request overtaken by a later input") {
   REQUIRE(batches.size() == 1);
   REQUIRE(batches[0].requests.size() == 2);
   CHECK(batches[0].requests[0].client_shot_seq == 1);
-  CHECK(batches[0].requests[0].server_seq_ack == 39);
+  // The client had already acked 40, so the late shot cannot be rewound from an older ack.
+  CHECK(batches[0].requests[0].server_seq_ack == 40);
   CHECK(batches[0].requests[1].client_shot_seq == 2);
   CHECK(batches[0].requests[1].server_seq_ack == 41);
+}
+
+TEST_CASE("SignalingStore fires a repeated shot once and recovers repeated inputs") {
+  rtc::InitLogger(rtc::LogLevel::None);
+  SignalingStore store(SignalingConfig{});
+  JoinedClient client(store);
+  REQUIRE(client.joined());
+
+  REQUIRE(client.Send(BuildFireRequestBinary(1, 2)));
+  REQUIRE(client.Send(BuildFireRequestBinary(1, 3)));
+  REQUIRE(client.Send(BuildInputCmdBinary(1, 4)));
+  // Inputs 2 and 3 were lost; input 4 repeats 1 to 3.
+  flatbuffers::FlatBufferBuilder builder(256);
+  std::vector<flatbuffers::Offset<afps::protocol::InputCmd>> recent;
+  for (int seq = 1; seq <= 3; ++seq) {
+    afps::protocol::InputCmdBuilder entry(builder);
+    entry.add_input_seq(seq);
+    recent.push_back(entry.Finish());
+  }
+  const auto recent_offset = builder.CreateVector(recent);
+  afps::protocol::InputCmdBuilder input(builder);
+  input.add_input_seq(4);
+  input.add_recent(recent_offset);
+  builder.Finish(input.Finish());
+  REQUIRE(client.Send(EncodeEnvelope(MessageType::InputCmd, builder.GetBufferPointer(),
+                                     builder.GetSize(), 6, 0)));
+
+  std::vector<int> received;
+  WaitUntil([&] {
+    for (const auto &batch : store.DrainAllInputs()) {
+      for (const auto &entry : batch.inputs) {
+        received.push_back(entry.input_seq);
+      }
+    }
+    return !received.empty() && received.back() == 4;
+  });
+  const auto fires = store.DrainAllFireRequests();
+  REQUIRE(fires.size() == 1);
+  CHECK(fires[0].requests.size() == 1);
+  CHECK(received == std::vector<int>{1, 2, 3, 4});
 }
 
 TEST_CASE("SignalingStore keeps joined players connected after the session expires") {

@@ -2424,6 +2424,44 @@ describe('main entry', () => {
 
     const scoreboardText = () => Array.from(document.querySelectorAll('.scoreboard-overlay')).at(-1)?.textContent ?? '';
 
+    it('draws remote players between snapshots and fires at the tick they were drawn at', async () => {
+      const { channel, config, sendCmd } = await connectSession();
+      const beforeRender = appInstance.setBeforeRender.mock.calls.at(-1)?.[0] as (delta: number, now: number) => void;
+      const start = performance.now();
+      const nowSpy = vi.spyOn(window.performance, 'now');
+      const avatarX = () =>
+        appInstance.state.scene.add.mock.calls.map(([object]: [{ position?: { x: number } }]) => object).at(-1)?.position?.x;
+      try {
+        const drawn: (number | undefined)[] = [];
+        for (let frame = 0; frame < 30; frame += 1) {
+          const now = start + frame * (1000 / 60);
+          nowSpy.mockReturnValue(now);
+          if (frame % 3 === 0) {
+            config.onSnapshot({
+              type: 'StateSnapshot', serverTick: 100 + frame, clientId: 'other', health: 100, kills: 0,
+              posX: frame, posY: 0, posZ: 0, velX: 60, velY: 0, velZ: 0,
+              viewYawQ: 0, viewPitchQ: 0, playerFlags: 0, weaponSlot: 0
+            });
+          }
+          beforeRender(1 / 60, now);
+          drawn.push(avatarX());
+        }
+        const steps = drawn.slice(15).map((x, i) => x! - drawn[14 + i]!);
+        steps.forEach((step) => expect(step).toBeCloseTo(1, 1));
+
+        sendCmd({ inputSeq: 42, fire: true });
+        const envelope = channel.send.mock.calls
+          .map(([payload]) => decodeEnvelope(payload))
+          .find((entry) => entry?.header.msgType === MessageType.FireWeaponRequest);
+        const fire = FireWeaponRequest.getRootAsFireWeaponRequest(new flatbuffers.ByteBuffer(envelope!.payload));
+        expect(fire.renderTick() - 100).toBeCloseTo(drawn.at(-1)!, 1);
+        expect(fire.renderTick()).toBeLessThan(127);
+        expect(fire.inputSeq()).toBe(41);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
     it('activates mouse actions only while locked with settings closed', async () => {
       pointerLockMock.supported = true;
       pointerLockMock.isLocked.mockReturnValue(true);

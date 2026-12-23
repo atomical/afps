@@ -92,6 +92,8 @@ constexpr double kShotMuzzleOffsetMeters = 0.2;
 constexpr double kShotNearMuzzleGraceMeters = 0.22;
 constexpr double kShotRetraceEpsilonMeters = 0.02;
 
+// Longer than InputQueue ever holds an input back.
+constexpr int kMaxFireHoldTicks = 10;
 constexpr uint8_t kPlayerFlagAds = 1 << 0;
 constexpr uint8_t kPlayerFlagSprint = 1 << 1;
 constexpr uint8_t kPlayerFlagReloading = 1 << 2;
@@ -406,7 +408,7 @@ void WriteShadowWorldHitJson(std::ostream &out, const ShadowDetailedWorldHit &hi
 
 void LogHitscanShotDebug(int server_tick, const std::string &shooter_id,
                          const std::string &weapon_id, int weapon_slot, int shot_seq,
-                         int estimated_tick, const FireWeaponRequest &request,
+                         double estimated_tick, const FireWeaponRequest &request,
                          const afps::combat::Vec3 &origin, const afps::combat::Vec3 &muzzle,
                          const afps::combat::Vec3 &dir, double max_range, double intended_distance,
                          const afps::combat::HitResult &player_hit,
@@ -920,6 +922,7 @@ void TickLoop::Step() {
       }
     }
   };
+  prune(input_queues_);
   prune(last_inputs_);
   prune(players_);
   prune(last_input_seq_);
@@ -1170,35 +1173,43 @@ void TickLoop::Step() {
     }
   }
 
-  // Presses merged for this tick only; last_inputs_ keeps the raw newest input for ticks without
-  // one.
-  std::unordered_map<std::string, InputCmd> merged_inputs;
   auto batches = store_.DrainAllInputs();
   for (const auto &batch : batches) {
     ++batch_count_;
     input_count_ += batch.inputs.size();
-    int max_seq = -1;
+    auto &queue = input_queues_[batch.connection_id];
     for (const auto &cmd : batch.inputs) {
-      max_seq = std::max(max_seq, cmd.input_seq);
+      queue.Push(cmd, server_tick_);
       const auto player_iter = players_.find(batch.connection_id);
       const afps::sim::PlayerState *player_state =
           (player_iter == players_.end()) ? nullptr : &player_iter->second;
       LogClientDecalDebug(server_tick_, batch.connection_id, cmd, player_state);
     }
-    if (max_seq >= 0) {
-      last_input_seq_[batch.connection_id] = max_seq;
-      last_inputs_[batch.connection_id] = batch.inputs.back();
-      if (batch.inputs.size() > 1) {
-        merged_inputs[batch.connection_id] = MergeTickInputs(batch.inputs);
-      }
+  }
+  for (auto &entry : input_queues_) {
+    if (const auto next = entry.second.Next(server_tick_)) {
+      last_input_seq_[entry.first] = next->input_seq;
+      last_inputs_[entry.first] = *next;
     }
   }
 
-  auto fire_batches = store_.DrainAllFireRequests();
-  for (const auto &batch : fire_batches) {
-    for (const auto &request : batch.requests) {
-      fire_events.push_back({batch.connection_id, request});
+  for (auto &batch : store_.DrainAllFireRequests()) {
+    for (auto &request : batch.requests) {
+      pending_fires_.push_back({batch.connection_id, std::move(request), server_tick_});
     }
+  }
+  // Inputs wait in the queue, so a shot waits too: it is fired once the shooter stands where they
+  // stood when they pulled the trigger.
+  for (auto iter = pending_fires_.begin(); iter != pending_fires_.end();) {
+    const auto seq_iter = last_input_seq_.find(iter->connection_id);
+    const int simulated_seq = seq_iter == last_input_seq_.end() ? -1 : seq_iter->second;
+    if (iter->request.input_seq > simulated_seq &&
+        server_tick_ - iter->received_tick < kMaxFireHoldTicks) {
+      ++iter;
+      continue;
+    }
+    fire_events.push_back({iter->connection_id, std::move(iter->request)});
+    iter = pending_fires_.erase(iter);
   }
 
   auto loadout_batches = store_.DrainAllLoadoutRequests();
@@ -1244,10 +1255,6 @@ void TickLoop::Step() {
     InputCmd input;
     if (input_iter != last_inputs_.end()) {
       input = input_iter->second;
-    }
-    const auto merged_iter = merged_inputs.find(connection_id);
-    if (merged_iter != merged_inputs.end()) {
-      input = merged_iter->second;
     }
     auto &state = players_[connection_id];
     auto &combat_state = combat_states_[connection_id];
@@ -1625,15 +1632,22 @@ void TickLoop::Step() {
       }
     }
 
-    // Clients draw other players at the newest snapshot they have received, so targets are rewound
-    // to the one this request acked. The shooter fires from their current pose.
+    // Targets are rewound to the tick the client was drawing, as far as the snapshot it acked bears
+    // that out. The shooter fires from their own path, at the point their camera was.
     const auto ack_iter = snapshot_acks_.find(event.connection_id);
-    const int estimated_tick = afps::combat::ResolveRewindTick(
+    const double estimated_tick = afps::combat::ResolveRewindTick(
         ack_iter == snapshot_acks_.end() ? nullptr : &ack_iter->second,
-        event.request.server_seq_ack, server_tick_, accumulator_.tick_rate());
+        event.request.server_seq_ack, server_tick_, accumulator_.tick_rate(),
+        event.request.render_tick);
 
     if (weapon->kind == afps::weapons::WeaponKind::kHitscan) {
-      const afps::sim::PlayerState shooter_pose = state_iter->second;
+      const auto &shooter_history = pose_histories_[event.connection_id];
+      const double shooter_tick = afps::combat::ResolveShooterTick(
+          shooter_history,
+          {event.request.origin_x, event.request.origin_y, event.request.origin_z}, server_tick_,
+          sim_config_);
+      afps::sim::PlayerState shooter_pose = state_iter->second;
+      shooter_history.SampleAt(shooter_tick, shooter_pose);
       const double shooter_eye_height =
           afps::sim::ResolveEyeHeight(sim_config_, shooter_pose.crouched);
       const afps::combat::Vec3 origin{shooter_pose.x, shooter_pose.y,
@@ -1643,7 +1657,7 @@ void TickLoop::Step() {
           (std::isfinite(weapon->range) && weapon->range > 0.0) ? weapon->range : 0.0;
       const auto result = afps::combat::ResolveHitscan(event.connection_id, pose_histories_,
                                                        estimated_tick, shot_view, sim_config_,
-                                                       weapon->range, nullptr, server_tick_);
+                                                       weapon->range, nullptr, shooter_tick);
       const WorldHitBackendMode world_hit_backend_mode = ResolveWorldHitBackendMode();
       const bool collision_mesh_enabled =
           collision_mesh_registry_loaded_ && !static_mesh_instances_.empty();

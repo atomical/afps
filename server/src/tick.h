@@ -30,6 +30,7 @@ private:
 #include <vector>
 
 #include "combat.h"
+#include "input_queue.h"
 #include "map_world.h"
 #include "signaling.h"
 #include "sim/sim.h"
@@ -68,6 +69,12 @@ private:
     int respawn_tick = -1;
   };
 
+  struct PendingFire {
+    std::string connection_id;
+    FireWeaponRequest request;
+    int received_tick = 0;
+  };
+
   void Run();
   void Step();
 
@@ -75,7 +82,11 @@ private:
   TickAccumulator accumulator_;
   std::atomic<bool> running_{false};
   std::thread thread_;
+  std::unordered_map<std::string, InputQueue> input_queues_;
+  // The input simulated last tick, repeated while a client has none waiting.
   std::unordered_map<std::string, InputCmd> last_inputs_;
+  // Shots waiting for the input they were fired after to be simulated.
+  std::vector<PendingFire> pending_fires_;
   std::unordered_map<std::string, afps::sim::PlayerState> players_;
   std::unordered_map<std::string, int> last_input_seq_;
   std::unordered_map<std::string, afps::combat::SnapshotAckHistory> snapshot_acks_;

@@ -34,6 +34,9 @@ const POLL_INTERVAL_MS = 4;
 // Brief hitches are made up one input per poll. After anything longer, resume from the current time.
 const MAX_CATCH_UP_INPUTS = 3;
 
+// Earlier inputs repeated in each message, so losing one or two in a row costs nothing.
+const REPEATED_INPUTS = 3;
+
 const defaultNow = () => window.performance.now();
 
 const resolveTickRate = (tickRate?: number) =>
@@ -53,6 +56,7 @@ export const createInputSender = ({
   let sequence = 0;
   let intervalId = 0;
   let running = false;
+  let recent: InputCmd[] = [];
 
   const sendOnce = () => {
     if (channel.readyState !== 'open') {
@@ -64,7 +68,8 @@ export const createInputSender = ({
     sequence += 1;
     const cmd = buildInputCmd(sequence, sampler.sample());
     onSend?.(cmd);
-    channel.send(encodeInputCmd(cmd, nextMessageSeq(), getServerSeqAck()));
+    channel.send(encodeInputCmd(cmd, nextMessageSeq(), getServerSeqAck(), recent));
+    recent = [...recent, cmd].slice(-REPEATED_INPUTS);
     return true;
   };
 

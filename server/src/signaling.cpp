@@ -1179,10 +1179,11 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
     std::scoped_lock lock(connection->mutex);
     if (envelope.header.msg_seq > connection->last_client_msg_seq) {
       connection->last_client_msg_seq = envelope.header.msg_seq;
-      connection->last_client_seq_ack = envelope.header.server_seq_ack;
     } else {
       stale = true;
     }
+    connection->last_client_seq_ack =
+        std::max(connection->last_client_seq_ack, envelope.header.server_seq_ack);
   }
   if (stale && envelope.header.msg_type != MessageType::FireWeaponRequest) {
     return;
@@ -1210,16 +1211,18 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
       record_invalid("invalid_fire_weapon_request");
       return;
     }
-    request.server_seq_ack = static_cast<int>(
-        std::min<uint32_t>(envelope.header.server_seq_ack, std::numeric_limits<int>::max()));
     {
       std::scoped_lock lock(connection->mutex);
-      // A shot overtaken by a later input still counts, but only once.
-      if (stale && request.client_shot_seq <= connection->last_client_shot_seq) {
+      // The newest ack from any message: a shot cannot claim to have seen less than its client
+      // already confirmed.
+      request.server_seq_ack = static_cast<int>(
+          std::min<uint32_t>(connection->last_client_seq_ack, std::numeric_limits<int>::max()));
+      // Clients send each shot more than once in case a message is lost, and a shot overtaken by a
+      // later input still counts. Either way it fires only once.
+      if (request.client_shot_seq <= connection->last_client_shot_seq) {
         return;
       }
-      connection->last_client_shot_seq =
-          std::max(connection->last_client_shot_seq, request.client_shot_seq);
+      connection->last_client_shot_seq = request.client_shot_seq;
       if (connection->pending_fire_requests.size() >= kMaxPendingFireRequests) {
         connection->pending_fire_requests.erase(connection->pending_fire_requests.begin());
       }
@@ -1251,8 +1254,9 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
   }
 
   InputCmd cmd;
+  std::vector<InputCmd> inputs;
   std::string error;
-  if (!ParseInputCmdPayload(envelope.payload, cmd, error)) {
+  if (!ParseInputCmdPayload(envelope.payload, cmd, error, &inputs)) {
     record_invalid("invalid_input_cmd");
     return;
   }
@@ -1263,11 +1267,17 @@ void SignalingStore::HandleClientMessage(const std::shared_ptr<ConnectionState> 
     if (cmd.input_seq <= connection->last_input_seq) {
       invalid_seq = true;
     } else {
-      connection->last_input_seq = cmd.input_seq;
-      if (connection->pending_inputs.size() >= kMaxPendingInputs) {
-        connection->pending_inputs.erase(connection->pending_inputs.begin());
+      inputs.push_back(cmd);
+      for (const auto &input : inputs) {
+        if (input.input_seq <= connection->last_input_seq) {
+          continue;
+        }
+        connection->last_input_seq = input.input_seq;
+        if (connection->pending_inputs.size() >= kMaxPendingInputs) {
+          connection->pending_inputs.erase(connection->pending_inputs.begin());
+        }
+        connection->pending_inputs.push_back(input);
       }
-      connection->pending_inputs.push_back(cmd);
     }
   }
 

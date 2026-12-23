@@ -6,7 +6,7 @@ This document describes the current signaling and gameplay protocol. Signaling i
 
 ## Versioning & constants
 
-- Protocol version: `7`
+- Protocol version: `8`
 - DataChannel labels:
   - Reliable: `afps_reliable`
   - Unreliable: `afps_unreliable`
@@ -39,7 +39,8 @@ All DataChannel messages use this header (little-endian), followed by a FlatBuff
 - Clients must assign strictly increasing `msgSeq` values per connection.
 - `serverSeqAck` echoes the last seen server `msgSeq`.
 - On the reliable channel, a non-increasing `msgSeq` fails the handshake attempt.
-- On the unreliable channel, messages can arrive out of order. The server silently ignores a message older than the newest one it has seen, and does not count it as invalid. The exception is a `FireWeaponRequest` whose `clientShotSeq` is newer than the last accepted shot, which is still processed.
+- On the unreliable channel, messages can arrive out of order. The server silently ignores a message older than the newest one it has seen, and does not count it as invalid. The exception is a `FireWeaponRequest`, which is still processed. Each `clientShotSeq` fires once, whether it arrives late or repeated.
+- Snapshots can also arrive out of order. The client ignores one older than the newest it has applied, apart from using it to fill a gap in another player's playback.
 
 ---
 
@@ -197,11 +198,15 @@ Fields include:
 - `lookDeltaX`, `lookDeltaY`
 - `viewYaw`, `viewPitch`
 - `weaponSlot`, `jump`, `fire`, `sprint`, `dash`, `grapple`, `shield`, `shockwave`
+- `recent` (v8): up to 8 earlier `InputCmd`s, oldest first, with strictly increasing `inputSeq` below this one. The client repeats its last 3 inputs so a lost message costs nothing. The server skips any it already has.
 
 ### FireWeaponRequest / SetLoadoutRequest (client → server, unreliable)
 
 Fields include:
-- `FireWeaponRequest`: `weaponSlot`, `clientShotSeq`
+- `FireWeaponRequest`: `weaponSlot`, `clientShotSeq`, and since v8:
+  - `renderTick`: fractional server tick the client was drawing other players at. Negative means unknown. See `docs/NETCODE.md` for how the server limits it.
+  - `inputSeq`: last input the client had predicted when it fired. The server holds the shot until it has simulated that input. Negative means unknown.
+  - The client sends each shot three times: at once, and with the next two inputs.
 - `SetLoadoutRequest`: `loadoutBits`
 
 ### StateSnapshot / StateSnapshotDelta (server → client, unreliable)

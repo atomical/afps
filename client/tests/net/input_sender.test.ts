@@ -62,6 +62,30 @@ describe('input sender', () => {
     expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ inputSeq: 1 }));
   });
 
+  it('repeats the last three inputs in each message', () => {
+    const channel = new FakeDataChannel('afps_unreliable');
+    channel.readyState = 'open';
+    let moveX = 0;
+    const sender = createInputSender({
+      channel,
+      sampler: { ...createSampler(), sample: () => ({ ...createSampler().sample(), moveX: (moveX += 0.1) }) },
+      nextMessageSeq: () => 1,
+      getServerSeqAck: () => 0
+    });
+    for (let i = 0; i < 5; i += 1) sender.sendOnce();
+    const last = InputCmd.getRootAsInputCmd(
+      new flatbuffers.ByteBuffer(decodeEnvelope(channel.sent[4] as Uint8Array)!.payload)
+    );
+    expect(last.inputSeq()).toBe(5);
+    expect([0, 1, 2].map((i) => last.recent(i)?.inputSeq())).toEqual([2, 3, 4]);
+    expect(last.recent(2)?.moveX()).toBeCloseTo(0.4);
+    expect(last.recentLength()).toBe(3);
+    const first = InputCmd.getRootAsInputCmd(
+      new flatbuffers.ByteBuffer(decodeEnvelope(channel.sent[0] as Uint8Array)!.payload)
+    );
+    expect(first.recentLength()).toBe(0);
+  });
+
   it('warns when channel is not open', () => {
     const channel = new FakeDataChannel('afps_unreliable');
     channel.readyState = 'connecting';

@@ -231,6 +231,7 @@ table InputCmd {
   debug_trace_hit_normal_x:double = 0.0;
   debug_trace_hit_normal_y:double = 0.0;
   debug_trace_hit_normal_z:double = 0.0;
+  recent:[InputCmd];
 }
 
 table FireWeaponRequest {
@@ -250,6 +251,8 @@ table FireWeaponRequest {
   debug_view_yaw:double = 0.0;
   debug_view_pitch:double = 0.0;
   debug_projection_telemetry_enabled:bool = false;
+  render_tick:double = -1.0;
+  input_seq:int = -1;
 }
 
 table SetLoadoutRequest {

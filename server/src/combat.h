@@ -44,6 +44,8 @@ public:
   void SetMaxSamples(size_t max_samples);
   void Push(int server_tick, const afps::sim::PlayerState &state);
   bool SampleAtOrBefore(int server_tick, afps::sim::PlayerState &out) const;
+  // Pose at a fractional tick: position is interpolated, everything else comes from the older tick.
+  bool SampleAt(double server_tick, afps::sim::PlayerState &out) const;
   void Clear();
   int OldestTick() const;
   size_t size() const;
@@ -74,10 +76,22 @@ private:
 };
 
 constexpr double kMaxRewindSeconds = 0.25;
+// How far from the newest acked snapshot a client may be drawing other players. The client keeps to
+// the same limits (client/src/net/remote_timeline.ts).
+constexpr double kMaxInterpolationSeconds = 0.15;
+constexpr double kMaxExtrapolationSeconds = 0.1;
+constexpr double kUnknownRenderTick = -1.0;
 
-// Tick to rewind hitscan targets to. An unknown ack means no rewind.
-int ResolveRewindTick(const SnapshotAckHistory *history, int acked_seq, int server_tick,
-                      int tick_rate);
+// Tick to rewind hitscan targets to. An unknown ack means no rewind. render_tick is the tick the
+// client says it was drawing; it only counts within the interpolation limits around the acked
+// snapshot, and without it the acked snapshot itself is used.
+double ResolveRewindTick(const SnapshotAckHistory *history, int acked_seq, int server_tick,
+                         int tick_rate, double render_tick = kUnknownRenderTick);
+
+// Tick to fire a shot from: the point on the shooter's own recent path nearest to where the client
+// says its camera was. Clients draw between ticks, so this is rarely a whole tick.
+double ResolveShooterTick(const PoseHistory &history, const Vec3 &claimed_eye, int server_tick,
+                          const afps::sim::SimConfig &config);
 
 struct HitResult {
   bool hit = false;
@@ -172,10 +186,10 @@ bool IsShieldFacing(const Vec3 &target_pos, const ViewAngles &target_view, const
 // Targets are sampled at rewind_tick, and so is the shooter unless shooter_tick is given.
 HitResult ResolveHitscan(const std::string &shooter_id,
                          const std::unordered_map<std::string, PoseHistory> &histories,
-                         int rewind_tick, const ViewAngles &view,
+                         double rewind_tick, const ViewAngles &view,
                          const afps::sim::SimConfig &config, double range,
                          const afps::sim::CollisionWorld *world = nullptr,
-                         std::optional<int> shooter_tick = std::nullopt);
+                         std::optional<double> shooter_tick = std::nullopt);
 
 ProjectileImpact ResolveProjectileImpact(
     const ProjectileState &projectile, const Vec3 &delta, const afps::sim::SimConfig &config,

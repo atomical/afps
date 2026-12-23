@@ -1,6 +1,13 @@
 #include "doctest.h"
 
+#include "input_queue.h"
 #include "protocol.h"
+#include "sim/sim.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <random>
 
 #include <flatbuffers/flatbuffers.h>
 
@@ -134,7 +141,7 @@ TEST_CASE("ParseFireWeaponRequestPayload reads origin and direction") {
   const auto weapon_id = builder.CreateString("PLASMA_RIFLE");
   const auto offset = afps::protocol::CreateFireWeaponRequest(
       builder, 17, weapon_id, 2, 1.25, -2.5, 3.75, 0.33, -0.66, 0.11,
-      true, 4.5, -6.25, 0.0, 0.9, -0.2, true);
+      true, 4.5, -6.25, 0.0, 0.9, -0.2, true, 812.25, 55);
   builder.Finish(offset);
   const std::vector<uint8_t> payload(builder.GetBufferPointer(),
                                      builder.GetBufferPointer() + builder.GetSize());
@@ -159,6 +166,8 @@ TEST_CASE("ParseFireWeaponRequestPayload reads origin and direction") {
   CHECK(request.debug_view_yaw == doctest::Approx(0.9));
   CHECK(request.debug_view_pitch == doctest::Approx(-0.2));
   CHECK(request.debug_projection_telemetry_enabled);
+  CHECK(request.render_tick == doctest::Approx(812.25));
+  CHECK(request.input_seq == 55);
 }
 
 TEST_CASE("ParseInputCmdPayload reads decal debug telemetry") {
@@ -499,4 +508,192 @@ TEST_CASE("MergeTickInputs keeps presses from earlier inputs in the tick") {
   CHECK_FALSE(merged.sprint);
   CHECK_FALSE(merged.shield);
   CHECK(MergeTickInputs({}).input_seq == 0);
+}
+
+namespace {
+std::vector<uint8_t> BuildInputPayload(int seq, const std::vector<int> &recent_seqs) {
+  flatbuffers::FlatBufferBuilder builder(512);
+  std::vector<flatbuffers::Offset<afps::protocol::InputCmd>> recent;
+  for (const int recent_seq : recent_seqs) {
+    afps::protocol::InputCmdBuilder entry(builder);
+    entry.add_input_seq(recent_seq);
+    entry.add_move_x(0.5);
+    recent.push_back(entry.Finish());
+  }
+  const auto recent_offset = builder.CreateVector(recent);
+  afps::protocol::InputCmdBuilder input(builder);
+  input.add_input_seq(seq);
+  input.add_recent(recent_offset);
+  builder.Finish(input.Finish());
+  return {builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize()};
+}
+
+InputCmd MakeInputCmd(int seq, double move_x = 0.0) {
+  InputCmd cmd;
+  cmd.input_seq = seq;
+  cmd.move_x = move_x;
+  return cmd;
+}
+
+void StepWithInput(afps::sim::PlayerState &state, const InputCmd &cmd) {
+  afps::sim::StepPlayer(state,
+                        afps::sim::MakeInput(cmd.move_x, cmd.move_y, cmd.sprint, cmd.jump, false,
+                                             false, false, false, 0.0, 0.0, false),
+                        afps::sim::kDefaultSimConfig, 1.0 / 60.0);
+}
+}  // namespace
+
+TEST_CASE("ParseInputCmdPayload reads repeated inputs") {
+  InputCmd cmd;
+  std::vector<InputCmd> recent;
+  std::string error;
+  REQUIRE(ParseInputCmdPayload(BuildInputPayload(9, {6, 7, 8}), cmd, error, &recent));
+  CHECK(cmd.input_seq == 9);
+  REQUIRE(recent.size() == 3);
+  CHECK(recent[0].input_seq == 6);
+  CHECK(recent[2].move_x == doctest::Approx(0.5));
+
+  recent.clear();
+  CHECK_FALSE(ParseInputCmdPayload(BuildInputPayload(9, {8, 7}), cmd, error, &recent));
+  CHECK_FALSE(ParseInputCmdPayload(BuildInputPayload(9, {9}), cmd, error, &recent));
+  CHECK_FALSE(
+      ParseInputCmdPayload(BuildInputPayload(20, {1, 2, 3, 4, 5, 6, 7, 8, 9}), cmd, error, &recent));
+}
+
+TEST_CASE("InputQueue simulates one input per tick in order and ignores duplicates") {
+  InputQueue queue;
+  CHECK_FALSE(queue.Next(1).has_value());
+  queue.Push(MakeInputCmd(1), 2);
+  queue.Push(MakeInputCmd(2), 2);
+  queue.Push(MakeInputCmd(2), 2);
+  queue.Push(MakeInputCmd(1), 2);
+  CHECK(queue.Next(2)->input_seq == 1);
+  CHECK(queue.Next(3)->input_seq == 2);
+  CHECK_FALSE(queue.Next(4).has_value());
+  queue.Push(MakeInputCmd(2), 5);
+  CHECK_FALSE(queue.Next(5).has_value());
+}
+
+TEST_CASE("InputQueue stands in for lost inputs without repeating presses") {
+  InputQueue queue;
+  queue.Push(MakeInputCmd(1), 1);
+  InputCmd later = MakeInputCmd(3, 1.0);
+  later.jump = true;
+  queue.Push(later, 3);
+  CHECK(queue.Next(3)->input_seq == 1);
+  const auto filler = queue.Next(4);
+  REQUIRE(filler.has_value());
+  CHECK(filler->input_seq == 2);
+  CHECK(filler->move_x == doctest::Approx(1.0));
+  CHECK_FALSE(filler->jump);
+  CHECK(queue.Next(5)->jump);
+}
+
+TEST_CASE("InputQueue catches up after a stall and keeps presses") {
+  InputQueue queue;
+  int seq = 0;
+  int tick = 0;
+  for (; tick < 300; ++tick) {
+    queue.Push(MakeInputCmd(++seq), tick);
+    REQUIRE(queue.Next(tick)->input_seq == seq);
+  }
+  // Nothing arrives for 12 ticks, then everything at once.
+  for (int i = 0; i < 12; ++i) {
+    CHECK_FALSE(queue.Next(tick++).has_value());
+  }
+  for (int i = 0; i < 13; ++i) {
+    InputCmd cmd = MakeInputCmd(++seq);
+    cmd.jump = i == 4;
+    queue.Push(cmd, tick);
+  }
+  const auto caught_up = queue.Next(tick);
+  REQUIRE(caught_up.has_value());
+  CHECK(caught_up->jump);
+  // At most the hold limit is left waiting.
+  CHECK(queue.size() <= 5);
+}
+
+TEST_CASE("InputQueue drops back to the lowest delay once jitter stops") {
+  InputQueue queue;
+  int next_seq = 1;
+  int tick = 0;
+  int simulated = 0;
+  auto run = [&](int ticks, bool jitter) {
+    for (int i = 0; i < ticks; ++i) {
+      ++tick;
+      const int arrived = jitter && tick % 4 != 0 ? tick - 3 : tick;
+      while (next_seq <= arrived) {
+        queue.Push(MakeInputCmd(next_seq++), tick);
+      }
+      if (const auto next = queue.Next(tick)) {
+        CHECK(next->input_seq > simulated);
+        simulated = next->input_seq;
+      }
+    }
+  };
+  run(600, true);
+  CHECK(tick - simulated >= 2);
+  run(900, false);
+  CHECK(tick - simulated == 0);
+}
+
+TEST_CASE("InputQueue keeps the server in step with the client's prediction under jitter") {
+  std::mt19937 rng(7);
+  std::exponential_distribution<double> late(1.0);
+  constexpr int kInputs = 60 * 60;
+  constexpr double kTickMs = 1000.0 / 60.0;
+  std::vector<InputCmd> inputs(kInputs + 1);
+  std::multimap<double, int> arrivals;
+  InputCmd current = MakeInputCmd(0, 1.0);
+  current.sprint = true;
+  for (int seq = 1; seq <= kInputs; ++seq) {
+    if (seq % 25 == 0) {
+      current.move_x = static_cast<int>(rng() % 3) - 1;
+      current.move_y = static_cast<int>(rng() % 3) - 1;
+    }
+    current.input_seq = seq;
+    inputs[static_cast<size_t>(seq)] = current;
+    arrivals.emplace(seq * kTickMs + 30.0 + std::min(late(rng) * 5.0, 60.0), seq);
+  }
+
+  InputQueue queue;
+  InputCmd last;
+  afps::sim::PlayerState server;
+  std::vector<afps::sim::PlayerState> client(inputs.size());
+  int acked = 0;
+  int snapshots = 0;
+  int corrections = 0;
+  auto arrival = arrivals.begin();
+  for (int tick = 1; tick <= kInputs; ++tick) {
+    client[static_cast<size_t>(tick)] = client[static_cast<size_t>(tick) - 1];
+    StepWithInput(client[static_cast<size_t>(tick)], inputs[static_cast<size_t>(tick)]);
+    int newest = 0;
+    for (; arrival != arrivals.end() && arrival->first <= tick * kTickMs; ++arrival) {
+      newest = std::max(newest, arrival->second);
+    }
+    // Each message repeats the three inputs before it.
+    for (int seq = std::max(1, newest - 3); newest > 0 && seq <= newest; ++seq) {
+      queue.Push(inputs[static_cast<size_t>(seq)], tick);
+    }
+    if (const auto next = queue.Next(tick)) {
+      last = *next;
+      acked = next->input_seq;
+    }
+    StepWithInput(server, last);
+    if (tick % 3 != 0 || acked == 0) {
+      continue;
+    }
+    ++snapshots;
+    const auto &predicted = client[static_cast<size_t>(acked)];
+    if (std::hypot(predicted.x - server.x, predicted.y - server.y) > 0.01) {
+      ++corrections;
+      client[static_cast<size_t>(acked)] = server;
+      for (int seq = acked + 1; seq <= tick; ++seq) {
+        client[static_cast<size_t>(seq)] = client[static_cast<size_t>(seq) - 1];
+        StepWithInput(client[static_cast<size_t>(seq)], inputs[static_cast<size_t>(seq)]);
+      }
+    }
+  }
+  // Applying the newest input each tick instead corrects on more than a third of snapshots.
+  CHECK(corrections * 100 <= snapshots * 5);
 }

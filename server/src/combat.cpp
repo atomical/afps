@@ -200,6 +200,28 @@ bool PoseHistory::SampleAtOrBefore(int server_tick, afps::sim::PlayerState &out)
   return false;
 }
 
+bool PoseHistory::SampleAt(double server_tick, afps::sim::PlayerState &out) const {
+  if (!std::isfinite(server_tick)) {
+    return false;
+  }
+  for (size_t i = samples_.size(); i-- > 0;) {
+    const PoseSample &older = samples_[i];
+    if (older.server_tick > server_tick) {
+      continue;
+    }
+    out = older.state;
+    if (i + 1 < samples_.size()) {
+      const PoseSample &newer = samples_[i + 1];
+      const double t = (server_tick - older.server_tick) / (newer.server_tick - older.server_tick);
+      out.x += (newer.state.x - out.x) * t;
+      out.y += (newer.state.y - out.y) * t;
+      out.z += (newer.state.z - out.z) * t;
+    }
+    return true;
+  }
+  return false;
+}
+
 void PoseHistory::Clear() {
   samples_.clear();
 }
@@ -245,17 +267,60 @@ std::optional<int> SnapshotAckHistory::TickForAck(uint32_t acked_seq) const {
   return std::nullopt;
 }
 
-int ResolveRewindTick(const SnapshotAckHistory *history, int acked_seq, int server_tick,
-                      int tick_rate) {
+double ResolveRewindTick(const SnapshotAckHistory *history, int acked_seq, int server_tick,
+                         int tick_rate, double render_tick) {
   if (!history || acked_seq <= 0) {
     return server_tick;
   }
-  const auto seen_tick = history->TickForAck(static_cast<uint32_t>(acked_seq));
-  if (!seen_tick) {
+  const auto acked_tick = history->TickForAck(static_cast<uint32_t>(acked_seq));
+  if (!acked_tick) {
     return server_tick;
   }
-  const int max_rewind = static_cast<int>(kMaxRewindSeconds * std::max(1, tick_rate));
-  return std::max(server_tick - max_rewind, std::min(server_tick, *seen_tick));
+  const double rate = std::max(1, tick_rate);
+  double seen_tick = *acked_tick;
+  if (std::isfinite(render_tick) && render_tick >= 0.0) {
+    seen_tick = std::clamp(render_tick, seen_tick - kMaxInterpolationSeconds * rate,
+                           seen_tick + kMaxExtrapolationSeconds * rate);
+  }
+  const double oldest = server_tick - std::floor(kMaxRewindSeconds * rate);
+  return std::clamp(seen_tick, oldest, static_cast<double>(server_tick));
+}
+
+double ResolveShooterTick(const PoseHistory &history, const Vec3 &claimed_eye, int server_tick,
+                          const afps::sim::SimConfig &config) {
+  constexpr int kPathTicks = 3;
+  if (!std::isfinite(claimed_eye.x) || !std::isfinite(claimed_eye.y) ||
+      !std::isfinite(claimed_eye.z)) {
+    return server_tick;
+  }
+  double best_tick = server_tick;
+  double best_distance_sq = std::numeric_limits<double>::infinity();
+  for (int tick = server_tick; tick > server_tick - kPathTicks; --tick) {
+    afps::sim::PlayerState from;
+    afps::sim::PlayerState to;
+    if (!history.SampleAtOrBefore(tick - 1, from) || !history.SampleAtOrBefore(tick, to)) {
+      break;
+    }
+    const double eye_height = ResolveEyeHeight(config, to);
+    const Vec3 path{to.x - from.x, to.y - from.y, to.z - from.z};
+    const Vec3 offset{claimed_eye.x - from.x, claimed_eye.y - from.y,
+                      claimed_eye.z - eye_height - from.z};
+    const double path_sq = path.x * path.x + path.y * path.y + path.z * path.z;
+    double t = 1.0;
+    if (path_sq > 1e-12) {
+      t = std::clamp((offset.x * path.x + offset.y * path.y + offset.z * path.z) / path_sq, 0.0,
+                     1.0);
+    }
+    const double dx = offset.x - path.x * t;
+    const double dy = offset.y - path.y * t;
+    const double dz = offset.z - path.z * t;
+    const double distance_sq = dx * dx + dy * dy + dz * dz;
+    if (distance_sq + 1e-9 < best_distance_sq) {
+      best_distance_sq = distance_sq;
+      best_tick = tick - 1 + t;
+    }
+  }
+  return best_tick;
 }
 
 CombatState CreateCombatState() {
@@ -396,16 +461,17 @@ bool IsShieldFacing(const Vec3 &target_pos, const ViewAngles &target_view, const
 
 HitResult ResolveHitscan(const std::string &shooter_id,
                          const std::unordered_map<std::string, PoseHistory> &histories,
-                         int rewind_tick, const ViewAngles &view,
+                         double rewind_tick, const ViewAngles &view,
                          const afps::sim::SimConfig &config, double range,
-                         const afps::sim::CollisionWorld *world, std::optional<int> shooter_tick) {
+                         const afps::sim::CollisionWorld *world,
+                         std::optional<double> shooter_tick) {
   HitResult result;
   const auto shooter_iter = histories.find(shooter_id);
   if (shooter_iter == histories.end()) {
     return result;
   }
   afps::sim::PlayerState shooter_state;
-  if (!shooter_iter->second.SampleAtOrBefore(shooter_tick.value_or(rewind_tick), shooter_state)) {
+  if (!shooter_iter->second.SampleAt(shooter_tick.value_or(rewind_tick), shooter_state)) {
     return result;
   }
 
@@ -434,7 +500,7 @@ HitResult ResolveHitscan(const std::string &shooter_id,
       continue;
     }
     afps::sim::PlayerState target_state;
-    if (!entry.second.SampleAtOrBefore(rewind_tick, target_state)) {
+    if (!entry.second.SampleAt(rewind_tick, target_state)) {
       continue;
     }
     const Vec3 base{target_state.x, target_state.y, target_state.z};

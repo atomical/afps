@@ -1409,3 +1409,64 @@ TEST_CASE("ResolveHitscan rewinds targets while the shooter stays at the current
   REQUIRE(hit.hit);
   CHECK(hit.position.x == doctest::Approx(0.0));
 }
+
+TEST_CASE("ResolveRewindTick follows the drawn tick only as far as the ack supports it") {
+  using afps::combat::ResolveRewindTick;
+  afps::combat::SnapshotAckHistory acks;
+  acks.Record(10, 100);
+
+  // Interpolating between snapshots, and briefly extrapolating past the newest one.
+  CHECK(ResolveRewindTick(&acks, 10, 106, 60, 96.25) == doctest::Approx(96.25));
+  CHECK(ResolveRewindTick(&acks, 10, 106, 60, 103.5) == doctest::Approx(103.5));
+  // A claim outside what the client can be drawing is pulled back to the limits.
+  CHECK(ResolveRewindTick(&acks, 10, 101, 60, 20.0) == doctest::Approx(91.0));
+  CHECK(ResolveRewindTick(&acks, 10, 112, 60, 500.0) == doctest::Approx(106.0));
+  CHECK(ResolveRewindTick(&acks, 10, 103, 60, 500.0) == doctest::Approx(103.0));
+  // Never more than 250 ms in total.
+  CHECK(ResolveRewindTick(&acks, 10, 112, 60, 91.0) == doctest::Approx(97.0));
+  // Without a usable claim or ack nothing changes.
+  CHECK(ResolveRewindTick(&acks, 10, 106, 60, -1.0) == doctest::Approx(100.0));
+  CHECK(ResolveRewindTick(&acks, 10, 106, 60, std::nan("")) == doctest::Approx(100.0));
+  CHECK(ResolveRewindTick(&acks, 0, 106, 60, 96.0) == doctest::Approx(106.0));
+}
+
+TEST_CASE("ResolveHitscan hits targets where they are drawn between ticks") {
+  const afps::sim::SimConfig config = afps::sim::kDefaultSimConfig;
+  std::unordered_map<std::string, PoseHistory> histories;
+  histories.emplace("shooter", PoseHistory(20));
+  histories.emplace("target", PoseHistory(20));
+  for (int tick = 1; tick <= 3; ++tick) {
+    histories["shooter"].Push(tick, {});
+    afps::sim::PlayerState target;
+    target.x = 1.2 * (tick - 2);
+    target.y = -10.0;
+    histories["target"].Push(tick, target);
+  }
+  // Straight ahead passes the target at tick 2 only; halfway to tick 3 it is 0.6 m to the side.
+  CHECK(ResolveHitscan("shooter", histories, 2.0, {0.0, 0.0}, config, 50.0).hit);
+  CHECK(ResolveHitscan("shooter", histories, 2.4, {0.0, 0.0}, config, 50.0).hit);
+  CHECK_FALSE(ResolveHitscan("shooter", histories, 2.5, {0.0, 0.0}, config, 50.0).hit);
+  CHECK_FALSE(ResolveHitscan("shooter", histories, 0.9, {0.0, 0.0}, config, 50.0).hit);
+}
+
+TEST_CASE("ResolveShooterTick fires from the shooter's own recent path") {
+  using afps::combat::ResolveShooterTick;
+  const afps::sim::SimConfig config = afps::sim::kDefaultSimConfig;
+  const double eye = afps::sim::ResolveEyeHeight(config, false);
+  PoseHistory history(20);
+  for (int tick = 1; tick <= 10; ++tick) {
+    afps::sim::PlayerState state;
+    state.x = 0.1 * tick;
+    history.Push(tick, state);
+  }
+  CHECK(ResolveShooterTick(history, {0.95, 0.0, eye}, 10, config) == doctest::Approx(9.5));
+  CHECK(ResolveShooterTick(history, {0.8, 0.3, eye}, 10, config) == doctest::Approx(8.0));
+  // Claims off the path, ahead of it or far behind it never leave the last few ticks of it.
+  CHECK(ResolveShooterTick(history, {50.0, 0.0, eye}, 10, config) == doctest::Approx(10.0));
+  CHECK(ResolveShooterTick(history, {-50.0, 0.0, eye}, 10, config) == doctest::Approx(7.0));
+  CHECK(ResolveShooterTick(history, {std::nan(""), 0.0, eye}, 10, config) == doctest::Approx(10.0));
+
+  PoseHistory still(20);
+  still.Push(10, {});
+  CHECK(ResolveShooterTick(still, {0.0, 0.0, eye}, 10, config) == doctest::Approx(10.0));
+}

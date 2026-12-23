@@ -224,8 +224,18 @@ debugTraceHitNormalZ():number {
   return offset ? this.bb!.readFloat64(this.bb_pos + offset) : 0.0;
 }
 
+recent(index: number, obj?:InputCmd):InputCmd|null {
+  const offset = this.bb!.__offset(this.bb_pos, 84);
+  return offset ? (obj || new InputCmd()).__init(this.bb!.__indirect(this.bb!.__vector(this.bb_pos + offset) + index * 4), this.bb!) : null;
+}
+
+recentLength():number {
+  const offset = this.bb!.__offset(this.bb_pos, 84);
+  return offset ? this.bb!.__vector_len(this.bb_pos + offset) : 0;
+}
+
 static startInputCmd(builder:flatbuffers.Builder) {
-  builder.startObject(40);
+  builder.startObject(41);
 }
 
 static addInputSeq(builder:flatbuffers.Builder, inputSeq:number) {
@@ -388,12 +398,28 @@ static addDebugTraceHitNormalZ(builder:flatbuffers.Builder, debugTraceHitNormalZ
   builder.addFieldFloat64(39, debugTraceHitNormalZ, 0.0);
 }
 
+static addRecent(builder:flatbuffers.Builder, recentOffset:flatbuffers.Offset) {
+  builder.addFieldOffset(40, recentOffset, 0);
+}
+
+static createRecentVector(builder:flatbuffers.Builder, data:flatbuffers.Offset[]):flatbuffers.Offset {
+  builder.startVector(4, data.length, 4);
+  for (let i = data.length - 1; i >= 0; i--) {
+    builder.addOffset(data[i]!);
+  }
+  return builder.endVector();
+}
+
+static startRecentVector(builder:flatbuffers.Builder, numElems:number) {
+  builder.startVector(4, numElems, 4);
+}
+
 static endInputCmd(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createInputCmd(builder:flatbuffers.Builder, inputSeq:number, moveX:number, moveY:number, lookDeltaX:number, lookDeltaY:number, viewYaw:number, viewPitch:number, weaponSlot:number, jump:boolean, fire:boolean, ads:boolean, sprint:boolean, dash:boolean, grapple:boolean, shield:boolean, shockwave:boolean, crouch:boolean, debugDecalReportPresent:boolean, debugDecalServerTick:number, debugDecalShotSeq:number, debugDecalHitKind:number, debugDecalSurfaceType:number, debugDecalAuthoritativeWorldHit:boolean, debugDecalUsedProjectedHit:boolean, debugDecalUsedImpactProjection:boolean, debugDecalSpawned:boolean, debugDecalInFrustum:boolean, debugDecalDistance:number, debugDecalPositionX:number, debugDecalPositionY:number, debugDecalPositionZ:number, debugDecalNormalX:number, debugDecalNormalY:number, debugDecalNormalZ:number, debugTraceHitPositionX:number, debugTraceHitPositionY:number, debugTraceHitPositionZ:number, debugTraceHitNormalX:number, debugTraceHitNormalY:number, debugTraceHitNormalZ:number):flatbuffers.Offset {
+static createInputCmd(builder:flatbuffers.Builder, inputSeq:number, moveX:number, moveY:number, lookDeltaX:number, lookDeltaY:number, viewYaw:number, viewPitch:number, weaponSlot:number, jump:boolean, fire:boolean, ads:boolean, sprint:boolean, dash:boolean, grapple:boolean, shield:boolean, shockwave:boolean, crouch:boolean, debugDecalReportPresent:boolean, debugDecalServerTick:number, debugDecalShotSeq:number, debugDecalHitKind:number, debugDecalSurfaceType:number, debugDecalAuthoritativeWorldHit:boolean, debugDecalUsedProjectedHit:boolean, debugDecalUsedImpactProjection:boolean, debugDecalSpawned:boolean, debugDecalInFrustum:boolean, debugDecalDistance:number, debugDecalPositionX:number, debugDecalPositionY:number, debugDecalPositionZ:number, debugDecalNormalX:number, debugDecalNormalY:number, debugDecalNormalZ:number, debugTraceHitPositionX:number, debugTraceHitPositionY:number, debugTraceHitPositionZ:number, debugTraceHitNormalX:number, debugTraceHitNormalY:number, debugTraceHitNormalZ:number, recentOffset:flatbuffers.Offset):flatbuffers.Offset {
   InputCmd.startInputCmd(builder);
   InputCmd.addInputSeq(builder, inputSeq);
   InputCmd.addMoveX(builder, moveX);
@@ -435,6 +461,7 @@ static createInputCmd(builder:flatbuffers.Builder, inputSeq:number, moveX:number
   InputCmd.addDebugTraceHitNormalX(builder, debugTraceHitNormalX);
   InputCmd.addDebugTraceHitNormalY(builder, debugTraceHitNormalY);
   InputCmd.addDebugTraceHitNormalZ(builder, debugTraceHitNormalZ);
+  InputCmd.addRecent(builder, recentOffset);
   return InputCmd.endInputCmd(builder);
 }
 
@@ -479,7 +506,8 @@ unpack(): InputCmdT {
     this.debugTraceHitPositionZ(),
     this.debugTraceHitNormalX(),
     this.debugTraceHitNormalY(),
-    this.debugTraceHitNormalZ()
+    this.debugTraceHitNormalZ(),
+    this.bb!.createObjList<InputCmd, InputCmdT>(this.recent.bind(this), this.recentLength())
   );
 }
 
@@ -525,6 +553,7 @@ unpackTo(_o: InputCmdT): void {
   _o.debugTraceHitNormalX = this.debugTraceHitNormalX();
   _o.debugTraceHitNormalY = this.debugTraceHitNormalY();
   _o.debugTraceHitNormalZ = this.debugTraceHitNormalZ();
+  _o.recent = this.bb!.createObjList<InputCmd, InputCmdT>(this.recent.bind(this), this.recentLength());
 }
 }
 
@@ -569,11 +598,14 @@ constructor(
   public debugTraceHitPositionZ: number = 0.0,
   public debugTraceHitNormalX: number = 0.0,
   public debugTraceHitNormalY: number = 0.0,
-  public debugTraceHitNormalZ: number = 0.0
+  public debugTraceHitNormalZ: number = 0.0,
+  public recent: (InputCmdT)[] = []
 ){}
 
 
 pack(builder:flatbuffers.Builder): flatbuffers.Offset {
+  const recent = InputCmd.createRecentVector(builder, builder.createObjectOffsetList(this.recent));
+
   return InputCmd.createInputCmd(builder,
     this.inputSeq,
     this.moveX,
@@ -614,7 +646,8 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
     this.debugTraceHitPositionZ,
     this.debugTraceHitNormalX,
     this.debugTraceHitNormalY,
-    this.debugTraceHitNormalZ
+    this.debugTraceHitNormalZ,
+    recent
   );
 }
 }

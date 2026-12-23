@@ -6,11 +6,12 @@
 #include <variant>
 #include <vector>
 
-constexpr int kProtocolVersion = 7;
+constexpr int kProtocolVersion = 8;
 constexpr int kServerTickRate = 60;
 constexpr int kSnapshotRate = 20;
 constexpr int kSnapshotKeyframeInterval = 5;
 constexpr size_t kMaxClientMessageBytes = 4096;
+constexpr size_t kMaxRecentInputs = 8;
 constexpr size_t kProtocolHeaderBytes = 20;
 constexpr const char *kReliableChannelLabel = "afps_reliable";
 constexpr const char *kUnreliableChannelLabel = "afps_unreliable";
@@ -125,7 +126,11 @@ struct FireWeaponRequest {
   double debug_view_yaw = 0.0;
   double debug_view_pitch = 0.0;
   bool debug_projection_telemetry_enabled = false;
-  // Highest server msgSeq the client had seen when it fired (from the envelope header, not the payload).
+  // Fractional server tick the client was drawing other players at; negative when unknown.
+  double render_tick = -1.0;
+  // Last input the client had predicted when it fired; negative when unknown.
+  int input_seq = -1;
+  // Highest server msgSeq the client has acked in any message (not part of the payload).
   int server_seq_ack = 0;
 };
 
@@ -372,7 +377,9 @@ std::vector<uint8_t> EncodeEnvelope(MessageType type, const uint8_t *payload, si
                                     uint16_t protocol_version = static_cast<uint16_t>(kProtocolVersion));
 
 bool ParseClientHelloPayload(const std::vector<uint8_t> &payload, ClientHello &out, std::string &error);
-bool ParseInputCmdPayload(const std::vector<uint8_t> &payload, InputCmd &out, std::string &error);
+// recent receives the earlier inputs the client repeats in case their own message was lost.
+bool ParseInputCmdPayload(const std::vector<uint8_t> &payload, InputCmd &out, std::string &error,
+                          std::vector<InputCmd> *recent = nullptr);
 bool ParseFireWeaponRequestPayload(const std::vector<uint8_t> &payload, FireWeaponRequest &out,
                                    std::string &error);
 bool ParseSetLoadoutRequestPayload(const std::vector<uint8_t> &payload, SetLoadoutRequest &out,

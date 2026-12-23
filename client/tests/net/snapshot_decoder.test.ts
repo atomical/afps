@@ -156,6 +156,40 @@ describe('SnapshotDecoder', () => {
     expect(decoder.apply(delta)).toBeNull();
   });
 
+  it('keeps the newer keyframe when an older one arrives late', () => {
+    const decoder = new SnapshotDecoder();
+    decoder.apply({ ...baseSnapshot, serverTick: 20 });
+    decoder.apply({ ...baseSnapshot, serverTick: 5, posX: 99 });
+    const next = decoder.apply({
+      type: 'StateSnapshotDelta',
+      serverTick: 23,
+      baseTick: 20,
+      lastProcessedInputSeq: 3,
+      mask: 0,
+      clientId: 'client-1'
+    });
+    expect(next?.posX).toBe(baseSnapshot.posX);
+    expect(next?.partial).toBeUndefined();
+  });
+
+  it('still places a moving player when the keyframe was lost', () => {
+    const decoder = new SnapshotDecoder();
+    decoder.apply(baseSnapshot);
+    const delta: StateSnapshotDelta = {
+      type: 'StateSnapshotDelta',
+      serverTick: 23,
+      baseTick: 20,
+      lastProcessedInputSeq: 3,
+      mask: SNAPSHOT_MASK_POS_X | SNAPSHOT_MASK_POS_Y,
+      posX: 4,
+      posY: 5,
+      clientId: 'client-1'
+    };
+    expect(decoder.apply(delta)).toMatchObject({ posX: 4, posY: 5, posZ: baseSnapshot.posZ, partial: true });
+    // Nothing in this one says where the player is.
+    expect(decoder.apply({ ...delta, serverTick: 26, mask: 0 })).toBeNull();
+  });
+
   it('applies all masked fields in delta snapshots', () => {
     const decoder = new SnapshotDecoder();
     decoder.apply(baseSnapshot);

@@ -31,7 +31,7 @@ import { VentFx } from './fbs/afps/protocol/vent-fx';
 import { MessageType } from './fbs/afps/protocol/message-type';
 import type { InputCmd } from './input_cmd';
 
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 export const SNAPSHOT_MASK_POS_X = 1 << 0;
 export const SNAPSHOT_MASK_POS_Y = 1 << 1;
 export const SNAPSHOT_MASK_POS_Z = 1 << 2;
@@ -129,6 +129,8 @@ export interface StateSnapshot {
   weaponHeatQ: number;
   loadoutBits: number;
   clientId?: string;
+  /** Decoded without its keyframe: only the position and other fields that were moving are current. */
+  partial?: boolean;
 }
 
 export interface StateSnapshotDelta {
@@ -175,6 +177,10 @@ export interface FireWeaponRequestMessage {
   debugViewYaw?: number;
   debugViewPitch?: number;
   debugProjectionTelemetryEnabled?: boolean;
+  /** Fractional server tick other players were drawn at when the shot was fired. */
+  renderTick?: number;
+  /** Last input predicted before the shot, so the server fires it from the same place. */
+  inputSeq?: number;
 }
 
 export interface PingMessage {
@@ -404,10 +410,9 @@ export const buildClientHello = (
   return encodeEnvelope(MessageType.ClientHello, builder.asUint8Array(), msgSeq, serverSeqAck);
 };
 
-export const encodeInputCmd = (cmd: InputCmd, msgSeq = 1, serverSeqAck = 0) => {
+const toInputCmdT = (cmd: InputCmd, recent: InputCmdT[] = []) => {
   const report = cmd.debugDecalReport;
-  const builder = new flatbuffers.Builder(256);
-  const payload = new InputCmdT(
+  return new InputCmdT(
     cmd.inputSeq,
     cmd.moveX,
     cmd.moveY,
@@ -447,9 +452,21 @@ export const encodeInputCmd = (cmd: InputCmd, msgSeq = 1, serverSeqAck = 0) => {
     report?.traceHitPositionZ ?? 0,
     report?.traceHitNormalX ?? 0,
     report?.traceHitNormalY ?? 0,
-    report?.traceHitNormalZ ?? 0
-  ).pack(builder);
-  builder.finish(payload);
+    report?.traceHitNormalZ ?? 0,
+    recent
+  );
+};
+
+/** recent repeats earlier inputs, oldest first, in case the messages that carried them were lost. */
+export const encodeInputCmd = (
+  cmd: InputCmd,
+  msgSeq = 1,
+  serverSeqAck = 0,
+  recent: readonly InputCmd[] = []
+) => {
+  const builder = new flatbuffers.Builder(256);
+  const repeats = recent.map((entry) => toInputCmdT({ ...entry, debugDecalReport: undefined }));
+  builder.finish(toInputCmdT(cmd, repeats).pack(builder));
   return encodeEnvelope(MessageType.InputCmd, builder.asUint8Array(), msgSeq, serverSeqAck);
 };
 
@@ -482,7 +499,9 @@ export const encodeFireWeaponRequest = (
     request.debugPlayerPosZ ?? 0,
     request.debugViewYaw ?? 0,
     request.debugViewPitch ?? 0,
-    request.debugProjectionTelemetryEnabled ?? false
+    request.debugProjectionTelemetryEnabled ?? false,
+    request.renderTick ?? -1,
+    request.inputSeq ?? -1
   ).pack(builder);
   builder.finish(payload);
   return encodeEnvelope(MessageType.FireWeaponRequest, builder.asUint8Array(), msgSeq, serverSeqAck);

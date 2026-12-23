@@ -106,8 +106,18 @@ debugProjectionTelemetryEnabled():boolean {
   return offset ? !!this.bb!.readInt8(this.bb_pos + offset) : false;
 }
 
+renderTick():number {
+  const offset = this.bb!.__offset(this.bb_pos, 36);
+  return offset ? this.bb!.readFloat64(this.bb_pos + offset) : -1.0;
+}
+
+inputSeq():number {
+  const offset = this.bb!.__offset(this.bb_pos, 38);
+  return offset ? this.bb!.readInt32(this.bb_pos + offset) : -1;
+}
+
 static startFireWeaponRequest(builder:flatbuffers.Builder) {
-  builder.startObject(16);
+  builder.startObject(18);
 }
 
 static addClientShotSeq(builder:flatbuffers.Builder, clientShotSeq:number) {
@@ -174,12 +184,20 @@ static addDebugProjectionTelemetryEnabled(builder:flatbuffers.Builder, debugProj
   builder.addFieldInt8(15, +debugProjectionTelemetryEnabled, +false);
 }
 
+static addRenderTick(builder:flatbuffers.Builder, renderTick:number) {
+  builder.addFieldFloat64(16, renderTick, -1.0);
+}
+
+static addInputSeq(builder:flatbuffers.Builder, inputSeq:number) {
+  builder.addFieldInt32(17, inputSeq, -1);
+}
+
 static endFireWeaponRequest(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createFireWeaponRequest(builder:flatbuffers.Builder, clientShotSeq:number, weaponIdOffset:flatbuffers.Offset, weaponSlot:number, originX:number, originY:number, originZ:number, dirX:number, dirY:number, dirZ:number, debugEnabled:boolean, debugPlayerPosX:number, debugPlayerPosY:number, debugPlayerPosZ:number, debugViewYaw:number, debugViewPitch:number, debugProjectionTelemetryEnabled:boolean):flatbuffers.Offset {
+static createFireWeaponRequest(builder:flatbuffers.Builder, clientShotSeq:number, weaponIdOffset:flatbuffers.Offset, weaponSlot:number, originX:number, originY:number, originZ:number, dirX:number, dirY:number, dirZ:number, debugEnabled:boolean, debugPlayerPosX:number, debugPlayerPosY:number, debugPlayerPosZ:number, debugViewYaw:number, debugViewPitch:number, debugProjectionTelemetryEnabled:boolean, renderTick:number, inputSeq:number):flatbuffers.Offset {
   FireWeaponRequest.startFireWeaponRequest(builder);
   FireWeaponRequest.addClientShotSeq(builder, clientShotSeq);
   FireWeaponRequest.addWeaponId(builder, weaponIdOffset);
@@ -197,6 +215,8 @@ static createFireWeaponRequest(builder:flatbuffers.Builder, clientShotSeq:number
   FireWeaponRequest.addDebugViewYaw(builder, debugViewYaw);
   FireWeaponRequest.addDebugViewPitch(builder, debugViewPitch);
   FireWeaponRequest.addDebugProjectionTelemetryEnabled(builder, debugProjectionTelemetryEnabled);
+  FireWeaponRequest.addRenderTick(builder, renderTick);
+  FireWeaponRequest.addInputSeq(builder, inputSeq);
   return FireWeaponRequest.endFireWeaponRequest(builder);
 }
 
@@ -217,7 +237,9 @@ unpack(): FireWeaponRequestT {
     this.debugPlayerPosZ(),
     this.debugViewYaw(),
     this.debugViewPitch(),
-    this.debugProjectionTelemetryEnabled()
+    this.debugProjectionTelemetryEnabled(),
+    this.renderTick(),
+    this.inputSeq()
   );
 }
 
@@ -239,6 +261,8 @@ unpackTo(_o: FireWeaponRequestT): void {
   _o.debugViewYaw = this.debugViewYaw();
   _o.debugViewPitch = this.debugViewPitch();
   _o.debugProjectionTelemetryEnabled = this.debugProjectionTelemetryEnabled();
+  _o.renderTick = this.renderTick();
+  _o.inputSeq = this.inputSeq();
 }
 }
 
@@ -259,7 +283,9 @@ constructor(
   public debugPlayerPosZ: number = 0.0,
   public debugViewYaw: number = 0.0,
   public debugViewPitch: number = 0.0,
-  public debugProjectionTelemetryEnabled: boolean = false
+  public debugProjectionTelemetryEnabled: boolean = false,
+  public renderTick: number = -1.0,
+  public inputSeq: number = -1
 ){}
 
 
@@ -282,7 +308,9 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
     this.debugPlayerPosZ,
     this.debugViewYaw,
     this.debugViewPitch,
-    this.debugProjectionTelemetryEnabled
+    this.debugProjectionTelemetryEnabled,
+    this.renderTick,
+    this.inputSeq
   );
 }
 }

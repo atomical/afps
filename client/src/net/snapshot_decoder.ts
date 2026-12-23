@@ -21,12 +21,17 @@ import {
   type StateSnapshotDelta
 } from './protocol';
 
+const MOVING_MASK = SNAPSHOT_MASK_POS_X | SNAPSHOT_MASK_POS_Y;
+
 export class SnapshotDecoder {
   private baseByClient: Map<string, StateSnapshot> = new Map();
+  // Newest state per client, to complete a delta whose keyframe was lost.
+  private latestByClient: Map<string, StateSnapshot> = new Map();
   private readonly defaultKey = '__default__';
 
   reset() {
     this.baseByClient.clear();
+    this.latestByClient.clear();
   }
 
   apply(message: StateSnapshot): StateSnapshot;
@@ -34,7 +39,12 @@ export class SnapshotDecoder {
   apply(message: SnapshotMessage): StateSnapshot | null {
     if (message.type === 'StateSnapshot') {
       const key = message.clientId ?? this.defaultKey;
-      this.baseByClient.set(key, message);
+      const base = this.baseByClient.get(key);
+      // A keyframe delivered out of order must not replace the one current deltas refer to.
+      if (!base || message.serverTick >= base.serverTick) {
+        this.baseByClient.set(key, message);
+      }
+      this.remember(key, message);
       return message;
     }
     let key = message.clientId ?? this.defaultKey;
@@ -47,12 +57,19 @@ export class SnapshotDecoder {
     if (!base) {
       return null;
     }
-    if (message.baseTick !== base.serverTick) {
-      return null;
+    const partial = message.baseTick !== base.serverTick;
+    if (partial) {
+      // Fields in a delta are absolute, so a moving player's position is still usable without the
+      // keyframe. A player who is not moving has nothing in the delta to place them with.
+      const latest = this.latestByClient.get(key);
+      if (!latest || message.serverTick <= latest.serverTick || (message.mask & MOVING_MASK) !== MOVING_MASK) {
+        return null;
+      }
+      base = latest;
     }
 
     const mask = message.mask;
-    return {
+    const snapshot: StateSnapshot = {
       type: 'StateSnapshot',
       serverTick: message.serverTick,
       lastProcessedInputSeq: message.lastProcessedInputSeq,
@@ -82,5 +99,17 @@ export class SnapshotDecoder {
         mask & SNAPSHOT_MASK_LOADOUT_BITS ? (message.loadoutBits ?? base.loadoutBits) : base.loadoutBits,
       clientId: message.clientId ?? base.clientId
     };
+    if (partial) {
+      snapshot.partial = true;
+    }
+    this.remember(key, snapshot);
+    return snapshot;
+  }
+
+  private remember(key: string, snapshot: StateSnapshot) {
+    const latest = this.latestByClient.get(key);
+    if (!latest || snapshot.serverTick > latest.serverTick) {
+      this.latestByClient.set(key, snapshot);
+    }
   }
 }

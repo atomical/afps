@@ -23,6 +23,8 @@ import { createStatusOverlay } from './ui/status';
 import { createInputSampler } from './input/sampler';
 import { loadSensitivity, saveSensitivity } from './input/sensitivity';
 import { createInputSender } from './net/input_sender';
+import { createShotSender } from './net/shot_sender';
+import { RemoteTimeline } from './net/remote_timeline';
 import { createPointerLockController } from './input/pointer_lock';
 import { createHudOverlay } from './ui/hud';
 import { createHudStore } from './ui/hud_state';
@@ -1116,6 +1118,7 @@ if (debugAudio) {
   };
 }
 const remoteAvatars = createRemoteAvatarManager({ three, scene: app.state.scene });
+const remoteTimeline = new RemoteTimeline();
 remoteAvatars.setAimDebugEnabled(fxSettings.aimDebug);
 remoteAvatars.setNameplatesVisible(nameplatesVisible);
 const pickupManager = createPickupManager({ three, scene: app.state.scene });
@@ -1293,6 +1296,9 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
     return;
   }
   updateLocalAvatar(nowMs);
+  for (const drawn of remoteTimeline.sample(nowMs)) {
+    remoteAvatars.upsertSnapshot(drawn.snapshot, drawn.receivedAtMs);
+  }
   const safeDelta = Math.max(0, deltaSeconds);
   if (safeDelta > 0) {
     const blend = 1 - Math.exp(-ADS_BLEND_SPEED * safeDelta);
@@ -1328,7 +1334,7 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
     }
   }
   if (gameEventQueue && processQueuedEventBatch) {
-    const due = gameEventQueue.drain(app.getRenderTick());
+    const due = gameEventQueue.drain(remoteTimeline.getRenderTick() ?? app.getRenderTick());
     for (const batch of due) {
       processQueuedEventBatch(batch);
     }
@@ -1796,6 +1802,7 @@ if (!signalingUrl) {
     localPlayerAlive = true;
     localConnectionId = null;
     remoteAvatars.setLocalClientId(null);
+    remoteTimeline.clear();
     refreshScoreboard();
     let lastSnapshotAt = 0;
     let lastRttMs = 0;
@@ -1934,13 +1941,28 @@ if (!signalingUrl) {
         Boolean(localConnectionId) &&
         Boolean(snapshot.clientId) &&
         snapshot.clientId === localConnectionId;
+      if (isLocalSnapshot && snapshot.partial) {
+        // Good enough to draw someone else, not to correct our own prediction.
+        remoteTimeline.observe(snapshot.serverTick, now);
+        return;
+      }
+      const previous = snapshot.clientId ? lastSnapshots.get(snapshot.clientId) : undefined;
+      if (previous && snapshot.serverTick < previous.serverTick) {
+        // Out of order: too old to be anyone's current state, but it can still fill a gap in playback.
+        if (!isLocalSnapshot) {
+          remoteTimeline.push(snapshot, now);
+        }
+        return;
+      }
       if (snapshot.clientId) {
         lastSnapshots.set(snapshot.clientId, snapshot);
         playerLastSeenAt.set(snapshot.clientId, now);
         refreshScoreboard();
       }
       if (snapshot.clientId && !isLocalSnapshot) {
-        remoteAvatars.upsertSnapshot(snapshot, now);
+        remoteTimeline.push(snapshot, now);
+      } else {
+        remoteTimeline.observe(snapshot.serverTick, now);
       }
       if (localConnectionId && snapshot.clientId && snapshot.clientId !== localConnectionId) {
         return;
@@ -1958,7 +1980,7 @@ if (!signalingUrl) {
     const PROJECTILE_POS_STEP_METERS = 0.01;
     const PROJECTILE_VEL_STEP_METERS_PER_SECOND = 0.01;
     const PROJECTILE_TTL_STEP_SECONDS = 0.01;
-    const PLAYER_EYE_HEIGHT = resolveEyeHeight(SIM_CONFIG);
+    const PLAYER_FLAG_CROUCHED = 1 << 5;
     const MUZZLE_FORWARD_OFFSET = 0.2;
 
     const resolveWeaponForSlot = (weaponSlot: number) => WEAPON_DEFS[resolveWeaponSlot(weaponSlot)] ?? null;
@@ -2003,11 +2025,17 @@ if (!signalingUrl) {
       return { pitch: pitchKick, yaw: yawKick * yawSign };
     };
 
+    // Effects have to line up with players as drawn, which is slightly behind the newest snapshot.
+    const resolveDisplayedSnapshot = (clientId: string) =>
+      remoteTimeline.getDrawn(clientId) ?? lastSnapshots.get(clientId);
+    const resolveSnapshotEyeHeight = (snapshot: StateSnapshot) =>
+      resolveEyeHeight(SIM_CONFIG, undefined, (snapshot.playerFlags & PLAYER_FLAG_CROUCHED) !== 0);
+
     const resolveSnapshotPosition = (clientId?: string | null) => {
       if (!clientId) {
         return null;
       }
-      const snapshot = lastSnapshots.get(clientId);
+      const snapshot = resolveDisplayedSnapshot(clientId);
       if (!snapshot) {
         return null;
       }
@@ -2031,7 +2059,7 @@ if (!signalingUrl) {
     };
 
     const resolveSnapshotAim = (clientId: string) => {
-      const snapshot = lastSnapshots.get(clientId);
+      const snapshot = resolveDisplayedSnapshot(clientId);
       if (!snapshot) {
         return null;
       }
@@ -2041,7 +2069,7 @@ if (!signalingUrl) {
       const origin = swapYZ({
         x: snapshot.posX,
         y: snapshot.posY,
-        z: snapshot.posZ + PLAYER_EYE_HEIGHT
+        z: snapshot.posZ + resolveSnapshotEyeHeight(snapshot)
       });
       const muzzle = {
         x: origin.x + dir.x * MUZZLE_FORWARD_OFFSET,
@@ -2118,9 +2146,13 @@ const debugFxLog = (...args: unknown[]) => {
           return swapYZ({ x: cameraPos.x, y: cameraPos.y, z: cameraPos.z });
         }
       }
-      const snapshot = lastSnapshots.get(clientId);
+      const snapshot = resolveDisplayedSnapshot(clientId);
       if (snapshot) {
-        return { x: snapshot.posX, y: snapshot.posY, z: snapshot.posZ + PLAYER_EYE_HEIGHT };
+        return {
+          x: snapshot.posX,
+          y: snapshot.posY,
+          z: snapshot.posZ + resolveSnapshotEyeHeight(snapshot)
+        };
       }
       return null;
     };
@@ -2766,7 +2798,7 @@ const debugFxLog = (...args: unknown[]) => {
         }
         debugFxLog('batch', { serverTick: batch.serverTick, counts: Object.fromEntries(counts.entries()) });
       }
-      const immediate = queue.push(batch, now, app.getRenderTick());
+      const immediate = queue.push(batch, now, remoteTimeline.getRenderTick() ?? app.getRenderTick());
       for (const dueBatch of immediate) {
         processGameEventBatch(dueBatch);
       }
@@ -2833,6 +2865,7 @@ const debugFxLog = (...args: unknown[]) => {
         refreshHudLockState();
         app.startSession();
         app.setSnapshotRate(session.serverHello.snapshotRate);
+        remoteTimeline.setRates(session.serverHello.serverTickRate, session.serverHello.snapshotRate);
         app.setTickRate(session.serverHello.serverTickRate);
         app.setMapSeed(session.serverHello.mapSeed ?? 0);
         queue.setTickRate(session.serverHello.serverTickRate);
@@ -2857,6 +2890,11 @@ const debugFxLog = (...args: unknown[]) => {
         });
         const lastFireTimes = new Map<number, number>();
         let clientShotSeq = 0;
+        const shotSender = createShotSender((request) => {
+          session.unreliableChannel.send(
+            encodeFireWeaponRequest(request, session.nextClientMessageSeq(), session.getServerSeqAck())
+          );
+        });
         activeSession = session;
         const sender = createInputSender({
           channel: session.unreliableChannel,
@@ -2883,6 +2921,7 @@ const debugFxLog = (...args: unknown[]) => {
               cmd.shockwave = false;
               return;
             }
+            shotSender.resend();
             cmd.debugDecalReport =
               debugOverlaysVisible && pendingDecalDebugReports.length > 0
                 ? pendingDecalDebugReports.shift()
@@ -2949,31 +2988,27 @@ const debugFxLog = (...args: unknown[]) => {
                   const dirServer = swapYZ(dirThree);
                   const playerPose = app.getPlayerPose();
                   const debugEnabled = debugOverlaysVisible;
-                  session.unreliableChannel.send(
-                    encodeFireWeaponRequest(
-                      {
-                        type: 'FireWeaponRequest',
-                        clientShotSeq,
-                        weaponId: weapon.id,
-                        weaponSlot: currentWeaponSlot,
-                        originX: originServer.x,
-                        originY: originServer.y,
-                        originZ: originServer.z,
-                        dirX: dirServer.x,
-                        dirY: dirServer.y,
-                        dirZ: dirServer.z,
-                        debugEnabled,
-                        debugPlayerPosX: debugEnabled && Number.isFinite(playerPose.posX) ? playerPose.posX : 0,
-                        debugPlayerPosY: debugEnabled && Number.isFinite(playerPose.posY) ? playerPose.posY : 0,
-                        debugPlayerPosZ: debugEnabled && Number.isFinite(playerPose.posZ) ? playerPose.posZ : 0,
-                        debugViewYaw: debugEnabled && Number.isFinite(angles.yaw) ? angles.yaw : 0,
-                        debugViewPitch: debugEnabled && Number.isFinite(angles.pitch) ? angles.pitch : 0,
-                        debugProjectionTelemetryEnabled: debugEnabled ? isProjectionTelemetryEnabled() : false
-                      },
-                      session.nextClientMessageSeq(),
-                      session.getServerSeqAck()
-                    )
-                  );
+                  shotSender.fire({
+                    type: 'FireWeaponRequest',
+                    clientShotSeq,
+                    weaponId: weapon.id,
+                    weaponSlot: currentWeaponSlot,
+                    originX: originServer.x,
+                    originY: originServer.y,
+                    originZ: originServer.z,
+                    dirX: dirServer.x,
+                    dirY: dirServer.y,
+                    dirZ: dirServer.z,
+                    debugEnabled,
+                    debugPlayerPosX: debugEnabled && Number.isFinite(playerPose.posX) ? playerPose.posX : 0,
+                    debugPlayerPosY: debugEnabled && Number.isFinite(playerPose.posY) ? playerPose.posY : 0,
+                    debugPlayerPosZ: debugEnabled && Number.isFinite(playerPose.posZ) ? playerPose.posZ : 0,
+                    debugViewYaw: debugEnabled && Number.isFinite(angles.yaw) ? angles.yaw : 0,
+                    debugViewPitch: debugEnabled && Number.isFinite(angles.pitch) ? angles.pitch : 0,
+                    debugProjectionTelemetryEnabled: debugEnabled ? isProjectionTelemetryEnabled() : false,
+                    renderTick: remoteTimeline.getRenderTick() ?? -1,
+                    inputSeq: cmd.inputSeq - 1
+                  });
                   const kick = resolveRecoilKick(weapon, localLoadoutBits, adsBlend, clientShotSeq);
                   // Look pitch is positive downward, so an upward kick is negative.
                   recoilPitch = Math.max(recoilPitch - kick.pitch, -0.6);

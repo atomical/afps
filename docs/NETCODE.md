@@ -52,10 +52,11 @@ The server rejects non-monotonic sequences and logs abuse events.
 
 ## Hitscan lag compensation
 
-- The client draws other players at the newest snapshot it has received, so the server rewinds hitscan targets to that snapshot.
-- Each `FireWeaponRequest` carries `serverSeqAck` in its envelope. The server records which tick each recent snapshot message described and maps the ack back to that tick.
-- Rewind is capped at 250 ms. If the ack is 0 or older than the recorded snapshots, targets are not rewound.
-- Only targets are rewound. The shooter fires from their current server position, and projectiles, explosions, and shockwaves use current positions.
+- The client draws other players slightly in the past (see Interpolation). Each `FireWeaponRequest` says which tick that was in `renderTick`, and the server rewinds hitscan targets to it, interpolating between recorded poses.
+- The server does not take `renderTick` on trust. It records which tick each recent snapshot message described, and maps the newest `serverSeqAck` from that client back to a tick. `renderTick` is clamped to at most 150 ms before and 100 ms after that tick, which are the client's own interpolation and extrapolation limits.
+- Rewind is capped at 250 ms in total. If the ack is 0 or older than the recorded snapshots, targets are not rewound.
+- Only targets are rewound. Projectiles, explosions, and shockwaves use current positions.
+- A shot waits until the server has simulated the input it was fired after (`inputSeq`), for at most 10 ticks. It leaves from the point on the shooter's own last three ticks of movement closest to the camera position in the request, so it never starts anywhere the shooter was not.
 - Shield state and facing are checked at the current tick.
 - Dead players have no pose history, so they do not block shots, and a rewind never reaches back past a respawn.
 
@@ -74,7 +75,7 @@ The server rejects non-monotonic sequences and logs abuse events.
 
 - The server sends a full `StateSnapshot` every 5 snapshots by default (keyframe interval, configurable on the server).
 - Between keyframes, the server sends `StateSnapshotDelta` with a bitmask of changed fields.
-- The client applies deltas to the last keyframe; if the keyframe is missing, the delta is ignored.
+- The client applies deltas to the last keyframe. If that keyframe is missing, a delta that carries a position is completed from the newest known state and marked `partial`. Partial snapshots draw other players but never correct the local prediction. Other deltas without their keyframe are ignored.
   - Deltas with `mask: 0` are valid and indicate no field changes for that tick.
 
 ---
@@ -92,6 +93,7 @@ The server rejects non-monotonic sequences and logs abuse events.
 - Client prediction uses a deterministic sim step per tick.
 - Prediction collision now uses a multi-collider world (AABBs), not a single obstacle rectangle.
 - Procedural map buildings provide per-model collider profiles with optional multi-part AABBs; profile parts are rotated per door-facing orientation before being installed into prediction.
+- The server simulates exactly one input per tick for each player and acks the one it simulated (`server/src/input_queue.h`). It holds inputs just long enough to cover 98% of that client's recent arrival jitter, at most 5 ticks. With nothing to simulate it repeats the last input, then folds the late ones together to catch up. A player never gets more than one simulation step per tick.
 - When a `StateSnapshot` arrives:
   1. Reset predicted state to the snapshot position.
   2. Restore predicted velocity from the snapshot (including vertical Z velocity).
@@ -103,8 +105,11 @@ The server rejects non-monotonic sequences and logs abuse events.
 
 ## Interpolation
 
-- A snapshot buffer interpolates between the two latest snapshots.
-- If prediction has not started yet, rendering uses the interpolated snapshot.
+- Other players are played back from a buffer on one shared clock (`client/src/net/remote_timeline.ts`). The delay is one snapshot interval plus the measured arrival jitter, at most 150 ms.
+- Positions follow the snapshot velocities between snapshots, except across impacts and dashes, where they move in a straight line. Yaw turns the short way round. Weapon, flags and health change when playback reaches their snapshot.
+- When snapshots are missing, players are extrapolated for up to 100 ms and then held. They glide back to the real path when data returns. Deaths, respawns and teleports snap.
+- `GameEvent` effects are played on the same clock, so they line up with the players on screen.
+- The local player has a separate snapshot buffer. If prediction has not started yet, rendering uses the interpolated snapshot.
 
 ---
 

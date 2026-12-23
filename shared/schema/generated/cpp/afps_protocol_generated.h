@@ -2589,6 +2589,11 @@ struct InputCmdT : public ::flatbuffers::NativeTable {
   double debug_trace_hit_normal_x = 0.0;
   double debug_trace_hit_normal_y = 0.0;
   double debug_trace_hit_normal_z = 0.0;
+  std::vector<std::unique_ptr<afps::protocol::InputCmdT>> recent{};
+  InputCmdT() = default;
+  InputCmdT(const InputCmdT &o);
+  InputCmdT(InputCmdT&&) FLATBUFFERS_NOEXCEPT = default;
+  InputCmdT &operator=(InputCmdT o) FLATBUFFERS_NOEXCEPT;
 };
 
 struct InputCmd FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -2634,7 +2639,8 @@ struct InputCmd FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_DEBUG_TRACE_HIT_POSITION_Z = 76,
     VT_DEBUG_TRACE_HIT_NORMAL_X = 78,
     VT_DEBUG_TRACE_HIT_NORMAL_Y = 80,
-    VT_DEBUG_TRACE_HIT_NORMAL_Z = 82
+    VT_DEBUG_TRACE_HIT_NORMAL_Z = 82,
+    VT_RECENT = 84
   };
   int32_t input_seq() const {
     return GetField<int32_t>(VT_INPUT_SEQ, 0);
@@ -2756,6 +2762,9 @@ struct InputCmd FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   double debug_trace_hit_normal_z() const {
     return GetField<double>(VT_DEBUG_TRACE_HIT_NORMAL_Z, 0.0);
   }
+  const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::InputCmd>> *recent() const {
+    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::InputCmd>> *>(VT_RECENT);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -2799,6 +2808,9 @@ struct InputCmd FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyField<double>(verifier, VT_DEBUG_TRACE_HIT_NORMAL_X, 8) &&
            VerifyField<double>(verifier, VT_DEBUG_TRACE_HIT_NORMAL_Y, 8) &&
            VerifyField<double>(verifier, VT_DEBUG_TRACE_HIT_NORMAL_Z, 8) &&
+           VerifyOffset(verifier, VT_RECENT) &&
+           verifier.VerifyVector(recent()) &&
+           verifier.VerifyVectorOfTables(recent()) &&
            verifier.EndTable();
   }
   InputCmdT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -2930,6 +2942,9 @@ struct InputCmdBuilder {
   void add_debug_trace_hit_normal_z(double debug_trace_hit_normal_z) {
     fbb_.AddElement<double>(InputCmd::VT_DEBUG_TRACE_HIT_NORMAL_Z, debug_trace_hit_normal_z, 0.0);
   }
+  void add_recent(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::InputCmd>>> recent) {
+    fbb_.AddOffset(InputCmd::VT_RECENT, recent);
+  }
   explicit InputCmdBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -2982,7 +2997,8 @@ inline ::flatbuffers::Offset<InputCmd> CreateInputCmd(
     double debug_trace_hit_position_z = 0.0,
     double debug_trace_hit_normal_x = 0.0,
     double debug_trace_hit_normal_y = 0.0,
-    double debug_trace_hit_normal_z = 0.0) {
+    double debug_trace_hit_normal_z = 0.0,
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::InputCmd>>> recent = 0) {
   InputCmdBuilder builder_(_fbb);
   builder_.add_debug_trace_hit_normal_z(debug_trace_hit_normal_z);
   builder_.add_debug_trace_hit_normal_y(debug_trace_hit_normal_y);
@@ -3003,6 +3019,7 @@ inline ::flatbuffers::Offset<InputCmd> CreateInputCmd(
   builder_.add_look_delta_x(look_delta_x);
   builder_.add_move_y(move_y);
   builder_.add_move_x(move_x);
+  builder_.add_recent(recent);
   builder_.add_debug_decal_shot_seq(debug_decal_shot_seq);
   builder_.add_debug_decal_server_tick(debug_decal_server_tick);
   builder_.add_weapon_slot(weapon_slot);
@@ -3027,6 +3044,95 @@ inline ::flatbuffers::Offset<InputCmd> CreateInputCmd(
   return builder_.Finish();
 }
 
+inline ::flatbuffers::Offset<InputCmd> CreateInputCmdDirect(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    int32_t input_seq = 0,
+    double move_x = 0.0,
+    double move_y = 0.0,
+    double look_delta_x = 0.0,
+    double look_delta_y = 0.0,
+    double view_yaw = 0.0,
+    double view_pitch = 0.0,
+    int32_t weapon_slot = 0,
+    bool jump = false,
+    bool fire = false,
+    bool ads = false,
+    bool sprint = false,
+    bool dash = false,
+    bool grapple = false,
+    bool shield = false,
+    bool shockwave = false,
+    bool crouch = false,
+    bool debug_decal_report_present = false,
+    int32_t debug_decal_server_tick = 0,
+    int32_t debug_decal_shot_seq = 0,
+    uint8_t debug_decal_hit_kind = 0,
+    uint8_t debug_decal_surface_type = 0,
+    bool debug_decal_authoritative_world_hit = false,
+    bool debug_decal_used_projected_hit = false,
+    bool debug_decal_used_impact_projection = false,
+    bool debug_decal_spawned = false,
+    bool debug_decal_in_frustum = false,
+    double debug_decal_distance = -1.0,
+    double debug_decal_position_x = 0.0,
+    double debug_decal_position_y = 0.0,
+    double debug_decal_position_z = 0.0,
+    double debug_decal_normal_x = 0.0,
+    double debug_decal_normal_y = 0.0,
+    double debug_decal_normal_z = 0.0,
+    double debug_trace_hit_position_x = 0.0,
+    double debug_trace_hit_position_y = 0.0,
+    double debug_trace_hit_position_z = 0.0,
+    double debug_trace_hit_normal_x = 0.0,
+    double debug_trace_hit_normal_y = 0.0,
+    double debug_trace_hit_normal_z = 0.0,
+    const std::vector<::flatbuffers::Offset<afps::protocol::InputCmd>> *recent = nullptr) {
+  auto recent__ = recent ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::InputCmd>>(*recent) : 0;
+  return afps::protocol::CreateInputCmd(
+      _fbb,
+      input_seq,
+      move_x,
+      move_y,
+      look_delta_x,
+      look_delta_y,
+      view_yaw,
+      view_pitch,
+      weapon_slot,
+      jump,
+      fire,
+      ads,
+      sprint,
+      dash,
+      grapple,
+      shield,
+      shockwave,
+      crouch,
+      debug_decal_report_present,
+      debug_decal_server_tick,
+      debug_decal_shot_seq,
+      debug_decal_hit_kind,
+      debug_decal_surface_type,
+      debug_decal_authoritative_world_hit,
+      debug_decal_used_projected_hit,
+      debug_decal_used_impact_projection,
+      debug_decal_spawned,
+      debug_decal_in_frustum,
+      debug_decal_distance,
+      debug_decal_position_x,
+      debug_decal_position_y,
+      debug_decal_position_z,
+      debug_decal_normal_x,
+      debug_decal_normal_y,
+      debug_decal_normal_z,
+      debug_trace_hit_position_x,
+      debug_trace_hit_position_y,
+      debug_trace_hit_position_z,
+      debug_trace_hit_normal_x,
+      debug_trace_hit_normal_y,
+      debug_trace_hit_normal_z,
+      recent__);
+}
+
 ::flatbuffers::Offset<InputCmd> CreateInputCmd(::flatbuffers::FlatBufferBuilder &_fbb, const InputCmdT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
 
 struct FireWeaponRequestT : public ::flatbuffers::NativeTable {
@@ -3047,6 +3153,8 @@ struct FireWeaponRequestT : public ::flatbuffers::NativeTable {
   double debug_view_yaw = 0.0;
   double debug_view_pitch = 0.0;
   bool debug_projection_telemetry_enabled = false;
+  double render_tick = -1.0;
+  int32_t input_seq = -1;
 };
 
 struct FireWeaponRequest FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -3068,7 +3176,9 @@ struct FireWeaponRequest FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table 
     VT_DEBUG_PLAYER_POS_Z = 28,
     VT_DEBUG_VIEW_YAW = 30,
     VT_DEBUG_VIEW_PITCH = 32,
-    VT_DEBUG_PROJECTION_TELEMETRY_ENABLED = 34
+    VT_DEBUG_PROJECTION_TELEMETRY_ENABLED = 34,
+    VT_RENDER_TICK = 36,
+    VT_INPUT_SEQ = 38
   };
   int32_t client_shot_seq() const {
     return GetField<int32_t>(VT_CLIENT_SHOT_SEQ, 0);
@@ -3118,6 +3228,12 @@ struct FireWeaponRequest FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table 
   bool debug_projection_telemetry_enabled() const {
     return GetField<uint8_t>(VT_DEBUG_PROJECTION_TELEMETRY_ENABLED, 0) != 0;
   }
+  double render_tick() const {
+    return GetField<double>(VT_RENDER_TICK, -1.0);
+  }
+  int32_t input_seq() const {
+    return GetField<int32_t>(VT_INPUT_SEQ, -1);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -3138,6 +3254,8 @@ struct FireWeaponRequest FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table 
            VerifyField<double>(verifier, VT_DEBUG_VIEW_YAW, 8) &&
            VerifyField<double>(verifier, VT_DEBUG_VIEW_PITCH, 8) &&
            VerifyField<uint8_t>(verifier, VT_DEBUG_PROJECTION_TELEMETRY_ENABLED, 1) &&
+           VerifyField<double>(verifier, VT_RENDER_TICK, 8) &&
+           VerifyField<int32_t>(verifier, VT_INPUT_SEQ, 4) &&
            verifier.EndTable();
   }
   FireWeaponRequestT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -3197,6 +3315,12 @@ struct FireWeaponRequestBuilder {
   void add_debug_projection_telemetry_enabled(bool debug_projection_telemetry_enabled) {
     fbb_.AddElement<uint8_t>(FireWeaponRequest::VT_DEBUG_PROJECTION_TELEMETRY_ENABLED, static_cast<uint8_t>(debug_projection_telemetry_enabled), 0);
   }
+  void add_render_tick(double render_tick) {
+    fbb_.AddElement<double>(FireWeaponRequest::VT_RENDER_TICK, render_tick, -1.0);
+  }
+  void add_input_seq(int32_t input_seq) {
+    fbb_.AddElement<int32_t>(FireWeaponRequest::VT_INPUT_SEQ, input_seq, -1);
+  }
   explicit FireWeaponRequestBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -3225,8 +3349,11 @@ inline ::flatbuffers::Offset<FireWeaponRequest> CreateFireWeaponRequest(
     double debug_player_pos_z = 0.0,
     double debug_view_yaw = 0.0,
     double debug_view_pitch = 0.0,
-    bool debug_projection_telemetry_enabled = false) {
+    bool debug_projection_telemetry_enabled = false,
+    double render_tick = -1.0,
+    int32_t input_seq = -1) {
   FireWeaponRequestBuilder builder_(_fbb);
+  builder_.add_render_tick(render_tick);
   builder_.add_debug_view_pitch(debug_view_pitch);
   builder_.add_debug_view_yaw(debug_view_yaw);
   builder_.add_debug_player_pos_z(debug_player_pos_z);
@@ -3238,6 +3365,7 @@ inline ::flatbuffers::Offset<FireWeaponRequest> CreateFireWeaponRequest(
   builder_.add_origin_z(origin_z);
   builder_.add_origin_y(origin_y);
   builder_.add_origin_x(origin_x);
+  builder_.add_input_seq(input_seq);
   builder_.add_weapon_slot(weapon_slot);
   builder_.add_weapon_id(weapon_id);
   builder_.add_client_shot_seq(client_shot_seq);
@@ -3263,7 +3391,9 @@ inline ::flatbuffers::Offset<FireWeaponRequest> CreateFireWeaponRequestDirect(
     double debug_player_pos_z = 0.0,
     double debug_view_yaw = 0.0,
     double debug_view_pitch = 0.0,
-    bool debug_projection_telemetry_enabled = false) {
+    bool debug_projection_telemetry_enabled = false,
+    double render_tick = -1.0,
+    int32_t input_seq = -1) {
   auto weapon_id__ = weapon_id ? _fbb.CreateString(weapon_id) : 0;
   return afps::protocol::CreateFireWeaponRequest(
       _fbb,
@@ -3282,7 +3412,9 @@ inline ::flatbuffers::Offset<FireWeaponRequest> CreateFireWeaponRequestDirect(
       debug_player_pos_z,
       debug_view_yaw,
       debug_view_pitch,
-      debug_projection_telemetry_enabled);
+      debug_projection_telemetry_enabled,
+      render_tick,
+      input_seq);
 }
 
 ::flatbuffers::Offset<FireWeaponRequest> CreateFireWeaponRequest(::flatbuffers::FlatBufferBuilder &_fbb, const FireWeaponRequestT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -5069,6 +5201,96 @@ inline ::flatbuffers::Offset<JoinAccept> JoinAccept::Pack(::flatbuffers::FlatBuf
       _client_id);
 }
 
+inline InputCmdT::InputCmdT(const InputCmdT &o)
+      : input_seq(o.input_seq),
+        move_x(o.move_x),
+        move_y(o.move_y),
+        look_delta_x(o.look_delta_x),
+        look_delta_y(o.look_delta_y),
+        view_yaw(o.view_yaw),
+        view_pitch(o.view_pitch),
+        weapon_slot(o.weapon_slot),
+        jump(o.jump),
+        fire(o.fire),
+        ads(o.ads),
+        sprint(o.sprint),
+        dash(o.dash),
+        grapple(o.grapple),
+        shield(o.shield),
+        shockwave(o.shockwave),
+        crouch(o.crouch),
+        debug_decal_report_present(o.debug_decal_report_present),
+        debug_decal_server_tick(o.debug_decal_server_tick),
+        debug_decal_shot_seq(o.debug_decal_shot_seq),
+        debug_decal_hit_kind(o.debug_decal_hit_kind),
+        debug_decal_surface_type(o.debug_decal_surface_type),
+        debug_decal_authoritative_world_hit(o.debug_decal_authoritative_world_hit),
+        debug_decal_used_projected_hit(o.debug_decal_used_projected_hit),
+        debug_decal_used_impact_projection(o.debug_decal_used_impact_projection),
+        debug_decal_spawned(o.debug_decal_spawned),
+        debug_decal_in_frustum(o.debug_decal_in_frustum),
+        debug_decal_distance(o.debug_decal_distance),
+        debug_decal_position_x(o.debug_decal_position_x),
+        debug_decal_position_y(o.debug_decal_position_y),
+        debug_decal_position_z(o.debug_decal_position_z),
+        debug_decal_normal_x(o.debug_decal_normal_x),
+        debug_decal_normal_y(o.debug_decal_normal_y),
+        debug_decal_normal_z(o.debug_decal_normal_z),
+        debug_trace_hit_position_x(o.debug_trace_hit_position_x),
+        debug_trace_hit_position_y(o.debug_trace_hit_position_y),
+        debug_trace_hit_position_z(o.debug_trace_hit_position_z),
+        debug_trace_hit_normal_x(o.debug_trace_hit_normal_x),
+        debug_trace_hit_normal_y(o.debug_trace_hit_normal_y),
+        debug_trace_hit_normal_z(o.debug_trace_hit_normal_z) {
+  recent.reserve(o.recent.size());
+  for (const auto &recent_ : o.recent) { recent.emplace_back((recent_) ? new afps::protocol::InputCmdT(*recent_) : nullptr); }
+}
+
+inline InputCmdT &InputCmdT::operator=(InputCmdT o) FLATBUFFERS_NOEXCEPT {
+  std::swap(input_seq, o.input_seq);
+  std::swap(move_x, o.move_x);
+  std::swap(move_y, o.move_y);
+  std::swap(look_delta_x, o.look_delta_x);
+  std::swap(look_delta_y, o.look_delta_y);
+  std::swap(view_yaw, o.view_yaw);
+  std::swap(view_pitch, o.view_pitch);
+  std::swap(weapon_slot, o.weapon_slot);
+  std::swap(jump, o.jump);
+  std::swap(fire, o.fire);
+  std::swap(ads, o.ads);
+  std::swap(sprint, o.sprint);
+  std::swap(dash, o.dash);
+  std::swap(grapple, o.grapple);
+  std::swap(shield, o.shield);
+  std::swap(shockwave, o.shockwave);
+  std::swap(crouch, o.crouch);
+  std::swap(debug_decal_report_present, o.debug_decal_report_present);
+  std::swap(debug_decal_server_tick, o.debug_decal_server_tick);
+  std::swap(debug_decal_shot_seq, o.debug_decal_shot_seq);
+  std::swap(debug_decal_hit_kind, o.debug_decal_hit_kind);
+  std::swap(debug_decal_surface_type, o.debug_decal_surface_type);
+  std::swap(debug_decal_authoritative_world_hit, o.debug_decal_authoritative_world_hit);
+  std::swap(debug_decal_used_projected_hit, o.debug_decal_used_projected_hit);
+  std::swap(debug_decal_used_impact_projection, o.debug_decal_used_impact_projection);
+  std::swap(debug_decal_spawned, o.debug_decal_spawned);
+  std::swap(debug_decal_in_frustum, o.debug_decal_in_frustum);
+  std::swap(debug_decal_distance, o.debug_decal_distance);
+  std::swap(debug_decal_position_x, o.debug_decal_position_x);
+  std::swap(debug_decal_position_y, o.debug_decal_position_y);
+  std::swap(debug_decal_position_z, o.debug_decal_position_z);
+  std::swap(debug_decal_normal_x, o.debug_decal_normal_x);
+  std::swap(debug_decal_normal_y, o.debug_decal_normal_y);
+  std::swap(debug_decal_normal_z, o.debug_decal_normal_z);
+  std::swap(debug_trace_hit_position_x, o.debug_trace_hit_position_x);
+  std::swap(debug_trace_hit_position_y, o.debug_trace_hit_position_y);
+  std::swap(debug_trace_hit_position_z, o.debug_trace_hit_position_z);
+  std::swap(debug_trace_hit_normal_x, o.debug_trace_hit_normal_x);
+  std::swap(debug_trace_hit_normal_y, o.debug_trace_hit_normal_y);
+  std::swap(debug_trace_hit_normal_z, o.debug_trace_hit_normal_z);
+  std::swap(recent, o.recent);
+  return *this;
+}
+
 inline InputCmdT *InputCmd::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
   auto _o = std::unique_ptr<InputCmdT>(new InputCmdT());
   UnPackTo(_o.get(), _resolver);
@@ -5118,6 +5340,7 @@ inline void InputCmd::UnPackTo(InputCmdT *_o, const ::flatbuffers::resolver_func
   { auto _e = debug_trace_hit_normal_x(); _o->debug_trace_hit_normal_x = _e; }
   { auto _e = debug_trace_hit_normal_y(); _o->debug_trace_hit_normal_y = _e; }
   { auto _e = debug_trace_hit_normal_z(); _o->debug_trace_hit_normal_z = _e; }
+  { auto _e = recent(); if (_e) { _o->recent.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->recent[_i]) { _e->Get(_i)->UnPackTo(_o->recent[_i].get(), _resolver); } else { _o->recent[_i] = std::unique_ptr<afps::protocol::InputCmdT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->recent.resize(0); } }
 }
 
 inline ::flatbuffers::Offset<InputCmd> CreateInputCmd(::flatbuffers::FlatBufferBuilder &_fbb, const InputCmdT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -5168,6 +5391,7 @@ inline ::flatbuffers::Offset<InputCmd> InputCmd::Pack(::flatbuffers::FlatBufferB
   auto _debug_trace_hit_normal_x = _o->debug_trace_hit_normal_x;
   auto _debug_trace_hit_normal_y = _o->debug_trace_hit_normal_y;
   auto _debug_trace_hit_normal_z = _o->debug_trace_hit_normal_z;
+  auto _recent = _o->recent.size() ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::InputCmd>> (_o->recent.size(), [](size_t i, _VectorArgs *__va) { return CreateInputCmd(*__va->__fbb, __va->__o->recent[i].get(), __va->__rehasher); }, &_va ) : 0;
   return afps::protocol::CreateInputCmd(
       _fbb,
       _input_seq,
@@ -5209,7 +5433,8 @@ inline ::flatbuffers::Offset<InputCmd> InputCmd::Pack(::flatbuffers::FlatBufferB
       _debug_trace_hit_position_z,
       _debug_trace_hit_normal_x,
       _debug_trace_hit_normal_y,
-      _debug_trace_hit_normal_z);
+      _debug_trace_hit_normal_z,
+      _recent);
 }
 
 inline FireWeaponRequestT *FireWeaponRequest::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
@@ -5237,6 +5462,8 @@ inline void FireWeaponRequest::UnPackTo(FireWeaponRequestT *_o, const ::flatbuff
   { auto _e = debug_view_yaw(); _o->debug_view_yaw = _e; }
   { auto _e = debug_view_pitch(); _o->debug_view_pitch = _e; }
   { auto _e = debug_projection_telemetry_enabled(); _o->debug_projection_telemetry_enabled = _e; }
+  { auto _e = render_tick(); _o->render_tick = _e; }
+  { auto _e = input_seq(); _o->input_seq = _e; }
 }
 
 inline ::flatbuffers::Offset<FireWeaponRequest> CreateFireWeaponRequest(::flatbuffers::FlatBufferBuilder &_fbb, const FireWeaponRequestT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -5263,6 +5490,8 @@ inline ::flatbuffers::Offset<FireWeaponRequest> FireWeaponRequest::Pack(::flatbu
   auto _debug_view_yaw = _o->debug_view_yaw;
   auto _debug_view_pitch = _o->debug_view_pitch;
   auto _debug_projection_telemetry_enabled = _o->debug_projection_telemetry_enabled;
+  auto _render_tick = _o->render_tick;
+  auto _input_seq = _o->input_seq;
   return afps::protocol::CreateFireWeaponRequest(
       _fbb,
       _client_shot_seq,
@@ -5280,7 +5509,9 @@ inline ::flatbuffers::Offset<FireWeaponRequest> FireWeaponRequest::Pack(::flatbu
       _debug_player_pos_z,
       _debug_view_yaw,
       _debug_view_pitch,
-      _debug_projection_telemetry_enabled);
+      _debug_projection_telemetry_enabled,
+      _render_tick,
+      _input_seq);
 }
 
 inline SetLoadoutRequestT *SetLoadoutRequest::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {

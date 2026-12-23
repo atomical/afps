@@ -175,12 +175,8 @@ InputCmd MergeTickInputs(const std::vector<InputCmd> &inputs) {
   return merged;
 }
 
-bool ParseInputCmdPayload(const std::vector<uint8_t> &payload, InputCmd &out, std::string &error) {
-  const auto *cmd = VerifyPayload<afps::protocol::InputCmd>(payload, error);
-  if (!cmd) {
-    return false;
-  }
-
+namespace {
+bool ReadInputCmd(const afps::protocol::InputCmd *cmd, InputCmd &out, std::string &error) {
   out.input_seq = cmd->input_seq();
   if (out.input_seq < 0) {
     error = "invalid_field: inputSeq";
@@ -267,6 +263,36 @@ bool ParseInputCmdPayload(const std::vector<uint8_t> &payload, InputCmd &out, st
   }
   return true;
 }
+} // namespace
+
+bool ParseInputCmdPayload(const std::vector<uint8_t> &payload, InputCmd &out, std::string &error,
+                          std::vector<InputCmd> *recent) {
+  const auto *cmd = VerifyPayload<afps::protocol::InputCmd>(payload, error);
+  if (!cmd || !ReadInputCmd(cmd, out, error)) {
+    return false;
+  }
+  if (!recent || !cmd->recent()) {
+    return true;
+  }
+  if (cmd->recent()->size() > kMaxRecentInputs) {
+    error = "out_of_range: recent";
+    return false;
+  }
+  int last_seq = -1;
+  for (const auto *entry : *cmd->recent()) {
+    InputCmd parsed;
+    if (!ReadInputCmd(entry, parsed, error)) {
+      return false;
+    }
+    if (parsed.input_seq <= last_seq || parsed.input_seq >= out.input_seq) {
+      error = "invalid_field: recent";
+      return false;
+    }
+    last_seq = parsed.input_seq;
+    recent->push_back(parsed);
+  }
+  return true;
+}
 
 bool ParseFireWeaponRequestPayload(const std::vector<uint8_t> &payload, FireWeaponRequest &out, std::string &error) {
   const auto *req = VerifyPayload<afps::protocol::FireWeaponRequest>(payload, error);
@@ -299,11 +325,13 @@ bool ParseFireWeaponRequestPayload(const std::vector<uint8_t> &payload, FireWeap
   out.debug_view_yaw = req->debug_view_yaw();
   out.debug_view_pitch = req->debug_view_pitch();
   out.debug_projection_telemetry_enabled = req->debug_projection_telemetry_enabled();
+  out.render_tick = req->render_tick();
+  out.input_seq = req->input_seq();
   if (!IsFinite(out.origin_x) || !IsFinite(out.origin_y) || !IsFinite(out.origin_z) ||
       !IsFinite(out.dir_x) || !IsFinite(out.dir_y) || !IsFinite(out.dir_z) ||
       !IsFinite(out.debug_player_pos_x) || !IsFinite(out.debug_player_pos_y) ||
       !IsFinite(out.debug_player_pos_z) || !IsFinite(out.debug_view_yaw) ||
-      !IsFinite(out.debug_view_pitch)) {
+      !IsFinite(out.debug_view_pitch) || !IsFinite(out.render_tick)) {
     error = "invalid_field: origin_dir";
     return false;
   }
