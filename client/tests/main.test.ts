@@ -2590,9 +2590,15 @@ describe('main entry', () => {
         audioManagerMock.play.mockClear();
         audioManagerMock.playPositional.mockClear();
         audioManagerMock.setListenerPosition.mockClear();
+        // A session's connection check must not run in real time against this clock, or outlive its test.
+        vi.useFakeTimers({ toFake: ['setInterval', 'setTimeout', 'clearInterval', 'clearTimeout'] });
         clock = vi.spyOn(window.performance, 'now').mockImplementation(() => nowMs);
       });
-      afterEach(() => clock.mockRestore());
+      afterEach(() => {
+        clock.mockRestore();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      });
 
       const overlay = () => document.querySelector<HTMLElement>('.killcam-overlay')!;
 
@@ -2732,16 +2738,11 @@ describe('main entry', () => {
       });
 
       it('ends when the connection drops', async () => {
-        vi.useFakeTimers({ toFake: ['setInterval', 'setTimeout', 'clearInterval', 'clearTimeout'] });
-        try {
-          const { channel } = await startReplay();
-          channel.readyState = 'closed';
-          await vi.advanceTimersByTimeAsync(600);
-          expect(appInstance.setViewOverride).toHaveBeenLastCalledWith(null);
-          expect(overlay().dataset.visible).toBe('false');
-        } finally {
-          vi.useRealTimers();
-        }
+        const { channel } = await startReplay();
+        channel.readyState = 'closed';
+        await vi.advanceTimersByTimeAsync(600);
+        expect(appInstance.setViewOverride).toHaveBeenLastCalledWith(null);
+        expect(overlay().dataset.visible).toBe('false');
       });
 
       it('stays on the death view when turned off in a previous visit', async () => {
