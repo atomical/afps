@@ -57,6 +57,7 @@ import type { WebRtcSession } from './net/types';
 import { createPickupManager } from './pickups/manager';
 import { resolveViewmodelTracer } from './environment/viewmodel_muzzle';
 import { createRetryPolicy, MAX_RETRY_ATTEMPTS } from './net/retry_policy';
+import { resolveStorage } from './profile/safe_storage';
 import { createConnectionActions } from './ui/connection_actions';
 
 const three = {
@@ -964,46 +965,7 @@ const createWorldSurfaceProjector = (
   };
 };
 
-const createMemoryStorage = (): Storage => {
-  const entries = new Map<string, string>();
-  return {
-    getItem: (key) => entries.get(key) ?? null,
-    setItem: (key, value) => {
-      entries.set(key, value);
-    },
-    removeItem: (key) => {
-      entries.delete(key);
-    },
-    clear: () => {
-      entries.clear();
-    },
-    key: (index) => Array.from(entries.keys())[index] ?? null,
-    get length() {
-      return entries.size;
-    }
-  };
-};
-
-const ensureStorage = (storage?: Storage) => {
-  if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
-    return storage;
-  }
-  const memoryStorage = createMemoryStorage();
-  if (storage && typeof storage === 'object') {
-    try {
-      Object.assign(storage, memoryStorage);
-    } catch {}
-  }
-  if (typeof window !== 'undefined') {
-    try {
-      Object.defineProperty(window, 'localStorage', { value: memoryStorage, configurable: true });
-    } catch {}
-  }
-  return memoryStorage;
-};
-
-const localStorageRef =
-  typeof window !== 'undefined' ? ensureStorage(window.localStorage) : ensureStorage(undefined);
+const localStorageRef = resolveStorage(() => window.localStorage);
 const PROJECTION_TELEMETRY_HISTORY_LIMIT = 120;
 const projectionTelemetryHistory: ProjectionTelemetryEvent[] = [];
 let projectionTelemetryEnabled = false;

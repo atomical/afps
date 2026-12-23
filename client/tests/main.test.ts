@@ -2760,3 +2760,23 @@ describe('main entry', () => {
       expect(remote.position.z).toBeCloseTo(-0.2);
     });
 
+    it('starts without access to browser storage', async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get: () => {
+          throw new DOMException('denied', 'SecurityError');
+        }
+      });
+      try {
+        await connectSession();
+        expect(startAppMock).toHaveBeenCalled();
+        settingsOptions?.onLoadoutBitsChange?.(LOADOUT_BITS.grip);
+      } finally {
+        if (descriptor) {
+          Object.defineProperty(window, 'localStorage', descriptor);
+        }
+      }
+    });
+  });
+});
