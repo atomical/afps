@@ -24,6 +24,8 @@ export interface SettingsOptions {
   onFxSettingsChange?: (settings: FxSettings) => void;
   initialLoadoutBits?: number;
   onLoadoutBitsChange?: (bits: number) => void;
+  initialKillCamEnabled?: boolean;
+  onKillCamEnabledChange?: (enabled: boolean) => void;
 }
 
 const AUDIO_RANGE = {
@@ -50,18 +52,21 @@ const KEYBOARD_ROWS: Array<{ action: string; keys: string }> = [
   { action: 'Fire', keys: 'Mouse Left' },
   { action: 'Aim Down Sights', keys: 'Mouse Right' },
   { action: 'Scoreboard', keys: 'Hold P' },
+  { action: 'Skip Kill Cam', keys: 'X' },
   { action: 'Toggle Name Tags', keys: 'N' },
   { action: 'Toggle Settings', keys: 'Escape' },
   { action: 'Toggle Debug', keys: '` (Backquote)' }
 ];
 
-type SettingsTab = 'audio' | 'keyboard';
+type SettingsTab = 'audio' | 'keyboard' | 'gameplay';
 
 export const createSettingsOverlay = (
   doc: Document,
   {
     initialAudioSettings,
-    onAudioSettingsChange
+    onAudioSettingsChange,
+    initialKillCamEnabled = true,
+    onKillCamEnabledChange
   }: SettingsOptions = {},
   containerId = 'app'
 ): SettingsOverlay => {
@@ -90,7 +95,12 @@ export const createSettingsOverlay = (
   keyboardTabButton.className = 'settings-tab';
   keyboardTabButton.textContent = 'Keyboard';
 
-  tabs.append(audioTabButton, keyboardTabButton);
+  const gameplayTabButton = doc.createElement('button');
+  gameplayTabButton.type = 'button';
+  gameplayTabButton.className = 'settings-tab';
+  gameplayTabButton.textContent = 'Gameplay';
+
+  tabs.append(audioTabButton, keyboardTabButton, gameplayTabButton);
 
   const content = doc.createElement('div');
   content.className = 'settings-content';
@@ -181,7 +191,26 @@ export const createSettingsOverlay = (
   }
   keyboardSection.append(keyboardTitle, keyboardHint, keyboardList);
 
-  content.append(audioSection, keyboardSection);
+  const gameplaySection = doc.createElement('section');
+  gameplaySection.className = 'settings-section';
+  gameplaySection.dataset.tab = 'gameplay';
+
+  const gameplayTitle = doc.createElement('div');
+  gameplayTitle.className = 'settings-subtitle';
+  gameplayTitle.textContent = 'Gameplay';
+
+  const killCamRow = doc.createElement('label');
+  killCamRow.className = 'settings-toggle';
+  const killCamToggle = doc.createElement('input');
+  killCamToggle.type = 'checkbox';
+  killCamToggle.checked = initialKillCamEnabled;
+  killCamToggle.addEventListener('change', () => onKillCamEnabledChange?.(killCamToggle.checked));
+  const killCamLabel = doc.createElement('span');
+  killCamLabel.textContent = 'Kill cam';
+  killCamRow.append(killCamToggle, killCamLabel);
+  gameplaySection.append(gameplayTitle, killCamRow);
+
+  content.append(audioSection, keyboardSection, gameplaySection);
   panel.append(title, tabs, content);
   overlay.append(panel);
   host.appendChild(overlay);
@@ -191,12 +220,16 @@ export const createSettingsOverlay = (
     keyboardTabButton.dataset.active = tab === 'keyboard' ? 'true' : 'false';
     audioSection.dataset.active = tab === 'audio' ? 'true' : 'false';
     keyboardSection.dataset.active = tab === 'keyboard' ? 'true' : 'false';
+    gameplayTabButton.dataset.active = tab === 'gameplay' ? 'true' : 'false';
+    gameplaySection.dataset.active = tab === 'gameplay' ? 'true' : 'false';
     audioSection.hidden = tab !== 'audio';
     keyboardSection.hidden = tab !== 'keyboard';
+    gameplaySection.hidden = tab !== 'gameplay';
   };
 
   audioTabButton.addEventListener('click', () => setTab('audio'));
   keyboardTabButton.addEventListener('click', () => setTab('keyboard'));
+  gameplayTabButton.addEventListener('click', () => setTab('gameplay'));
 
   let audioSettings = normalizeAudioSettings(initialAudioSettings ?? DEFAULT_AUDIO_SETTINGS);
   const formatAudioValue = (value: number) => `${Math.round(value * 100)}%`;

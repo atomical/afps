@@ -88,7 +88,7 @@ export const createCasingPool = ({
 }: {
   three: ThreeLike;
   scene: SceneLike;
-  audio: AudioManager;
+  audio: Pick<AudioManager, 'playPositional'>;
   impactSounds: string[];
 }): CasingPool => {
   const pool: CasingInstance[] = [];

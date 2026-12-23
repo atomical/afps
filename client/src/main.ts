@@ -54,7 +54,12 @@ import { decodeOct16, decodePitchQ, decodeUnitU16, decodeYawQ, dequantizeI16, de
 import { GameEventQueue } from './net/event_queue';
 import { loadFxSettings, saveFxSettings } from './rendering/fx_settings';
 import type { WebRtcSession } from './net/types';
+import type { SceneLike } from './types';
 import { createPickupManager } from './pickups/manager';
+import { createKillCam, describeKillWeapon } from './killcam/killcam';
+import { createKillCamOverlay } from './killcam/overlay';
+import { loadKillCamEnabled, saveKillCamEnabled } from './killcam/settings';
+import { createReplayStage, viewDirection } from './killcam/stage';
 
 const three = {
   ...THREE,
@@ -1115,14 +1120,39 @@ if (debugAudio) {
     settings: () => audio.getSettings()
   };
 }
-const remoteAvatars = createRemoteAvatarManager({ three, scene: app.state.scene });
+// Live avatars share a layer so a kill cam replay can leave them out of its view.
+const liveAvatarLayer = new three.Object3D();
+(app.state.scene as unknown as THREE.Scene).add(liveAvatarLayer);
+const remoteAvatars = createRemoteAvatarManager({ three, scene: liveAvatarLayer as unknown as SceneLike });
 remoteAvatars.setAimDebugEnabled(fxSettings.aimDebug);
 remoteAvatars.setNameplatesVisible(nameplatesVisible);
 const pickupManager = createPickupManager({ three, scene: app.state.scene });
+const killCamEnabled = loadKillCamEnabled(localStorageRef);
+const killCam = createKillCam({
+  stage: createReplayStage({
+    three,
+    scene: app.state.scene,
+    camera: app.state.camera,
+    audio,
+    baseFov,
+    resolveAdsFovMultiplier: (bits) => resolveAdsFovMultiplier(bits),
+    getFxSettings: () => fxSettings,
+    liveObjects: [liveAvatarLayer as unknown as SceneLike]
+  }),
+  overlay: createKillCamOverlay(document),
+  enabled: killCamEnabled,
+  resolvePlayerName: (id) => resolvePlayerDisplayName(id),
+  onViewChange: (view) => app.setViewOverride(view)
+});
+// Live sounds would seem to come from the replay, so they are dropped while one is running.
+const liveAudio: Pick<typeof audio, 'play' | 'playPositional'> = {
+  play: (...args) => !killCam.isActive() && audio.play(...args),
+  playPositional: (...args) => !killCam.isActive() && audio.playPositional(...args)
+};
 const casingPool = createCasingPool({
   three,
   scene: app.state.scene,
-  audio,
+  audio: liveAudio,
   impactSounds: ['casing:impact:1', 'casing:impact:2']
 });
 if (shouldValidateWeapons) {
@@ -1336,8 +1366,11 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
   remoteAvatars.update(safeDelta);
   pickupManager.update(safeDelta, nowMs);
   casingPool.update(safeDelta);
+  const replayView = killCam.update(safeDelta, nowMs);
   const cameraPos = app.state.camera?.position;
-  if (cameraPos) {
+  if (replayView) {
+    audio.setListenerPosition(replayView.position, viewDirection(replayView.yaw, replayView.pitch));
+  } else if (cameraPos) {
     const cosPitch = Math.cos(viewAngles.pitch);
     const forward = {
       x: Math.sin(viewAngles.yaw) * cosPitch,
@@ -1498,6 +1531,11 @@ const settings = createSettingsOverlay(document, {
   initialAudioSettings: savedAudioSettings,
   initialFxSettings: fxSettings,
   initialLoadoutBits: localLoadoutBits,
+  initialKillCamEnabled: killCamEnabled,
+  onKillCamEnabledChange: (next) => {
+    saveKillCamEnabled(next, localStorageRef);
+    killCam.setEnabled(next, window.performance.now());
+  },
   onSensitivityChange: (value) => {
     app.setLookSensitivity(value);
     hudStore.dispatch({ type: 'sensitivity', value });
@@ -1696,10 +1734,17 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
+  if (event.code === 'KeyX') {
+    if (!event.repeat) {
+      killCam.skip(window.performance.now());
+    }
+    return;
+  }
   if (event.code === 'KeyN') {
     if (!event.repeat) {
       nameplatesVisible = !nameplatesVisible;
       remoteAvatars.setNameplatesVisible(nameplatesVisible);
+      killCam.setNameplatesVisible(nameplatesVisible);
     }
     return;
   }
@@ -1784,6 +1829,7 @@ if (!signalingUrl) {
     playerProfiles.set(profile.clientId, profile);
     playerLastSeenAt.set(profile.clientId, window.performance.now());
     remoteAvatars.setProfile(profile);
+    killCam.setProfile(profile);
     refreshScoreboard();
   };
 
@@ -1795,6 +1841,7 @@ if (!signalingUrl) {
     playerLastSeenAt.clear();
     localPlayerAlive = true;
     localConnectionId = null;
+    killCam.reset(window.performance.now());
     remoteAvatars.setLocalClientId(null);
     refreshScoreboard();
     let lastSnapshotAt = 0;
@@ -1942,6 +1989,7 @@ if (!signalingUrl) {
       if (snapshot.clientId && !isLocalSnapshot) {
         remoteAvatars.upsertSnapshot(snapshot, now);
       }
+      killCam.recordSnapshot(snapshot, now);
       if (localConnectionId && snapshot.clientId && snapshot.clientId !== localConnectionId) {
         return;
       }
@@ -2316,15 +2364,20 @@ const debugFxLog = (...args: unknown[]) => {
       for (const event of batch.events) {
         switch (event.type) {
           case 'HitConfirmedFx': {
+            if (killCam.isActive()) {
+              // A late hit by a grenade of ours; on screen it would look like the killer's.
+              break;
+            }
             hudStore.dispatch({ type: 'hitmarker', killed: event.killed });
             app.triggerOutlineFlash({ killed: event.killed });
-            audio.play('impact', { group: 'sfx', volume: 0.8 });
+            liveAudio.play('impact', { group: 'sfx', volume: 0.8 });
             break;
           }
           case 'KillFeedFx': {
             const killer = resolvePlayerDisplayName(event.killerId);
             const victim = resolvePlayerDisplayName(event.victimId);
-            killFeedOverlay.push(`${killer} eliminated ${victim}`);
+            const weapon = describeKillWeapon(event.cause, event.weaponSlot);
+            killFeedOverlay.push(`${killer} eliminated ${victim}${weapon ? ` (${weapon})` : ''}`);
             break;
           }
           case 'ProjectileSpawnFx': {
@@ -2389,7 +2442,7 @@ const debugFxLog = (...args: unknown[]) => {
             // Spawn FX can be dropped on the unreliable stream, leaving projectileWeapon unknown.
             // In that case treat near impacts as likely grenade impacts (current projectile weapon set is grenade-only).
             const likelyGrenadeImpact = isGrenadeExplosion || projectileWeaponSlot === undefined;
-            audio.playPositional('impact', impactPos, { group: 'sfx', volume: 0.5 });
+            liveAudio.playPositional('impact', impactPos, { group: 'sfx', volume: 0.5 });
             app.spawnImpactVfx({
               position: impactPos,
               normal,
@@ -2409,7 +2462,7 @@ const debugFxLog = (...args: unknown[]) => {
                 seed: event.projectileId >>> 0
               });
             }
-            if (hitLocalPlayer || (likelyGrenadeImpact && localNearExplosion)) {
+            if (!killCam.isActive() && (hitLocalPlayer || (likelyGrenadeImpact && localNearExplosion))) {
               grenadeHitExplosionOverlay.trigger();
             }
             projectileWeaponSlotById.delete(event.projectileId);
@@ -2428,16 +2481,16 @@ const debugFxLog = (...args: unknown[]) => {
             }
             const position = resolveSnapshotPosition(event.shooterId);
             if (position) {
-              audio.playPositional(weapon.sounds.reload, position, { group: 'sfx', volume: 0.65 });
+              liveAudio.playPositional(weapon.sounds.reload, position, { group: 'sfx', volume: 0.65 });
             } else {
-              audio.play(weapon.sounds.reload, { group: 'sfx', volume: 0.65 });
+              liveAudio.play(weapon.sounds.reload, { group: 'sfx', volume: 0.65 });
             }
             break;
           }
           case 'NearMissFx': {
             const strength = Number.isFinite(event.strength) ? Math.max(0, Math.min(255, Math.floor(event.strength))) : 0;
             const volume = 0.15 + 0.25 * (strength / 255);
-            audio.play(event.shotSeq % 2 === 0 ? 'fx:whiz:1' : 'fx:whiz:2', { group: 'sfx', volume });
+            liveAudio.play(event.shotSeq % 2 === 0 ? 'fx:whiz:1' : 'fx:whiz:2', { group: 'sfx', volume });
             break;
           }
           case 'OverheatFx': {
@@ -2448,7 +2501,7 @@ const debugFxLog = (...args: unknown[]) => {
             const muzzlePos = aim?.muzzle ?? resolveSnapshotPosition(event.shooterId);
             const dir = aim?.dir ?? { x: 0, y: 0, z: -1 };
             if (muzzlePos) {
-              audio.playPositional('fx:overheat', muzzlePos, { group: 'sfx', volume: 0.65 });
+              liveAudio.playPositional('fx:overheat', muzzlePos, { group: 'sfx', volume: 0.65 });
               if (fxSettings.muzzleFlash) {
                 app.spawnImpactVfx({
                   position: muzzlePos,
@@ -2460,7 +2513,7 @@ const debugFxLog = (...args: unknown[]) => {
                 });
               }
             } else {
-              audio.play('fx:overheat', { group: 'sfx', volume: 0.65 });
+              liveAudio.play('fx:overheat', { group: 'sfx', volume: 0.65 });
             }
             break;
           }
@@ -2472,7 +2525,7 @@ const debugFxLog = (...args: unknown[]) => {
             const muzzlePos = aim?.muzzle ?? resolveSnapshotPosition(event.shooterId);
             const dir = aim?.dir ?? { x: 0, y: 0, z: -1 };
             if (muzzlePos) {
-              audio.playPositional('fx:vent', muzzlePos, { group: 'sfx', volume: 0.6 });
+              liveAudio.playPositional('fx:vent', muzzlePos, { group: 'sfx', volume: 0.6 });
               app.spawnImpactVfx({
                 position: muzzlePos,
                 normal: dir,
@@ -2482,7 +2535,7 @@ const debugFxLog = (...args: unknown[]) => {
                 ttl: 0.2
               });
             } else {
-              audio.play('fx:vent', { group: 'sfx', volume: 0.6 });
+              liveAudio.play('fx:vent', { group: 'sfx', volume: 0.6 });
             }
             break;
           }
@@ -2516,22 +2569,22 @@ const debugFxLog = (...args: unknown[]) => {
             }
             if (event.dryFire) {
               if (muzzlePos) {
-                audio.playPositional(weapon.sounds.dryFire, muzzlePos, { group: 'sfx', volume: 0.55 });
+                liveAudio.playPositional(weapon.sounds.dryFire, muzzlePos, { group: 'sfx', volume: 0.55 });
               } else {
-                audio.play(weapon.sounds.dryFire, { group: 'sfx', volume: 0.55 });
+                liveAudio.play(weapon.sounds.dryFire, { group: 'sfx', volume: 0.55 });
               }
             } else {
               const fireKey = resolveFireSound(weapon, event.shotSeq);
               const baseVolume = hasSuppressor ? 0.6 : hasCompensator ? 0.95 : 0.85;
               const playbackRate = isEnergy ? 0.95 + heatAmount * 0.25 : 1;
               if (muzzlePos) {
-                audio.playPositional(fireKey, muzzlePos, {
+                liveAudio.playPositional(fireKey, muzzlePos, {
                   group: 'sfx',
                   volume: baseVolume,
                   playbackRate
                 });
               } else {
-                audio.play(fireKey, { group: 'sfx', volume: baseVolume, playbackRate });
+                liveAudio.play(fireKey, { group: 'sfx', volume: baseVolume, playbackRate });
               }
               if (fxSettings.muzzleFlash && muzzlePos && dir) {
                 const seed = (hashString(event.shooterId) ^ (event.shotSeq >>> 0)) >>> 0;
@@ -2573,7 +2626,7 @@ const debugFxLog = (...args: unknown[]) => {
                   length
                 });
               }
-              if (dir && muzzlePos) {
+              if (dir && muzzlePos && !killCam.isActive()) {
                 spawnCasingFromShot(weapon, muzzlePos, dir, event.shooterId, event.shotSeq);
               }
               remoteAvatars.pulseWeaponRecoil(event.shooterId, event.shotSeq, shooterLoadout);
@@ -2740,7 +2793,7 @@ const debugFxLog = (...args: unknown[]) => {
           case 'PickupTakenFx': {
             pickupManager.applyFx(event);
             if (localConnectionId && event.takerId === localConnectionId) {
-              audio.play('uiClick', { group: 'ui', volume: 0.6 });
+              liveAudio.play('uiClick', { group: 'ui', volume: 0.6 });
             }
             break;
           }
@@ -2766,6 +2819,7 @@ const debugFxLog = (...args: unknown[]) => {
         }
         debugFxLog('batch', { serverTick: batch.serverTick, counts: Object.fromEntries(counts.entries()) });
       }
+      killCam.recordEvents(batch);
       const immediate = queue.push(batch, now, app.getRenderTick());
       for (const dueBatch of immediate) {
         processGameEventBatch(dueBatch);
@@ -2808,6 +2862,8 @@ const debugFxLog = (...args: unknown[]) => {
         }
         localConnectionId = session.connectionId;
         remoteAvatars.setLocalClientId(localConnectionId);
+        killCam.setLocalClientId(localConnectionId);
+        killCam.setTickRate(session.serverHello.serverTickRate);
         refreshScoreboard();
         app.setOutlineTeam(resolveTeamIndex(localConnectionId));
         handlePlayerProfile({
@@ -2898,6 +2954,11 @@ const debugFxLog = (...args: unknown[]) => {
               cmd.grapple = false;
               cmd.shield = false;
               cmd.shockwave = false;
+            }
+            if (killCam.isActive()) {
+              // The player cannot see where they are turning, so keep the view they died with.
+              cmd.lookDeltaX = 0;
+              cmd.lookDeltaY = 0;
             }
             const lookX = cmd.lookDeltaX;
             const lookY = cmd.lookDeltaY;
@@ -3046,6 +3107,7 @@ const debugFxLog = (...args: unknown[]) => {
           }
           sendLoadoutBits = null;
           remoteAvatars.dispose();
+          killCam.reset(window.performance.now());
           casingPool.dispose();
           // The next join only announces pickups that are active at that time.
           pickupManager.dispose();
@@ -3082,6 +3144,7 @@ const debugFxLog = (...args: unknown[]) => {
   void (async () => {
     const catalog = await loadCharacterCatalog();
     remoteAvatars.setCatalog(catalog);
+    killCam.setCatalog(catalog);
     const prejoin = createPrejoinOverlay(document, {
       catalog,
       initialProfile: storedProfile ?? undefined,

@@ -222,11 +222,13 @@ Examples:
 - `ProjectileRemove`
 - `PickupSpawned`
 - `PickupTaken`
+- `KillFeed` (sent on the reliable channel)
 
-Pickup event fields:
+Event fields:
 - `PickupSpawned`: `pickupId`, `kind` (`Health`/`Weapon`), `posXQ`, `posYQ`, `posZQ`, `weaponSlot`, `amount`
 - `PickupTaken`: `pickupId`, optional `takerId`, `serverTick`
 - `ShotTrace`: `dirOct*`, `hitDistQ`, `hitKind`, `surfaceType`, `normalOct*`, `showTracer`, `hitPosXQ/YQ/ZQ`
+- `KillFeed`: `killerId`, `victimId`, `cause` (`Unknown`/`Hitscan`/`Explosion`/`Shockwave`), `weaponSlot`. For a projectile, `weaponSlot` is the weapon that fired it, even if the killer has switched since; it has no meaning for a shockwave. `cause` and `weaponSlot` were appended, so messages from an older server read as `Unknown` and slot 0.
 
 Quantization notes:
 - `ShotTrace` hit positions use signed int16 quantization (`hitPos*Q`) at `0.01m` step.

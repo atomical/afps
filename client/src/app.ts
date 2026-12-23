@@ -1,4 +1,4 @@
-import type { App, AppDimensions, AppState, NetworkSnapshot, Object3DLike, ThreeLike } from './types';
+import type { App, AppDimensions, AppState, NetworkSnapshot, Object3DLike, ThreeLike, ViewOverride } from './types';
 import type { InputCmd } from './net/input_cmd';
 import { ClientPrediction, type PredictionSim } from './net/prediction';
 import { SnapshotBuffer } from './net/snapshot_buffer';
@@ -128,6 +128,8 @@ type TimedMeshVfx = {
   mesh: AppState['cube'];
   ttl: number;
   seed: number;
+  /** Placed while another view was showing, so it is left out of that view. */
+  hiddenFromOverride?: boolean;
 };
 
 export const createApp = ({
@@ -547,6 +549,79 @@ export const createApp = ({
     beforeRenderHook = hook;
   };
 
+  let viewOverride: ViewOverride | null = null;
+  const setViewOverride = (view: ViewOverride | null) => {
+    viewOverride = view;
+    if (!view) {
+      for (const decal of decals) {
+        decal.hiddenFromOverride = false;
+      }
+    }
+  };
+
+  const setLiveFxVisible = (visible: boolean) => {
+    for (const pool of [projectiles, tracers, muzzleFlashes, impacts]) {
+      for (const vfx of pool) {
+        vfx.mesh.visible = visible;
+      }
+    }
+    for (const decal of decals) {
+      if (decal.hiddenFromOverride) {
+        decal.mesh.visible = visible;
+      }
+    }
+  };
+
+  const drawScene = () => {
+    if (composer) {
+      composer.render();
+    } else {
+      renderer.render(scene, camera);
+    }
+  };
+
+  const drawOverrideView = (view: ViewOverride) => {
+    const { x, y, z } = camera.position;
+    const { x: rotX, y: rotY, z: rotZ } = camera.rotation;
+    const fov = camera.fov;
+    const viewmodelVisible = weaponViewmodelRoot?.visible;
+    const hiddenVisible = view.hidden.map((object) => object.visible);
+    camera.position.set(view.position.x, view.position.y, view.position.z);
+    camera.rotation.x = -view.pitch;
+    camera.rotation.y = -view.yaw;
+    camera.rotation.z = 0;
+    camera.fov = view.fov;
+    camera.updateProjectionMatrix();
+    if (weaponViewmodelRoot) {
+      weaponViewmodelRoot.visible = false;
+    }
+    for (const object of view.hidden) {
+      object.visible = false;
+    }
+    setLiveFxVisible(false);
+    if (viewmodelOutlinePass) {
+      viewmodelOutlinePass.selectedObjects = view.viewmodel ? [view.viewmodel] : [];
+    }
+    try {
+      drawScene();
+    } finally {
+      camera.position.set(x, y, z);
+      camera.rotation.x = rotX;
+      camera.rotation.y = rotY;
+      camera.rotation.z = rotZ;
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+      if (weaponViewmodelRoot) {
+        weaponViewmodelRoot.visible = viewmodelVisible;
+      }
+      view.hidden.forEach((object, index) => {
+        object.visible = hiddenVisible[index];
+      });
+      setLiveFxVisible(true);
+      refreshViewmodelOutline();
+    }
+  };
+
   const snapshotBuffer = new SnapshotBuffer(DEFAULTS.snapshotRate);
   const prediction = new ClientPrediction();
   prediction.setTickRate(DEFAULTS.tickRate);
@@ -957,6 +1032,7 @@ export const createApp = ({
     }
     vfx.ttl = ttl;
     vfx.seed = seed;
+    vfx.hiddenFromOverride = viewOverride !== null;
     decals.push(vfx);
   };
 
@@ -1197,10 +1273,10 @@ export const createApp = ({
       z: camera.position.z
     });
     refreshOutlineFlash(now);
-    if (composer) {
-      composer.render();
+    if (viewOverride) {
+      drawOverrideView(viewOverride);
     } else {
-      renderer.render(scene, camera);
+      drawScene();
     }
   };
 
@@ -1234,6 +1310,7 @@ export const createApp = ({
     renderFrame,
     resize,
     setBeforeRender,
+    setViewOverride,
     getPlayerPose,
     ingestSnapshot,
     setSnapshotRate,

@@ -998,13 +998,16 @@ void TickLoop::Step() {
       entry.second.push_back(event);
     }
   };
-  auto emit_kill_feed_all = [&](const std::string &killer_id, const std::string &victim_id) {
+  auto emit_kill_feed_all = [&](const std::string &killer_id, const std::string &victim_id, KillCause cause,
+                                int weapon_slot) {
     if (killer_id.empty() || victim_id.empty()) {
       return;
     }
     KillFeedFx kill_event;
     kill_event.killer_id = killer_id;
     kill_event.victim_id = victim_id;
+    kill_event.cause = cause;
+    kill_event.weapon_slot = static_cast<uint8_t>(std::max(0, weapon_slot));
     emit_reliable_decal_all(kill_event);
   };
   auto to_spawn_fx = [](const TickLoop::PickupState &pickup) {
@@ -1494,7 +1497,7 @@ void TickLoop::Step() {
           emit_hit_confirmed(event.connection_id, hit.target_id, dealt);
         }
         if (dealt.killed) {
-          emit_kill_feed_all(event.connection_id, hit.target_id);
+          emit_kill_feed_all(event.connection_id, hit.target_id, KillCause::Shockwave, 0);
           target_state_iter->second.vel_x = 0.0;
           target_state_iter->second.vel_y = 0.0;
           target_state_iter->second.vel_z = 0.0;
@@ -1825,7 +1828,7 @@ void TickLoop::Step() {
               target_iter->second, &shooter_iter->second, weapon->damage,
               shield_active && shield_facing, sim_config_.shield_damage_multiplier);
           if (dealt.killed) {
-            emit_kill_feed_all(event.connection_id, hit_target);
+            emit_kill_feed_all(event.connection_id, hit_target, KillCause::Hitscan, active_slot);
             auto &target_state = players_[hit_target];
             target_state.vel_x = 0.0;
             target_state.vel_y = 0.0;
@@ -1932,6 +1935,7 @@ void TickLoop::Step() {
         afps::combat::ProjectileState projectile;
         projectile.id = next_projectile_id_++;
         projectile.owner_id = event.connection_id;
+        projectile.weapon_slot = active_slot;
         projectile.position = muzzle;
         projectile.velocity = {shot_dir.x * weapon->projectile_speed,
                                shot_dir.y * weapon->projectile_speed,
@@ -2078,7 +2082,8 @@ void TickLoop::Step() {
               sim_config_.shield_damage_multiplier);
           emit_hit_confirmed(projectile.owner_id, hit.target_id, dealt);
           if (dealt.killed) {
-            emit_kill_feed_all(projectile.owner_id, hit.target_id);
+            emit_kill_feed_all(projectile.owner_id, hit.target_id, KillCause::Explosion,
+                               projectile.weapon_slot);
             auto &target_state = players_[hit.target_id];
             target_state.vel_x = 0.0;
             target_state.vel_y = 0.0;

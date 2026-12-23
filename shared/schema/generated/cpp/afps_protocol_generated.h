@@ -326,6 +326,42 @@ inline const char *EnumNamePickupKind(PickupKind e) {
   return EnumNamesPickupKind()[index];
 }
 
+enum class KillCause : uint8_t {
+  Unknown = 0,
+  Hitscan = 1,
+  Explosion = 2,
+  Shockwave = 3,
+  MIN = Unknown,
+  MAX = Shockwave
+};
+
+inline const KillCause (&EnumValuesKillCause())[4] {
+  static const KillCause values[] = {
+    KillCause::Unknown,
+    KillCause::Hitscan,
+    KillCause::Explosion,
+    KillCause::Shockwave
+  };
+  return values;
+}
+
+inline const char * const *EnumNamesKillCause() {
+  static const char * const names[5] = {
+    "Unknown",
+    "Hitscan",
+    "Explosion",
+    "Shockwave",
+    nullptr
+  };
+  return names;
+}
+
+inline const char *EnumNameKillCause(KillCause e) {
+  if (::flatbuffers::IsOutRange(e, KillCause::Unknown, KillCause::Shockwave)) return "";
+  const size_t index = static_cast<size_t>(e);
+  return EnumNamesKillCause()[index];
+}
+
 enum class FxEvent : uint8_t {
   NONE = 0,
   ShotFiredFx = 1,
@@ -1402,6 +1438,8 @@ struct KillFeedFxT : public ::flatbuffers::NativeTable {
   typedef KillFeedFx TableType;
   std::string killer_id{};
   std::string victim_id{};
+  afps::protocol::KillCause cause = afps::protocol::KillCause::Unknown;
+  uint8_t weapon_slot = 0;
 };
 
 struct KillFeedFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -1409,13 +1447,21 @@ struct KillFeedFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   typedef KillFeedFxBuilder Builder;
   enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
     VT_KILLER_ID = 4,
-    VT_VICTIM_ID = 6
+    VT_VICTIM_ID = 6,
+    VT_CAUSE = 8,
+    VT_WEAPON_SLOT = 10
   };
   const ::flatbuffers::String *killer_id() const {
     return GetPointer<const ::flatbuffers::String *>(VT_KILLER_ID);
   }
   const ::flatbuffers::String *victim_id() const {
     return GetPointer<const ::flatbuffers::String *>(VT_VICTIM_ID);
+  }
+  afps::protocol::KillCause cause() const {
+    return static_cast<afps::protocol::KillCause>(GetField<uint8_t>(VT_CAUSE, 0));
+  }
+  uint8_t weapon_slot() const {
+    return GetField<uint8_t>(VT_WEAPON_SLOT, 0);
   }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
@@ -1424,6 +1470,8 @@ struct KillFeedFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyString(killer_id()) &&
            VerifyOffset(verifier, VT_VICTIM_ID) &&
            verifier.VerifyString(victim_id()) &&
+           VerifyField<uint8_t>(verifier, VT_CAUSE, 1) &&
+           VerifyField<uint8_t>(verifier, VT_WEAPON_SLOT, 1) &&
            verifier.EndTable();
   }
   KillFeedFxT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -1441,6 +1489,12 @@ struct KillFeedFxBuilder {
   void add_victim_id(::flatbuffers::Offset<::flatbuffers::String> victim_id) {
     fbb_.AddOffset(KillFeedFx::VT_VICTIM_ID, victim_id);
   }
+  void add_cause(afps::protocol::KillCause cause) {
+    fbb_.AddElement<uint8_t>(KillFeedFx::VT_CAUSE, static_cast<uint8_t>(cause), 0);
+  }
+  void add_weapon_slot(uint8_t weapon_slot) {
+    fbb_.AddElement<uint8_t>(KillFeedFx::VT_WEAPON_SLOT, weapon_slot, 0);
+  }
   explicit KillFeedFxBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -1455,23 +1509,31 @@ struct KillFeedFxBuilder {
 inline ::flatbuffers::Offset<KillFeedFx> CreateKillFeedFx(
     ::flatbuffers::FlatBufferBuilder &_fbb,
     ::flatbuffers::Offset<::flatbuffers::String> killer_id = 0,
-    ::flatbuffers::Offset<::flatbuffers::String> victim_id = 0) {
+    ::flatbuffers::Offset<::flatbuffers::String> victim_id = 0,
+    afps::protocol::KillCause cause = afps::protocol::KillCause::Unknown,
+    uint8_t weapon_slot = 0) {
   KillFeedFxBuilder builder_(_fbb);
   builder_.add_victim_id(victim_id);
   builder_.add_killer_id(killer_id);
+  builder_.add_weapon_slot(weapon_slot);
+  builder_.add_cause(cause);
   return builder_.Finish();
 }
 
 inline ::flatbuffers::Offset<KillFeedFx> CreateKillFeedFxDirect(
     ::flatbuffers::FlatBufferBuilder &_fbb,
     const char *killer_id = nullptr,
-    const char *victim_id = nullptr) {
+    const char *victim_id = nullptr,
+    afps::protocol::KillCause cause = afps::protocol::KillCause::Unknown,
+    uint8_t weapon_slot = 0) {
   auto killer_id__ = killer_id ? _fbb.CreateString(killer_id) : 0;
   auto victim_id__ = victim_id ? _fbb.CreateString(victim_id) : 0;
   return afps::protocol::CreateKillFeedFx(
       _fbb,
       killer_id__,
-      victim_id__);
+      victim_id__,
+      cause,
+      weapon_slot);
 }
 
 ::flatbuffers::Offset<KillFeedFx> CreateKillFeedFx(::flatbuffers::FlatBufferBuilder &_fbb, const KillFeedFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -4697,6 +4759,8 @@ inline void KillFeedFx::UnPackTo(KillFeedFxT *_o, const ::flatbuffers::resolver_
   (void)_resolver;
   { auto _e = killer_id(); if (_e) _o->killer_id = _e->str(); }
   { auto _e = victim_id(); if (_e) _o->victim_id = _e->str(); }
+  { auto _e = cause(); _o->cause = _e; }
+  { auto _e = weapon_slot(); _o->weapon_slot = _e; }
 }
 
 inline ::flatbuffers::Offset<KillFeedFx> CreateKillFeedFx(::flatbuffers::FlatBufferBuilder &_fbb, const KillFeedFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -4709,10 +4773,14 @@ inline ::flatbuffers::Offset<KillFeedFx> KillFeedFx::Pack(::flatbuffers::FlatBuf
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const KillFeedFxT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
   auto _killer_id = _o->killer_id.empty() ? 0 : _fbb.CreateString(_o->killer_id);
   auto _victim_id = _o->victim_id.empty() ? 0 : _fbb.CreateString(_o->victim_id);
+  auto _cause = _o->cause;
+  auto _weapon_slot = _o->weapon_slot;
   return afps::protocol::CreateKillFeedFx(
       _fbb,
       _killer_id,
-      _victim_id);
+      _victim_id,
+      _cause,
+      _weapon_slot);
 }
 
 inline ProjectileSpawnFxT *ProjectileSpawnFx::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {

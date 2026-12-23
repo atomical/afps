@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as flatbuffers from 'flatbuffers';
 import * as THREE from 'three';
 import { LOADOUT_BITS } from '../src/weapons/loadout';
@@ -21,6 +21,7 @@ let beforeRenderHook: ((deltaSeconds: number, nowMs: number) => void) | null = n
 const appInstance = {
   ingestSnapshot: vi.fn(),
   setSnapshotRate: vi.fn(),
+  setViewOverride: vi.fn(),
   setBeforeRender: vi.fn((hook: ((deltaSeconds: number, nowMs: number) => void) | null) => {
     beforeRenderHook = hook;
   }),
@@ -197,6 +198,8 @@ let settingsOptions:
       onFxSettingsChange?: (settings: Record<string, boolean>) => void;
       initialLoadoutBits?: number;
       onLoadoutBitsChange?: (bits: number) => void;
+      initialKillCamEnabled?: boolean;
+      onKillCamEnabledChange?: (enabled: boolean) => void;
     }
   | undefined;
 vi.mock('../src/ui/settings', () => ({
@@ -319,6 +322,7 @@ describe('main entry', () => {
     appInstance.triggerOutlineFlash.mockReset();
     appInstance.getRenderTick.mockReset();
     appInstance.getRenderTick.mockReturnValue(0);
+    appInstance.setViewOverride.mockReset();
     appInstance.setBeforeRender.mockReset();
     appInstance.setBeforeRender.mockImplementation((hook: ((deltaSeconds: number, nowMs: number) => void) | null) => {
       beforeRenderHook = hook;
@@ -2573,6 +2577,192 @@ describe('main entry', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    describe('kill cam', () => {
+      const KILL_TICK = 300;
+      let nowMs = 0;
+      let clock: { mockRestore: () => void };
+      beforeEach(() => {
+        nowMs = 0;
+        document.querySelectorAll('.killcam-overlay').forEach((node) => node.remove());
+        window.localStorage?.removeItem?.('afps.killcam.enabled');
+        audioManagerMock.play.mockClear();
+        audioManagerMock.playPositional.mockClear();
+        audioManagerMock.setListenerPosition.mockClear();
+        // A session's connection check must not run in real time against this clock, or outlive its test.
+        vi.useFakeTimers({ toFake: ['setInterval', 'setTimeout', 'clearInterval', 'clearTimeout'] });
+        clock = vi.spyOn(window.performance, 'now').mockImplementation(() => nowMs);
+      });
+      afterEach(() => {
+        clock.mockRestore();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      });
+
+      const overlay = () => document.querySelector<HTMLElement>('.killcam-overlay')!;
+
+      const startDeath = async () => {
+        const session = await connectSession();
+        const { config } = session;
+        config.onPlayerProfile({ type: 'PlayerProfile', clientId: 'eve', nickname: 'Eve', characterId: 'placeholder-a' });
+        const send = (clientId: string, serverTick: number, overrides: Record<string, unknown> = {}) =>
+          config.onSnapshot({
+            type: 'StateSnapshot',
+            clientId,
+            serverTick,
+            health: 100,
+            posX: 0,
+            posY: 0,
+            posZ: 0,
+            velX: 0,
+            velY: 0,
+            velZ: 0,
+            weaponSlot: 0,
+            viewYawQ: 0,
+            viewPitchQ: 0,
+            playerFlags: 0,
+            loadoutBits: 0,
+            kills: 0,
+            deaths: 0,
+            ...overrides
+          });
+        const run = (from: number, to: number, health: number) => {
+          for (let tick = from; tick < to; tick += 1) {
+            nowMs = (tick * 1000) / 60;
+            if (tick % 3 === 0) {
+              send('eve', tick, { posX: 12, posY: 8 });
+              send('conn', tick, { health });
+            }
+            beforeRenderHook?.(1 / 60, nowMs);
+          }
+        };
+        const kill = (tick: number) =>
+          config.onGameEvent({
+            type: 'GameEventBatch',
+            serverTick: tick,
+            events: [{ type: 'KillFeedFx', killerId: 'eve', victimId: 'conn', cause: 2, weaponSlot: 1 }]
+          });
+        return { ...session, send, run, kill };
+      };
+
+      const startReplay = async () => {
+        const session = await startDeath();
+        session.run(0, KILL_TICK, 100);
+        session.kill(KILL_TICK);
+        session.run(KILL_TICK, KILL_TICK + 40, 0);
+        return session;
+      };
+
+      it('replays the kill from the killer and returns to the live view on respawn', async () => {
+        const { send } = await startReplay();
+        expect(appInstance.setViewOverride).toHaveBeenCalledTimes(1);
+        const view = appInstance.setViewOverride.mock.calls[0]![0] as { position: { x: number; z: number } };
+        expect(view.position).toMatchObject({ x: 12, z: 8 });
+        expect(audioManagerMock.setListenerPosition.mock.calls.at(-1)![0]).toMatchObject({ x: 12, z: 8 });
+        expect(overlay().dataset.visible).toBe('true');
+        expect(overlay().textContent).toContain('Eve');
+        expect(overlay().textContent).toContain(WEAPON_DEFS[1]!.displayName);
+
+        send('conn', KILL_TICK + 180);
+        expect(appInstance.setViewOverride).toHaveBeenLastCalledWith(null);
+        expect(overlay().dataset.visible).toBe('false');
+      });
+
+      it('names the weapon in the kill feed', async () => {
+        appInstance.getRenderTick.mockReturnValue(KILL_TICK);
+        const { kill } = await startDeath();
+        kill(KILL_TICK);
+        beforeRenderHook?.(1 / 60, 1000);
+        const entry = Array.from(document.querySelectorAll('.kill-feed-entry')).at(-1);
+        expect(entry?.textContent).toBe(`Eve eliminated TestPilot (${WEAPON_DEFS[1]!.displayName})`);
+      });
+
+      it('is skipped with X, which sends no action', async () => {
+        const { run, sendCmd } = await startReplay();
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyX' }));
+        expect(appInstance.setViewOverride).toHaveBeenLastCalledWith(null);
+        run(KILL_TICK + 40, KILL_TICK + 120, 0);
+        expect(appInstance.setViewOverride).toHaveBeenCalledTimes(2);
+        const { DEFAULT_BINDINGS } = await vi.importActual<typeof import('../src/input/sampler')>('../src/input/sampler');
+        expect(Object.values(DEFAULT_BINDINGS).flat()).not.toContain('KeyX');
+        expect(sendCmd()).toMatchObject({ moveX: 0, moveY: 0 });
+      });
+
+      it('keeps running with settings open and stops when turned off there', async () => {
+        const { run } = await startReplay();
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape' }));
+        run(KILL_TICK + 40, KILL_TICK + 50, 0);
+        expect(overlay().dataset.visible).toBe('true');
+        settingsOptions?.onKillCamEnabledChange?.(false);
+        expect(appInstance.setViewOverride).toHaveBeenLastCalledWith(null);
+        expect(window.localStorage.getItem('afps.killcam.enabled')).toBe('false');
+      });
+
+      it('keeps live state updating but holds back live sounds and hit effects', async () => {
+        const { config } = await startReplay();
+        appInstance.getRenderTick.mockReturnValue(KILL_TICK + 40);
+        beforeRenderHook?.(0, nowMs);
+        audioManagerMock.play.mockClear();
+        audioManagerMock.playPositional.mockClear();
+        hudMock.triggerHitmarker.mockClear();
+        appInstance.ingestSnapshot.mockClear();
+        casingPoolMock.spawn.mockClear();
+        config.onSnapshot({ type: 'StateSnapshot', clientId: 'conn', serverTick: KILL_TICK + 41, health: 0, kills: 3, deaths: 1 });
+        config.onGameEvent({
+          type: 'GameEventBatch',
+          serverTick: KILL_TICK + 41,
+          events: [
+            { type: 'HitConfirmedFx', targetId: 'eve', damage: 1, killed: true },
+            { type: 'ShotFiredFx', shooterId: 'eve', weaponSlot: 0, shotSeq: 5, dryFire: false },
+            { type: 'KillFeedFx', killerId: 'conn', victimId: 'eve', cause: 2, weaponSlot: 1 }
+          ]
+        });
+        appInstance.getRenderTick.mockReturnValue(KILL_TICK + 42);
+        beforeRenderHook?.(1 / 60, nowMs);
+
+        expect(appInstance.ingestSnapshot).toHaveBeenCalledTimes(1);
+        expect(hudMock.setScore).toHaveBeenLastCalledWith({ kills: 3, deaths: 1 });
+        expect(Array.from(document.querySelectorAll('.kill-feed-entry')).at(-1)?.textContent).toContain('eliminated Eve');
+        expect(audioManagerMock.play).not.toHaveBeenCalled();
+        expect(audioManagerMock.playPositional).not.toHaveBeenCalled();
+        expect(hudMock.triggerHitmarker).not.toHaveBeenCalled();
+        expect(casingPoolMock.spawn).not.toHaveBeenCalled();
+      });
+
+      it('does not turn the player while they watch', async () => {
+        const { sendCmd } = await startReplay();
+        appInstance.applyLookDelta.mockClear();
+        sendCmd({ lookDeltaX: 50, lookDeltaY: 5 });
+        expect(appInstance.applyLookDelta).toHaveBeenCalledWith(0, 0);
+      });
+
+      it('ends when the connection drops', async () => {
+        const { channel } = await startReplay();
+        channel.readyState = 'closed';
+        await vi.advanceTimersByTimeAsync(600);
+        expect(appInstance.setViewOverride).toHaveBeenLastCalledWith(null);
+        expect(overlay().dataset.visible).toBe('false');
+      });
+
+      it('stays on the death view when turned off in a previous visit', async () => {
+        const { saveKillCamEnabled } = await import('../src/killcam/settings');
+        const store = new Map<string, string>();
+        const storage = {
+          getItem: (key: string) => store.get(key) ?? null,
+          setItem: (key: string, value: string) => void store.set(key, value),
+          removeItem: (key: string) => void store.delete(key)
+        };
+        vi.stubGlobal('localStorage', storage);
+        try {
+          saveKillCamEnabled(false, storage as unknown as Storage);
+          await startReplay();
+          expect(settingsOptions?.initialKillCamEnabled).toBe(false);
+          expect(appInstance.setViewOverride).not.toHaveBeenCalled();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
     });
   });
 });

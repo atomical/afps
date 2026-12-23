@@ -7,6 +7,7 @@ import { FxEvent as FxEventType, unionListToFxEvent } from './fbs/afps/protocol/
 import { HitConfirmedFx } from './fbs/afps/protocol/hit-confirmed-fx';
 import { HitKind } from './fbs/afps/protocol/hit-kind';
 import { InputCmdT } from './fbs/afps/protocol/input-cmd';
+import { KillCause } from './fbs/afps/protocol/kill-cause';
 import { KillFeedFx } from './fbs/afps/protocol/kill-feed-fx';
 import { NearMissFx } from './fbs/afps/protocol/near-miss-fx';
 import { OverheatFx } from './fbs/afps/protocol/overheat-fx';
@@ -257,6 +258,8 @@ export type FxEvent =
       type: 'KillFeedFx';
       killerId: string;
       victimId: string;
+      cause: KillCause;
+      weaponSlot: number;
     }
   | {
       type: 'ProjectileSpawnFx';
@@ -802,7 +805,9 @@ export const parseGameEventPayload = (payload: Uint8Array): GameEventBatch | nul
         events.push({
           type: 'KillFeedFx',
           killerId,
-          victimId
+          victimId,
+          cause: typed.cause(),
+          weaponSlot: typed.weaponSlot()
         });
         break;
       }
@@ -970,4 +975,4 @@ export const __test = {
   MAGIC
 };
 
-export { MessageType, FxEventType, HitKind, SurfaceType, PickupKind };
+export { MessageType, FxEventType, HitKind, KillCause, SurfaceType, PickupKind };
