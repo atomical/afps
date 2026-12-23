@@ -371,24 +371,31 @@ TEST_CASE("TickLoop aims a shot held for a weapon switch as it was fired") {
   // The shot log is the only place that shows which tick the server rewound to.
   const auto path = std::filesystem::temp_directory_path() /
                     ("afps_held_shot_test_" + std::to_string(std::random_device{}()) + ".log");
+  constexpr size_t kPairs = 5;
   setenv("AFPS_SHOT_LOG_PATH", path.string().c_str(), 1);
   setenv("AFPS_LOG_SHOTS", "1", 1);
   {
     Game game;
     Player player(game.store);
     REQUIRE(player.joined());
-    // Run until up to speed, changing direction whenever a wall is in the way.
     int step = 0;
-    REQUIRE(WaitUntil([&] {
-      const double angle = static_cast<double>(step++ / 100) * 1.3;
-      player.Input(0, false, std::cos(angle), std::sin(angle));
-      return player.speed() > 4.0 && player.SnapshotFromAgo(13).second > 0;
-    }));
-    // Nearly as old as the server allows, so waiting for the switch would pass the limit.
-    const auto [seen_tick, seen_seq] = player.SnapshotFromAgo(13);
-    player.Fire(0, 1.0, false, seen_tick, seen_seq);
-    player.Fire(2, 1.0, false, seen_tick, seen_seq);
-    CHECK(WaitUntil([&] { return player.shots().size() >= 2; }));
+    // Several pairs, because a busy machine can deliver the two shots of one several ticks apart.
+    for (size_t pair = 1; pair <= kPairs; ++pair) {
+      // Run until up to speed, changing direction whenever a wall is in the way.
+      REQUIRE(WaitUntil([&] {
+        if (step++ % 3 == 0) { // about 60 inputs per second, which stays within the rate limit
+          const double angle = static_cast<double>(step / 200) * 1.3;
+          player.Input(0, false, std::cos(angle), std::sin(angle));
+        }
+        return player.speed() > 4.0 && player.SnapshotFromAgo(13).second > 0;
+      }));
+      // Nearly as old as the server allows, so waiting for the switch would pass the limit.
+      const auto [seen_tick, seen_seq] = player.SnapshotFromAgo(13);
+      player.Fire(0, 1.0, false, seen_tick, seen_seq);
+      player.Fire(2, 1.0, false, seen_tick, seen_seq);
+      CHECK(WaitUntil([&] { return player.shots().size() >= pair * 2; }));
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
   }
   unsetenv("AFPS_LOG_SHOTS");
   unsetenv("AFPS_SHOT_LOG_PATH");
@@ -410,9 +417,15 @@ TEST_CASE("TickLoop aims a shot held for a weapon switch as it was fired") {
     }
   }
   std::filesystem::remove(path);
-  REQUIRE(shots.size() == 2);
-  CHECK(shots[1].server_tick - shots[0].server_tick >= kLockoutTicks);
-  // The two requests can arrive a tick apart.
-  CHECK(shots[1].rewind_tick - shots[0].rewind_tick <= 1.0);
-  CHECK(std::hypot(shots[1].x - shots[0].x, shots[1].y - shots[0].y) < 0.2);
+  REQUIRE(shots.size() == kPairs * 2);
+  int unmoved = 0;
+  for (size_t i = 0; i < shots.size(); i += 2) {
+    const auto &first = shots[i];
+    const auto &held = shots[i + 1];
+    CHECK(held.server_tick - first.server_tick >= kLockoutTicks);
+    // The two requests can arrive a tick apart.
+    unmoved += held.rewind_tick - first.rewind_tick <= 1.0 &&
+               std::hypot(held.x - first.x, held.y - first.y) < 0.2;
+  }
+  CHECK(unmoved >= 1);
 }

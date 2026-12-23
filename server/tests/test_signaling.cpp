@@ -436,7 +436,11 @@ TEST_CASE("SignalingStore queues input commands after handshake") {
   CHECK(parsed->snapshot_keyframe_interval() == config.snapshot_keyframe_interval);
   CHECK(static_cast<uint32_t>(parsed->map_seed()) == config.map_seed);
 
-  auto batches = store.DrainAllInputs();
+  std::vector<InputBatch> batches;
+  WaitUntil([&] {
+    batches = store.DrainAllInputs();
+    return !batches.empty();
+  });
   REQUIRE(batches.size() == 1);
   CHECK(batches[0].connection_id == connect.value->connection_id);
   REQUIRE(batches[0].inputs.size() == 1);
@@ -1124,14 +1128,19 @@ TEST_CASE("SignalingStore keeps a fire request overtaken by a later input") {
   REQUIRE(client.Send(late_shot));
   REQUIRE(client.Send(BuildFireRequestBinary(2, 4, 41)));
 
-  const auto batches = store.DrainAllFireRequests();
-  REQUIRE(batches.size() == 1);
-  REQUIRE(batches[0].requests.size() == 2);
-  CHECK(batches[0].requests[0].client_shot_seq == 1);
+  std::vector<FireWeaponRequest> requests;
+  WaitUntil([&] {
+    for (const auto &batch : store.DrainAllFireRequests()) {
+      requests.insert(requests.end(), batch.requests.begin(), batch.requests.end());
+    }
+    return !requests.empty() && requests.back().client_shot_seq == 2;
+  });
+  REQUIRE(requests.size() == 2);
+  CHECK(requests[0].client_shot_seq == 1);
   // The client had already acked 40, so the late shot cannot be rewound from an older ack.
-  CHECK(batches[0].requests[0].server_seq_ack == 40);
-  CHECK(batches[0].requests[1].client_shot_seq == 2);
-  CHECK(batches[0].requests[1].server_seq_ack == 41);
+  CHECK(requests[0].server_seq_ack == 40);
+  CHECK(requests[1].client_shot_seq == 2);
+  CHECK(requests[1].server_seq_ack == 41);
 }
 
 TEST_CASE("SignalingStore fires a repeated shot once and recovers repeated inputs") {
