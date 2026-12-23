@@ -403,6 +403,9 @@ TEST_CASE("BuildStateSnapshot emits expected fields") {
   snapshot.player_flags = 0x2;
   snapshot.weapon_heat_q = 3456;
   snapshot.loadout_bits = 0xDEADBEEFu;
+  snapshot.grapple_x_q = -1500;
+  snapshot.grapple_y_q = 250;
+  snapshot.grapple_z_q = 900;
 
   const auto payload = BuildStateSnapshot(snapshot, 5, 2);
   DecodedEnvelope envelope;
@@ -432,6 +435,9 @@ TEST_CASE("BuildStateSnapshot emits expected fields") {
   CHECK(parsed->player_flags() == 0x2);
   CHECK(parsed->weapon_heat_q() == 3456);
   CHECK(parsed->loadout_bits() == 0xDEADBEEFu);
+  CHECK(parsed->grapple_x_q() == -1500);
+  CHECK(parsed->grapple_y_q() == 250);
+  CHECK(parsed->grapple_z_q() == 900);
 }
 
 TEST_CASE("BuildStateSnapshotDelta emits expected fields") {
@@ -441,7 +447,9 @@ TEST_CASE("BuildStateSnapshotDelta emits expected fields") {
   delta.last_processed_input_seq = 9;
   delta.client_id = "client-1";
   delta.mask = kSnapshotMaskPosX | kSnapshotMaskVelY | kSnapshotMaskAmmoInMag | kSnapshotMaskDashCooldown |
-               kSnapshotMaskHealth | kSnapshotMaskKills | kSnapshotMaskDeaths;
+               kSnapshotMaskHealth | kSnapshotMaskKills | kSnapshotMaskDeaths | kSnapshotMaskGrapple;
+  delta.grapple_x_q = 700;
+  delta.grapple_z_q = -20;
   delta.pos_x = 1.75;
   delta.vel_y = -0.5;
   delta.ammo_in_mag = 15;
@@ -471,6 +479,8 @@ TEST_CASE("BuildStateSnapshotDelta emits expected fields") {
   CHECK(parsed->health() == doctest::Approx(50.0));
   CHECK(parsed->kills() == 3);
   CHECK(parsed->deaths() == 2);
+  CHECK(parsed->grapple_x_q() == 700);
+  CHECK(parsed->grapple_z_q() == -20);
 }
 
 TEST_CASE("BuildPlayerProfile emits expected fields") {
@@ -700,4 +710,15 @@ TEST_CASE("InputQueue keeps the server in step with the client's prediction unde
   }
   // Applying the newest input each tick instead corrects on more than a third of snapshots.
   CHECK(corrections * 100 <= snapshots * 5);
+}
+
+TEST_CASE("BuildPlayerLeft names the player who left") {
+  DecodedEnvelope envelope;
+  std::string error;
+  REQUIRE(DecodeEnvelope(BuildPlayerLeft("client-9", 3, 1), envelope, error));
+  CHECK(envelope.header.msg_type == MessageType::PlayerLeft);
+  flatbuffers::Verifier verifier(envelope.payload.data(), envelope.payload.size());
+  const auto *parsed = flatbuffers::GetRoot<afps::protocol::PlayerLeft>(envelope.payload.data());
+  REQUIRE(parsed->Verify(verifier));
+  CHECK(parsed->client_id()->str() == "client-9");
 }

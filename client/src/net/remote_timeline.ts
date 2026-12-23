@@ -253,6 +253,11 @@ export class RemoteTimeline {
     }
   }
 
+  /** Forgets a player who left. */
+  remove(clientId: string) {
+    this.tracks.delete(clientId);
+  }
+
   /** Advances playback and returns everyone as they should be drawn at nowMs. */
   sample(nowMs: number): DrawnPlayer[] {
     const renderTick = this.clock.advance(nowMs);

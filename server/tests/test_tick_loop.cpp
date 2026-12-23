@@ -1,5 +1,6 @@
 #include "doctest.h"
 
+#include "damage_direction.h"
 #include "signaling.h"
 #include "tick.h"
 
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -26,6 +28,7 @@ namespace {
 namespace fbs = afps::protocol;
 
 constexpr int kTickRate = 60;
+constexpr double kPi = 3.14159265358979323846;
 constexpr int kLockoutTicks = 6;
 constexpr int kRocketLauncherSlot = 12;
 constexpr uint32_t kLoadoutExtendedMag = 1u << 3;
@@ -53,6 +56,32 @@ rtc::binary ToRtcBinary(const std::vector<uint8_t> &message) {
 struct Shot {
   int slot = 0;
   int server_tick = 0;
+  int client_shot_seq = 0;
+};
+
+struct Position {
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+};
+
+struct Hurt {
+  double damage = 0.0;
+  int direction = 0;
+  bool shielded = false;
+};
+
+struct Seen {
+  Position position;
+  bool grappling = false;
+  Position anchor;
+};
+
+struct Ability {
+  std::string player_id;
+  fbs::AbilityKind kind = fbs::AbilityKind::None;
+  Position position;
+  double yaw = 0.0;
 };
 
 class Player {
@@ -124,6 +153,7 @@ public:
   }
 
   bool joined() const { return joined_; }
+  const std::string &id() const { return id_; }
 
   void Fire(int slot, double dir_z = 1.0, bool debug = false, double render_tick = -1.0,
             uint32_t server_seq_ack = 0) {
@@ -136,6 +166,29 @@ public:
     request.add_render_tick(render_tick);
     builder.Finish(request.Finish());
     Send(kUnreliableChannelLabel, MessageType::FireWeaponRequest, builder, server_seq_ack);
+  }
+  // Fires along dir from the eye of a player standing at feet.
+  void FireFrom(int slot, const Position &feet, const Position &dir) {
+    flatbuffers::FlatBufferBuilder builder;
+    fbs::FireWeaponRequestBuilder request(builder);
+    request.add_client_shot_seq(++shot_seq_);
+    request.add_weapon_slot(slot);
+    request.add_origin_x(feet.x);
+    request.add_origin_y(feet.y);
+    request.add_origin_z(feet.z + afps::sim::ResolveEyeHeight(afps::sim::kDefaultSimConfig, false));
+    request.add_dir_x(dir.x);
+    request.add_dir_y(dir.y);
+    request.add_dir_z(dir.z);
+    builder.Finish(request.Finish());
+    Send(kUnreliableChannelLabel, MessageType::FireWeaponRequest, builder);
+  }
+  void InputWith(const std::function<void(fbs::InputCmdBuilder &)> &fill) {
+    flatbuffers::FlatBufferBuilder builder;
+    fbs::InputCmdBuilder input(builder);
+    input.add_input_seq(++input_seq_);
+    fill(input);
+    builder.Finish(input.Finish());
+    Send(kUnreliableChannelLabel, MessageType::InputCmd, builder);
   }
   void Input(int slot, bool decal_report = false, double move_x = 0.0, double move_y = 0.0) {
     flatbuffers::FlatBufferBuilder builder;
@@ -161,6 +214,31 @@ public:
   int hit_confirms() {
     std::scoped_lock lock(mutex_);
     return hit_confirms_;
+  }
+  std::vector<Hurt> hurts() {
+    std::scoped_lock lock(mutex_);
+    return hurts_;
+  }
+  int shielded_hits() {
+    std::scoped_lock lock(mutex_);
+    return shielded_hits_;
+  }
+  std::vector<Ability> abilities() {
+    std::scoped_lock lock(mutex_);
+    return abilities_;
+  }
+  std::vector<std::string> left() {
+    std::scoped_lock lock(mutex_);
+    return left_;
+  }
+  std::vector<Position> projectiles() {
+    std::scoped_lock lock(mutex_);
+    return projectiles_;
+  }
+  std::optional<Seen> seen(const std::string &player_id) {
+    std::scoped_lock lock(mutex_);
+    const auto iter = seen_.find(player_id);
+    return iter == seen_.end() ? std::nullopt : std::optional<Seen>(iter->second);
   }
   double health() {
     std::scoped_lock lock(mutex_);
@@ -220,6 +298,11 @@ private:
     std::scoped_lock lock(mutex_);
     if (envelope.header.msg_type == MessageType::StateSnapshot) {
       const auto *snapshot = flatbuffers::GetRoot<fbs::StateSnapshot>(envelope.payload.data());
+      auto &seen = seen_[snapshot->client_id()->str()];
+      seen.position = {snapshot->pos_x(), snapshot->pos_y(), snapshot->pos_z()};
+      seen.grappling = (snapshot->player_flags() & (1 << 6)) != 0;
+      seen.anchor = {snapshot->grapple_x_q() * 0.01, snapshot->grapple_y_q() * 0.01,
+                     snapshot->grapple_z_q() * 0.01};
       if (snapshot->client_id()->str() == id_) {
         snapshots_ += 1;
         health_ = snapshot->health();
@@ -228,15 +311,33 @@ private:
         speed_ = std::hypot(snapshot->vel_x(), snapshot->vel_y());
         snapshot_seqs_[snapshot->server_tick()] = envelope.header.msg_seq;
       }
+    } else if (envelope.header.msg_type == MessageType::PlayerLeft) {
+      left_.push_back(
+          flatbuffers::GetRoot<fbs::PlayerLeft>(envelope.payload.data())->client_id()->str());
     } else if (envelope.header.msg_type == MessageType::GameEvent) {
       const auto *batch = flatbuffers::GetRoot<fbs::GameEvent>(envelope.payload.data());
       for (unsigned i = 0; batch->events_type() && i < batch->events_type()->size(); ++i) {
         const auto type = batch->events_type()->Get(i);
         if (type == fbs::FxEvent::ShotFiredFx) {
           const auto *shot = static_cast<const fbs::ShotFiredFx *>(batch->events()->Get(i));
-          shots_.push_back({shot->weapon_slot(), batch->server_tick()});
+          shots_.push_back({shot->weapon_slot(), batch->server_tick(), shot->client_shot_seq()});
         } else if (type == fbs::FxEvent::HitConfirmedFx) {
           hit_confirms_ += 1;
+          shielded_hits_ +=
+              static_cast<const fbs::HitConfirmedFx *>(batch->events()->Get(i))->shielded();
+        } else if (type == fbs::FxEvent::DamageTakenFx) {
+          const auto *hurt = static_cast<const fbs::DamageTakenFx *>(batch->events()->Get(i));
+          hurts_.push_back({hurt->damage(), hurt->direction(), hurt->shielded()});
+        } else if (type == fbs::FxEvent::AbilityUsedFx) {
+          const auto *used = static_cast<const fbs::AbilityUsedFx *>(batch->events()->Get(i));
+          abilities_.push_back(
+              {used->player_id()->str(), used->ability(),
+               {used->pos_x_q() * 0.01, used->pos_y_q() * 0.01, used->pos_z_q() * 0.01},
+               used->dir_yaw_q() / 32767.0 * kPi});
+        } else if (type == fbs::FxEvent::ProjectileSpawnFx) {
+          const auto *spawn = static_cast<const fbs::ProjectileSpawnFx *>(batch->events()->Get(i));
+          projectiles_.push_back(
+              {spawn->pos_x_q() * 0.01, spawn->pos_y_q() * 0.01, spawn->pos_z_q() * 0.01});
         }
       }
     }
@@ -248,6 +349,12 @@ private:
   std::vector<Shot> shots_;
   int snapshots_ = 0;
   int hit_confirms_ = 0;
+  int shielded_hits_ = 0;
+  std::vector<Hurt> hurts_;
+  std::vector<Ability> abilities_;
+  std::vector<std::string> left_;
+  std::vector<Position> projectiles_;
+  std::map<std::string, Seen> seen_;
   double health_ = 0.0;
   int ammo_ = 0;
   double speed_ = 0.0;
@@ -260,8 +367,32 @@ private:
   RtcEchoPeer peer_;
 };
 
+// A map with its only building far outside the arena, so nothing stands between players.
+struct OpenMap {
+  OpenMap() {
+    path = std::filesystem::temp_directory_path() /
+           ("afps_open_map_" + std::to_string(std::random_device{}()) + ".json");
+    std::ofstream(path)
+        << R"({"placements":[{"file":"building-type-a.glb","position":[900,0,900]}]})";
+    options.mode = afps::world::MapWorldMode::Static;
+    options.static_manifest_path = path.string();
+  }
+  ~OpenMap() { std::filesystem::remove(path); }
+
+  std::filesystem::path path;
+  afps::world::MapWorldOptions options;
+};
+
+Position Towards(const Position &from, const Position &to) {
+  const double length = std::hypot(to.x - from.x, to.y - from.y);
+  return {(to.x - from.x) / length, (to.y - from.y) / length, 0.0};
+}
+
+double YawOf(const Position &direction) { return std::atan2(direction.x, -direction.y); }
+
 struct Game {
-  Game() : store(SignalingConfig{}), loop(store, kTickRate, 0) {
+  explicit Game(const afps::world::MapWorldOptions &map = {})
+      : store(SignalingConfig{}), loop(store, kTickRate, 0, 0, map) {
     rtc::InitLogger(rtc::LogLevel::None);
     loop.Start();
   }
@@ -428,4 +559,155 @@ TEST_CASE("TickLoop aims a shot held for a weapon switch as it was fired") {
                std::hypot(held.x - first.x, held.y - first.y) < 0.2;
   }
   CHECK(unmoved >= 1);
+}
+
+TEST_CASE("TickLoop tells a victim how much and roughly from where, and nothing about who") {
+  OpenMap map;
+  Game game(map.options);
+  Player shooter(game.store);
+  Player victim(game.store);
+  REQUIRE(shooter.joined());
+  REQUIRE(victim.joined());
+  REQUIRE(WaitUntil([&] { return shooter.seen(victim.id()) && shooter.seen(shooter.id()); }));
+  const Position from = shooter.seen(shooter.id())->position;
+  const Position to = shooter.seen(victim.id())->position;
+  const Position aim = Towards(from, to);
+  auto fire_until = [&](auto done) {
+    return WaitUntil([&] {
+      shooter.FireFrom(0, from, aim);
+      std::this_thread::sleep_for(std::chrono::milliseconds(130));
+      return done();
+    });
+  };
+
+  REQUIRE(fire_until([&] { return !victim.hurts().empty(); }));
+  const Hurt hurt = victim.hurts().front();
+  CHECK(hurt.damage == doctest::Approx(12.0));
+  CHECK_FALSE(hurt.shielded);
+  const double error = std::remainder(hurt.direction * (kPi / 4.0) - YawOf(Towards(to, from)), 2.0 * kPi);
+  CHECK(std::abs(error) <= kPi / 8.0 + 0.05);
+  CHECK(shooter.hurts().empty());
+  CHECK(shooter.shielded_hits() == 0);
+
+  // The same shot against a raised shield says so to both players.
+  victim.InputWith([&](fbs::InputCmdBuilder &input) {
+    input.add_shield(true);
+    input.add_view_yaw(YawOf(Towards(to, from)));
+  });
+  REQUIRE(fire_until([&] { return victim.hurts().back().shielded; }));
+  CHECK(victim.hurts().back().damage < 12.0);
+  CHECK(WaitUntil([&] { return shooter.shielded_hits() > 0; }));
+}
+
+TEST_CASE("TickLoop reports damage from underfoot without a direction") {
+  Game game;
+  Player player(game.store);
+  REQUIRE(player.joined());
+  player.Fire(kRocketLauncherSlot, -1.0);
+  REQUIRE(WaitUntil([&] { return !player.hurts().empty(); }));
+  CHECK(player.hurts().front().damage > 0.0);
+  CHECK(player.hurts().front().direction == kDamageDirectionUnknown);
+}
+
+TEST_CASE("TickLoop echoes the client's own shot number") {
+  Game game;
+  Player player(game.store);
+  REQUIRE(player.joined());
+  player.Fire(0);
+  REQUIRE(WaitUntil([&] { return !player.shots().empty(); }));
+  CHECK(player.shots().front().client_shot_seq == 1);
+}
+
+TEST_CASE("TickLoop announces a player who leaves") {
+  Game game;
+  Player stays(game.store);
+  REQUIRE(stays.joined());
+  std::string leaver_id;
+  {
+    Player leaver(game.store);
+    REQUIRE(leaver.joined());
+    leaver_id = leaver.id();
+    REQUIRE(WaitUntil([&] { return stays.seen(leaver_id).has_value(); }));
+    CHECK(stays.left().empty());
+  }
+  REQUIRE(WaitUntil([&] { return !stays.left().empty(); }));
+  CHECK(stays.left() == std::vector<std::string>{leaver_id});
+}
+
+TEST_CASE("TickLoop shows other players a grapple rope, a dash and a shockwave") {
+  OpenMap map;
+  Game game(map.options);
+  Player player(game.store);
+  Player watcher(game.store);
+  REQUIRE(player.joined());
+  REQUIRE(watcher.joined());
+  REQUIRE(WaitUntil([&] { return watcher.seen(player.id()).has_value(); }));
+  const Position start = watcher.seen(player.id())->position;
+  const Position inward = Towards(start, {0.0, 0.0, 0.0});
+
+  player.InputWith([&](fbs::InputCmdBuilder &input) {
+    input.add_dash(true);
+    input.add_move_x(inward.x);
+    input.add_move_y(inward.y);
+  });
+  REQUIRE(WaitUntil([&] { return !watcher.abilities().empty(); }));
+  const Ability dash = watcher.abilities().front();
+  CHECK(dash.kind == fbs::AbilityKind::Dash);
+  CHECK(dash.player_id == player.id());
+  CHECK(std::abs(std::remainder(dash.yaw - YawOf(inward), 2.0 * kPi)) < 0.05);
+  CHECK(std::hypot(dash.position.x - start.x, dash.position.y - start.y) < 1.0);
+
+  // The last input repeats, so stop dashing first.
+  player.InputWith([](fbs::InputCmdBuilder &input) { input.add_shockwave(true); });
+  REQUIRE(WaitUntil([&] { return watcher.abilities().back().kind == fbs::AbilityKind::Shockwave; }));
+
+  // Grapple the ground ahead.
+  CHECK_FALSE(watcher.seen(player.id())->grappling);
+  player.InputWith([&](fbs::InputCmdBuilder &input) {
+    input.add_grapple(true);
+    input.add_view_yaw(YawOf(inward));
+    input.add_view_pitch(0.3);
+  });
+  REQUIRE(WaitUntil([&] { return watcher.seen(player.id())->grappling; }));
+  const Seen seen = *watcher.seen(player.id());
+  CHECK(seen.anchor.z == doctest::Approx(0.0).epsilon(0.02));
+  CHECK(std::hypot(seen.anchor.x - start.x, seen.anchor.y - start.y) > 1.0);
+  player.InputWith([](fbs::InputCmdBuilder &) {});
+  REQUIRE(WaitUntil([&] { return !watcher.seen(player.id())->grappling; }));
+}
+
+TEST_CASE("TickLoop starts a held projectile where it was fired") {
+  OpenMap map;
+  Game game(map.options);
+  Player player(game.store);
+  REQUIRE(player.joined());
+  REQUIRE(WaitUntil([&] { return player.seen(player.id()).has_value(); }));
+  const Position inward = Towards(player.seen(player.id())->position, {0.0, 0.0, 0.0});
+  player.InputWith([&](fbs::InputCmdBuilder &input) {
+    input.add_move_x(inward.x);
+    input.add_move_y(inward.y);
+  });
+  REQUIRE(WaitUntil([&] { return player.speed() > 4.5; }));
+
+  const Position fired_at = player.seen(player.id())->position;
+  player.FireFrom(0, fired_at, {0.0, 0.0, 1.0});
+  player.FireFrom(kRocketLauncherSlot, fired_at, {0.0, 0.0, 1.0});
+  REQUIRE(WaitUntil([&] { return !player.projectiles().empty(); }));
+  const auto shots = player.shots();
+  REQUIRE(shots.size() == 2);
+  REQUIRE(shots[1].server_tick - shots[0].server_tick >= kLockoutTicks);
+  const Position spawn = player.projectiles().front();
+  // It was held for at least 0.1 s, about half a metre of running.
+  CHECK(std::hypot(spawn.x - fired_at.x, spawn.y - fired_at.y) < 0.15);
+}
+
+TEST_CASE("DamageDirection gives a compass sector and no more") {
+  using afps::combat::DamageDirection;
+  CHECK(DamageDirection(0.0, 0.0, {0.0, -10.0, 1.0}) == 0);
+  CHECK(DamageDirection(0.0, 0.0, {10.0, 0.0, 1.0}) == 2);
+  CHECK(DamageDirection(0.0, 0.0, {0.0, 10.0, 1.0}) == 4);
+  CHECK(DamageDirection(0.0, 0.0, {-10.0, 0.0, 1.0}) == 6);
+  CHECK(DamageDirection(5.0, 5.0, {6.0, 4.0, 1.0}) == 1);
+  CHECK(DamageDirection(0.0, 0.0, {3.0, -10.0, 1.0}) == DamageDirection(0.0, 0.0, {-3.0, -10.0, 9.0}));
+  CHECK(DamageDirection(1.0, 1.0, {1.1, 1.0, 0.0}) == kDamageDirectionUnknown);
 }

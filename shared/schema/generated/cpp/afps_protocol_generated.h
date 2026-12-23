@@ -68,6 +68,14 @@ struct PickupTakenFx;
 struct PickupTakenFxBuilder;
 struct PickupTakenFxT;
 
+struct DamageTakenFx;
+struct DamageTakenFxBuilder;
+struct DamageTakenFxT;
+
+struct AbilityUsedFx;
+struct AbilityUsedFxBuilder;
+struct AbilityUsedFxT;
+
 struct ClientHello;
 struct ClientHelloBuilder;
 struct ClientHelloT;
@@ -107,6 +115,10 @@ struct StateSnapshotDeltaT;
 struct PlayerProfile;
 struct PlayerProfileBuilder;
 struct PlayerProfileT;
+
+struct PlayerLeft;
+struct PlayerLeftBuilder;
+struct PlayerLeftT;
 
 struct GameEvent;
 struct GameEventBuilder;
@@ -171,11 +183,12 @@ enum class MessageType : uint16_t {
   Disconnect = 13,
   FireWeaponRequest = 14,
   SetLoadoutRequest = 15,
+  PlayerLeft = 16,
   MIN = ClientHello,
-  MAX = SetLoadoutRequest
+  MAX = PlayerLeft
 };
 
-inline const MessageType (&EnumValuesMessageType())[15] {
+inline const MessageType (&EnumValuesMessageType())[16] {
   static const MessageType values[] = {
     MessageType::ClientHello,
     MessageType::ServerHello,
@@ -191,13 +204,14 @@ inline const MessageType (&EnumValuesMessageType())[15] {
     MessageType::Error,
     MessageType::Disconnect,
     MessageType::FireWeaponRequest,
-    MessageType::SetLoadoutRequest
+    MessageType::SetLoadoutRequest,
+    MessageType::PlayerLeft
   };
   return values;
 }
 
 inline const char * const *EnumNamesMessageType() {
-  static const char * const names[16] = {
+  static const char * const names[17] = {
     "ClientHello",
     "ServerHello",
     "JoinRequest",
@@ -213,13 +227,14 @@ inline const char * const *EnumNamesMessageType() {
     "Disconnect",
     "FireWeaponRequest",
     "SetLoadoutRequest",
+    "PlayerLeft",
     nullptr
   };
   return names;
 }
 
 inline const char *EnumNameMessageType(MessageType e) {
-  if (::flatbuffers::IsOutRange(e, MessageType::ClientHello, MessageType::SetLoadoutRequest)) return "";
+  if (::flatbuffers::IsOutRange(e, MessageType::ClientHello, MessageType::PlayerLeft)) return "";
   const size_t index = static_cast<size_t>(e) - static_cast<size_t>(MessageType::ClientHello);
   return EnumNamesMessageType()[index];
 }
@@ -362,6 +377,39 @@ inline const char *EnumNameKillCause(KillCause e) {
   return EnumNamesKillCause()[index];
 }
 
+enum class AbilityKind : uint8_t {
+  None = 0,
+  Dash = 1,
+  Shockwave = 2,
+  MIN = None,
+  MAX = Shockwave
+};
+
+inline const AbilityKind (&EnumValuesAbilityKind())[3] {
+  static const AbilityKind values[] = {
+    AbilityKind::None,
+    AbilityKind::Dash,
+    AbilityKind::Shockwave
+  };
+  return values;
+}
+
+inline const char * const *EnumNamesAbilityKind() {
+  static const char * const names[4] = {
+    "None",
+    "Dash",
+    "Shockwave",
+    nullptr
+  };
+  return names;
+}
+
+inline const char *EnumNameAbilityKind(AbilityKind e) {
+  if (::flatbuffers::IsOutRange(e, AbilityKind::None, AbilityKind::Shockwave)) return "";
+  const size_t index = static_cast<size_t>(e);
+  return EnumNamesAbilityKind()[index];
+}
+
 enum class FxEvent : uint8_t {
   NONE = 0,
   ShotFiredFx = 1,
@@ -377,11 +425,13 @@ enum class FxEvent : uint8_t {
   ProjectileRemoveFx = 11,
   PickupSpawnedFx = 12,
   PickupTakenFx = 13,
+  DamageTakenFx = 14,
+  AbilityUsedFx = 15,
   MIN = NONE,
-  MAX = PickupTakenFx
+  MAX = AbilityUsedFx
 };
 
-inline const FxEvent (&EnumValuesFxEvent())[14] {
+inline const FxEvent (&EnumValuesFxEvent())[16] {
   static const FxEvent values[] = {
     FxEvent::NONE,
     FxEvent::ShotFiredFx,
@@ -396,13 +446,15 @@ inline const FxEvent (&EnumValuesFxEvent())[14] {
     FxEvent::ProjectileImpactFx,
     FxEvent::ProjectileRemoveFx,
     FxEvent::PickupSpawnedFx,
-    FxEvent::PickupTakenFx
+    FxEvent::PickupTakenFx,
+    FxEvent::DamageTakenFx,
+    FxEvent::AbilityUsedFx
   };
   return values;
 }
 
 inline const char * const *EnumNamesFxEvent() {
-  static const char * const names[15] = {
+  static const char * const names[17] = {
     "NONE",
     "ShotFiredFx",
     "ShotTraceFx",
@@ -417,13 +469,15 @@ inline const char * const *EnumNamesFxEvent() {
     "ProjectileRemoveFx",
     "PickupSpawnedFx",
     "PickupTakenFx",
+    "DamageTakenFx",
+    "AbilityUsedFx",
     nullptr
   };
   return names;
 }
 
 inline const char *EnumNameFxEvent(FxEvent e) {
-  if (::flatbuffers::IsOutRange(e, FxEvent::NONE, FxEvent::PickupTakenFx)) return "";
+  if (::flatbuffers::IsOutRange(e, FxEvent::NONE, FxEvent::AbilityUsedFx)) return "";
   const size_t index = static_cast<size_t>(e);
   return EnumNamesFxEvent()[index];
 }
@@ -484,6 +538,14 @@ template<> struct FxEventTraits<afps::protocol::PickupTakenFx> {
   static const FxEvent enum_value = FxEvent::PickupTakenFx;
 };
 
+template<> struct FxEventTraits<afps::protocol::DamageTakenFx> {
+  static const FxEvent enum_value = FxEvent::DamageTakenFx;
+};
+
+template<> struct FxEventTraits<afps::protocol::AbilityUsedFx> {
+  static const FxEvent enum_value = FxEvent::AbilityUsedFx;
+};
+
 template<typename T> struct FxEventUnionTraits {
   static const FxEvent enum_value = FxEvent::NONE;
 };
@@ -538,6 +600,14 @@ template<> struct FxEventUnionTraits<afps::protocol::PickupSpawnedFxT> {
 
 template<> struct FxEventUnionTraits<afps::protocol::PickupTakenFxT> {
   static const FxEvent enum_value = FxEvent::PickupTakenFx;
+};
+
+template<> struct FxEventUnionTraits<afps::protocol::DamageTakenFxT> {
+  static const FxEvent enum_value = FxEvent::DamageTakenFx;
+};
+
+template<> struct FxEventUnionTraits<afps::protocol::AbilityUsedFxT> {
+  static const FxEvent enum_value = FxEvent::AbilityUsedFx;
 };
 
 struct FxEventUnion {
@@ -674,6 +744,22 @@ struct FxEventUnion {
     return type == FxEvent::PickupTakenFx ?
       reinterpret_cast<const afps::protocol::PickupTakenFxT *>(value) : nullptr;
   }
+  afps::protocol::DamageTakenFxT *AsDamageTakenFx() {
+    return type == FxEvent::DamageTakenFx ?
+      reinterpret_cast<afps::protocol::DamageTakenFxT *>(value) : nullptr;
+  }
+  const afps::protocol::DamageTakenFxT *AsDamageTakenFx() const {
+    return type == FxEvent::DamageTakenFx ?
+      reinterpret_cast<const afps::protocol::DamageTakenFxT *>(value) : nullptr;
+  }
+  afps::protocol::AbilityUsedFxT *AsAbilityUsedFx() {
+    return type == FxEvent::AbilityUsedFx ?
+      reinterpret_cast<afps::protocol::AbilityUsedFxT *>(value) : nullptr;
+  }
+  const afps::protocol::AbilityUsedFxT *AsAbilityUsedFx() const {
+    return type == FxEvent::AbilityUsedFx ?
+      reinterpret_cast<const afps::protocol::AbilityUsedFxT *>(value) : nullptr;
+  }
 };
 
 template <bool B = false>
@@ -687,6 +773,7 @@ struct ShotFiredFxT : public ::flatbuffers::NativeTable {
   uint8_t weapon_slot = 0;
   int32_t shot_seq = 0;
   bool dry_fire = false;
+  int32_t client_shot_seq = -1;
 };
 
 struct ShotFiredFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -696,7 +783,8 @@ struct ShotFiredFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_SHOOTER_ID = 4,
     VT_WEAPON_SLOT = 6,
     VT_SHOT_SEQ = 8,
-    VT_DRY_FIRE = 10
+    VT_DRY_FIRE = 10,
+    VT_CLIENT_SHOT_SEQ = 12
   };
   const ::flatbuffers::String *shooter_id() const {
     return GetPointer<const ::flatbuffers::String *>(VT_SHOOTER_ID);
@@ -710,6 +798,9 @@ struct ShotFiredFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   bool dry_fire() const {
     return GetField<uint8_t>(VT_DRY_FIRE, 0) != 0;
   }
+  int32_t client_shot_seq() const {
+    return GetField<int32_t>(VT_CLIENT_SHOT_SEQ, -1);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -718,6 +809,7 @@ struct ShotFiredFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyField<uint8_t>(verifier, VT_WEAPON_SLOT, 1) &&
            VerifyField<int32_t>(verifier, VT_SHOT_SEQ, 4) &&
            VerifyField<uint8_t>(verifier, VT_DRY_FIRE, 1) &&
+           VerifyField<int32_t>(verifier, VT_CLIENT_SHOT_SEQ, 4) &&
            verifier.EndTable();
   }
   ShotFiredFxT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -741,6 +833,9 @@ struct ShotFiredFxBuilder {
   void add_dry_fire(bool dry_fire) {
     fbb_.AddElement<uint8_t>(ShotFiredFx::VT_DRY_FIRE, static_cast<uint8_t>(dry_fire), 0);
   }
+  void add_client_shot_seq(int32_t client_shot_seq) {
+    fbb_.AddElement<int32_t>(ShotFiredFx::VT_CLIENT_SHOT_SEQ, client_shot_seq, -1);
+  }
   explicit ShotFiredFxBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -757,8 +852,10 @@ inline ::flatbuffers::Offset<ShotFiredFx> CreateShotFiredFx(
     ::flatbuffers::Offset<::flatbuffers::String> shooter_id = 0,
     uint8_t weapon_slot = 0,
     int32_t shot_seq = 0,
-    bool dry_fire = false) {
+    bool dry_fire = false,
+    int32_t client_shot_seq = -1) {
   ShotFiredFxBuilder builder_(_fbb);
+  builder_.add_client_shot_seq(client_shot_seq);
   builder_.add_shot_seq(shot_seq);
   builder_.add_shooter_id(shooter_id);
   builder_.add_dry_fire(dry_fire);
@@ -771,14 +868,16 @@ inline ::flatbuffers::Offset<ShotFiredFx> CreateShotFiredFxDirect(
     const char *shooter_id = nullptr,
     uint8_t weapon_slot = 0,
     int32_t shot_seq = 0,
-    bool dry_fire = false) {
+    bool dry_fire = false,
+    int32_t client_shot_seq = -1) {
   auto shooter_id__ = shooter_id ? _fbb.CreateString(shooter_id) : 0;
   return afps::protocol::CreateShotFiredFx(
       _fbb,
       shooter_id__,
       weapon_slot,
       shot_seq,
-      dry_fire);
+      dry_fire,
+      client_shot_seq);
 }
 
 ::flatbuffers::Offset<ShotFiredFx> CreateShotFiredFx(::flatbuffers::FlatBufferBuilder &_fbb, const ShotFiredFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -1350,6 +1449,7 @@ struct HitConfirmedFxT : public ::flatbuffers::NativeTable {
   std::string target_id{};
   double damage = 0.0;
   bool killed = false;
+  bool shielded = false;
 };
 
 struct HitConfirmedFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -1358,7 +1458,8 @@ struct HitConfirmedFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
     VT_TARGET_ID = 4,
     VT_DAMAGE = 6,
-    VT_KILLED = 8
+    VT_KILLED = 8,
+    VT_SHIELDED = 10
   };
   const ::flatbuffers::String *target_id() const {
     return GetPointer<const ::flatbuffers::String *>(VT_TARGET_ID);
@@ -1369,6 +1470,9 @@ struct HitConfirmedFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   bool killed() const {
     return GetField<uint8_t>(VT_KILLED, 0) != 0;
   }
+  bool shielded() const {
+    return GetField<uint8_t>(VT_SHIELDED, 0) != 0;
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -1376,6 +1480,7 @@ struct HitConfirmedFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyString(target_id()) &&
            VerifyField<double>(verifier, VT_DAMAGE, 8) &&
            VerifyField<uint8_t>(verifier, VT_KILLED, 1) &&
+           VerifyField<uint8_t>(verifier, VT_SHIELDED, 1) &&
            verifier.EndTable();
   }
   HitConfirmedFxT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -1396,6 +1501,9 @@ struct HitConfirmedFxBuilder {
   void add_killed(bool killed) {
     fbb_.AddElement<uint8_t>(HitConfirmedFx::VT_KILLED, static_cast<uint8_t>(killed), 0);
   }
+  void add_shielded(bool shielded) {
+    fbb_.AddElement<uint8_t>(HitConfirmedFx::VT_SHIELDED, static_cast<uint8_t>(shielded), 0);
+  }
   explicit HitConfirmedFxBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -1411,10 +1519,12 @@ inline ::flatbuffers::Offset<HitConfirmedFx> CreateHitConfirmedFx(
     ::flatbuffers::FlatBufferBuilder &_fbb,
     ::flatbuffers::Offset<::flatbuffers::String> target_id = 0,
     double damage = 0.0,
-    bool killed = false) {
+    bool killed = false,
+    bool shielded = false) {
   HitConfirmedFxBuilder builder_(_fbb);
   builder_.add_damage(damage);
   builder_.add_target_id(target_id);
+  builder_.add_shielded(shielded);
   builder_.add_killed(killed);
   return builder_.Finish();
 }
@@ -1423,13 +1533,15 @@ inline ::flatbuffers::Offset<HitConfirmedFx> CreateHitConfirmedFxDirect(
     ::flatbuffers::FlatBufferBuilder &_fbb,
     const char *target_id = nullptr,
     double damage = 0.0,
-    bool killed = false) {
+    bool killed = false,
+    bool shielded = false) {
   auto target_id__ = target_id ? _fbb.CreateString(target_id) : 0;
   return afps::protocol::CreateHitConfirmedFx(
       _fbb,
       target_id__,
       damage,
-      killed);
+      killed,
+      shielded);
 }
 
 ::flatbuffers::Offset<HitConfirmedFx> CreateHitConfirmedFx(::flatbuffers::FlatBufferBuilder &_fbb, const HitConfirmedFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -2158,6 +2270,209 @@ inline ::flatbuffers::Offset<PickupTakenFx> CreatePickupTakenFxDirect(
 }
 
 ::flatbuffers::Offset<PickupTakenFx> CreatePickupTakenFx(::flatbuffers::FlatBufferBuilder &_fbb, const PickupTakenFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
+struct DamageTakenFxT : public ::flatbuffers::NativeTable {
+  typedef DamageTakenFx TableType;
+  double damage = 0.0;
+  uint8_t direction = 255;
+  bool shielded = false;
+};
+
+struct DamageTakenFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef DamageTakenFxT NativeTableType;
+  typedef DamageTakenFxBuilder Builder;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_DAMAGE = 4,
+    VT_DIRECTION = 6,
+    VT_SHIELDED = 8
+  };
+  double damage() const {
+    return GetField<double>(VT_DAMAGE, 0.0);
+  }
+  uint8_t direction() const {
+    return GetField<uint8_t>(VT_DIRECTION, 255);
+  }
+  bool shielded() const {
+    return GetField<uint8_t>(VT_SHIELDED, 0) != 0;
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyField<double>(verifier, VT_DAMAGE, 8) &&
+           VerifyField<uint8_t>(verifier, VT_DIRECTION, 1) &&
+           VerifyField<uint8_t>(verifier, VT_SHIELDED, 1) &&
+           verifier.EndTable();
+  }
+  DamageTakenFxT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(DamageTakenFxT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<DamageTakenFx> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const DamageTakenFxT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct DamageTakenFxBuilder {
+  typedef DamageTakenFx Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_damage(double damage) {
+    fbb_.AddElement<double>(DamageTakenFx::VT_DAMAGE, damage, 0.0);
+  }
+  void add_direction(uint8_t direction) {
+    fbb_.AddElement<uint8_t>(DamageTakenFx::VT_DIRECTION, direction, 255);
+  }
+  void add_shielded(bool shielded) {
+    fbb_.AddElement<uint8_t>(DamageTakenFx::VT_SHIELDED, static_cast<uint8_t>(shielded), 0);
+  }
+  explicit DamageTakenFxBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<DamageTakenFx> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<DamageTakenFx>(end);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<DamageTakenFx> CreateDamageTakenFx(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    double damage = 0.0,
+    uint8_t direction = 255,
+    bool shielded = false) {
+  DamageTakenFxBuilder builder_(_fbb);
+  builder_.add_damage(damage);
+  builder_.add_shielded(shielded);
+  builder_.add_direction(direction);
+  return builder_.Finish();
+}
+
+::flatbuffers::Offset<DamageTakenFx> CreateDamageTakenFx(::flatbuffers::FlatBufferBuilder &_fbb, const DamageTakenFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
+struct AbilityUsedFxT : public ::flatbuffers::NativeTable {
+  typedef AbilityUsedFx TableType;
+  std::string player_id{};
+  afps::protocol::AbilityKind ability = afps::protocol::AbilityKind::None;
+  int16_t pos_x_q = 0;
+  int16_t pos_y_q = 0;
+  int16_t pos_z_q = 0;
+  int16_t dir_yaw_q = 0;
+};
+
+struct AbilityUsedFx FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef AbilityUsedFxT NativeTableType;
+  typedef AbilityUsedFxBuilder Builder;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_PLAYER_ID = 4,
+    VT_ABILITY = 6,
+    VT_POS_X_Q = 8,
+    VT_POS_Y_Q = 10,
+    VT_POS_Z_Q = 12,
+    VT_DIR_YAW_Q = 14
+  };
+  const ::flatbuffers::String *player_id() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_PLAYER_ID);
+  }
+  afps::protocol::AbilityKind ability() const {
+    return static_cast<afps::protocol::AbilityKind>(GetField<uint8_t>(VT_ABILITY, 0));
+  }
+  int16_t pos_x_q() const {
+    return GetField<int16_t>(VT_POS_X_Q, 0);
+  }
+  int16_t pos_y_q() const {
+    return GetField<int16_t>(VT_POS_Y_Q, 0);
+  }
+  int16_t pos_z_q() const {
+    return GetField<int16_t>(VT_POS_Z_Q, 0);
+  }
+  int16_t dir_yaw_q() const {
+    return GetField<int16_t>(VT_DIR_YAW_Q, 0);
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyOffset(verifier, VT_PLAYER_ID) &&
+           verifier.VerifyString(player_id()) &&
+           VerifyField<uint8_t>(verifier, VT_ABILITY, 1) &&
+           VerifyField<int16_t>(verifier, VT_POS_X_Q, 2) &&
+           VerifyField<int16_t>(verifier, VT_POS_Y_Q, 2) &&
+           VerifyField<int16_t>(verifier, VT_POS_Z_Q, 2) &&
+           VerifyField<int16_t>(verifier, VT_DIR_YAW_Q, 2) &&
+           verifier.EndTable();
+  }
+  AbilityUsedFxT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(AbilityUsedFxT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<AbilityUsedFx> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const AbilityUsedFxT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct AbilityUsedFxBuilder {
+  typedef AbilityUsedFx Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_player_id(::flatbuffers::Offset<::flatbuffers::String> player_id) {
+    fbb_.AddOffset(AbilityUsedFx::VT_PLAYER_ID, player_id);
+  }
+  void add_ability(afps::protocol::AbilityKind ability) {
+    fbb_.AddElement<uint8_t>(AbilityUsedFx::VT_ABILITY, static_cast<uint8_t>(ability), 0);
+  }
+  void add_pos_x_q(int16_t pos_x_q) {
+    fbb_.AddElement<int16_t>(AbilityUsedFx::VT_POS_X_Q, pos_x_q, 0);
+  }
+  void add_pos_y_q(int16_t pos_y_q) {
+    fbb_.AddElement<int16_t>(AbilityUsedFx::VT_POS_Y_Q, pos_y_q, 0);
+  }
+  void add_pos_z_q(int16_t pos_z_q) {
+    fbb_.AddElement<int16_t>(AbilityUsedFx::VT_POS_Z_Q, pos_z_q, 0);
+  }
+  void add_dir_yaw_q(int16_t dir_yaw_q) {
+    fbb_.AddElement<int16_t>(AbilityUsedFx::VT_DIR_YAW_Q, dir_yaw_q, 0);
+  }
+  explicit AbilityUsedFxBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<AbilityUsedFx> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<AbilityUsedFx>(end);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<AbilityUsedFx> CreateAbilityUsedFx(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    ::flatbuffers::Offset<::flatbuffers::String> player_id = 0,
+    afps::protocol::AbilityKind ability = afps::protocol::AbilityKind::None,
+    int16_t pos_x_q = 0,
+    int16_t pos_y_q = 0,
+    int16_t pos_z_q = 0,
+    int16_t dir_yaw_q = 0) {
+  AbilityUsedFxBuilder builder_(_fbb);
+  builder_.add_player_id(player_id);
+  builder_.add_dir_yaw_q(dir_yaw_q);
+  builder_.add_pos_z_q(pos_z_q);
+  builder_.add_pos_y_q(pos_y_q);
+  builder_.add_pos_x_q(pos_x_q);
+  builder_.add_ability(ability);
+  return builder_.Finish();
+}
+
+inline ::flatbuffers::Offset<AbilityUsedFx> CreateAbilityUsedFxDirect(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    const char *player_id = nullptr,
+    afps::protocol::AbilityKind ability = afps::protocol::AbilityKind::None,
+    int16_t pos_x_q = 0,
+    int16_t pos_y_q = 0,
+    int16_t pos_z_q = 0,
+    int16_t dir_yaw_q = 0) {
+  auto player_id__ = player_id ? _fbb.CreateString(player_id) : 0;
+  return afps::protocol::CreateAbilityUsedFx(
+      _fbb,
+      player_id__,
+      ability,
+      pos_x_q,
+      pos_y_q,
+      pos_z_q,
+      dir_yaw_q);
+}
+
+::flatbuffers::Offset<AbilityUsedFx> CreateAbilityUsedFx(::flatbuffers::FlatBufferBuilder &_fbb, const AbilityUsedFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
 
 struct ClientHelloT : public ::flatbuffers::NativeTable {
   typedef ClientHello TableType;
@@ -3556,6 +3871,9 @@ struct StateSnapshotT : public ::flatbuffers::NativeTable {
   uint8_t player_flags = 0;
   uint16_t weapon_heat_q = 0;
   uint32_t loadout_bits = 0;
+  int16_t grapple_x_q = 0;
+  int16_t grapple_y_q = 0;
+  int16_t grapple_z_q = 0;
 };
 
 struct StateSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -3581,7 +3899,10 @@ struct StateSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_VIEW_PITCH_Q = 36,
     VT_PLAYER_FLAGS = 38,
     VT_WEAPON_HEAT_Q = 40,
-    VT_LOADOUT_BITS = 42
+    VT_LOADOUT_BITS = 42,
+    VT_GRAPPLE_X_Q = 44,
+    VT_GRAPPLE_Y_Q = 46,
+    VT_GRAPPLE_Z_Q = 48
   };
   int32_t server_tick() const {
     return GetField<int32_t>(VT_SERVER_TICK, 0);
@@ -3643,6 +3964,15 @@ struct StateSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint32_t loadout_bits() const {
     return GetField<uint32_t>(VT_LOADOUT_BITS, 0);
   }
+  int16_t grapple_x_q() const {
+    return GetField<int16_t>(VT_GRAPPLE_X_Q, 0);
+  }
+  int16_t grapple_y_q() const {
+    return GetField<int16_t>(VT_GRAPPLE_Y_Q, 0);
+  }
+  int16_t grapple_z_q() const {
+    return GetField<int16_t>(VT_GRAPPLE_Z_Q, 0);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -3667,6 +3997,9 @@ struct StateSnapshot FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyField<uint8_t>(verifier, VT_PLAYER_FLAGS, 1) &&
            VerifyField<uint16_t>(verifier, VT_WEAPON_HEAT_Q, 2) &&
            VerifyField<uint32_t>(verifier, VT_LOADOUT_BITS, 4) &&
+           VerifyField<int16_t>(verifier, VT_GRAPPLE_X_Q, 2) &&
+           VerifyField<int16_t>(verifier, VT_GRAPPLE_Y_Q, 2) &&
+           VerifyField<int16_t>(verifier, VT_GRAPPLE_Z_Q, 2) &&
            verifier.EndTable();
   }
   StateSnapshotT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -3738,6 +4071,15 @@ struct StateSnapshotBuilder {
   void add_loadout_bits(uint32_t loadout_bits) {
     fbb_.AddElement<uint32_t>(StateSnapshot::VT_LOADOUT_BITS, loadout_bits, 0);
   }
+  void add_grapple_x_q(int16_t grapple_x_q) {
+    fbb_.AddElement<int16_t>(StateSnapshot::VT_GRAPPLE_X_Q, grapple_x_q, 0);
+  }
+  void add_grapple_y_q(int16_t grapple_y_q) {
+    fbb_.AddElement<int16_t>(StateSnapshot::VT_GRAPPLE_Y_Q, grapple_y_q, 0);
+  }
+  void add_grapple_z_q(int16_t grapple_z_q) {
+    fbb_.AddElement<int16_t>(StateSnapshot::VT_GRAPPLE_Z_Q, grapple_z_q, 0);
+  }
   explicit StateSnapshotBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -3770,7 +4112,10 @@ inline ::flatbuffers::Offset<StateSnapshot> CreateStateSnapshot(
     int16_t view_pitch_q = 0,
     uint8_t player_flags = 0,
     uint16_t weapon_heat_q = 0,
-    uint32_t loadout_bits = 0) {
+    uint32_t loadout_bits = 0,
+    int16_t grapple_x_q = 0,
+    int16_t grapple_y_q = 0,
+    int16_t grapple_z_q = 0) {
   StateSnapshotBuilder builder_(_fbb);
   builder_.add_health(health);
   builder_.add_dash_cooldown(dash_cooldown);
@@ -3788,6 +4133,9 @@ inline ::flatbuffers::Offset<StateSnapshot> CreateStateSnapshot(
   builder_.add_client_id(client_id);
   builder_.add_last_processed_input_seq(last_processed_input_seq);
   builder_.add_server_tick(server_tick);
+  builder_.add_grapple_z_q(grapple_z_q);
+  builder_.add_grapple_y_q(grapple_y_q);
+  builder_.add_grapple_x_q(grapple_x_q);
   builder_.add_weapon_heat_q(weapon_heat_q);
   builder_.add_view_pitch_q(view_pitch_q);
   builder_.add_view_yaw_q(view_yaw_q);
@@ -3816,7 +4164,10 @@ inline ::flatbuffers::Offset<StateSnapshot> CreateStateSnapshotDirect(
     int16_t view_pitch_q = 0,
     uint8_t player_flags = 0,
     uint16_t weapon_heat_q = 0,
-    uint32_t loadout_bits = 0) {
+    uint32_t loadout_bits = 0,
+    int16_t grapple_x_q = 0,
+    int16_t grapple_y_q = 0,
+    int16_t grapple_z_q = 0) {
   auto client_id__ = client_id ? _fbb.CreateString(client_id) : 0;
   return afps::protocol::CreateStateSnapshot(
       _fbb,
@@ -3839,7 +4190,10 @@ inline ::flatbuffers::Offset<StateSnapshot> CreateStateSnapshotDirect(
       view_pitch_q,
       player_flags,
       weapon_heat_q,
-      loadout_bits);
+      loadout_bits,
+      grapple_x_q,
+      grapple_y_q,
+      grapple_z_q);
 }
 
 ::flatbuffers::Offset<StateSnapshot> CreateStateSnapshot(::flatbuffers::FlatBufferBuilder &_fbb, const StateSnapshotT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -3868,6 +4222,9 @@ struct StateSnapshotDeltaT : public ::flatbuffers::NativeTable {
   uint8_t player_flags = 0;
   uint16_t weapon_heat_q = 0;
   uint32_t loadout_bits = 0;
+  int16_t grapple_x_q = 0;
+  int16_t grapple_y_q = 0;
+  int16_t grapple_z_q = 0;
 };
 
 struct StateSnapshotDelta FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -3895,7 +4252,10 @@ struct StateSnapshotDelta FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table
     VT_VIEW_PITCH_Q = 40,
     VT_PLAYER_FLAGS = 42,
     VT_WEAPON_HEAT_Q = 44,
-    VT_LOADOUT_BITS = 46
+    VT_LOADOUT_BITS = 46,
+    VT_GRAPPLE_X_Q = 48,
+    VT_GRAPPLE_Y_Q = 50,
+    VT_GRAPPLE_Z_Q = 52
   };
   int32_t server_tick() const {
     return GetField<int32_t>(VT_SERVER_TICK, 0);
@@ -3963,6 +4323,15 @@ struct StateSnapshotDelta FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table
   uint32_t loadout_bits() const {
     return GetField<uint32_t>(VT_LOADOUT_BITS, 0);
   }
+  int16_t grapple_x_q() const {
+    return GetField<int16_t>(VT_GRAPPLE_X_Q, 0);
+  }
+  int16_t grapple_y_q() const {
+    return GetField<int16_t>(VT_GRAPPLE_Y_Q, 0);
+  }
+  int16_t grapple_z_q() const {
+    return GetField<int16_t>(VT_GRAPPLE_Z_Q, 0);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -3989,6 +4358,9 @@ struct StateSnapshotDelta FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table
            VerifyField<uint8_t>(verifier, VT_PLAYER_FLAGS, 1) &&
            VerifyField<uint16_t>(verifier, VT_WEAPON_HEAT_Q, 2) &&
            VerifyField<uint32_t>(verifier, VT_LOADOUT_BITS, 4) &&
+           VerifyField<int16_t>(verifier, VT_GRAPPLE_X_Q, 2) &&
+           VerifyField<int16_t>(verifier, VT_GRAPPLE_Y_Q, 2) &&
+           VerifyField<int16_t>(verifier, VT_GRAPPLE_Z_Q, 2) &&
            verifier.EndTable();
   }
   StateSnapshotDeltaT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -4066,6 +4438,15 @@ struct StateSnapshotDeltaBuilder {
   void add_loadout_bits(uint32_t loadout_bits) {
     fbb_.AddElement<uint32_t>(StateSnapshotDelta::VT_LOADOUT_BITS, loadout_bits, 0);
   }
+  void add_grapple_x_q(int16_t grapple_x_q) {
+    fbb_.AddElement<int16_t>(StateSnapshotDelta::VT_GRAPPLE_X_Q, grapple_x_q, 0);
+  }
+  void add_grapple_y_q(int16_t grapple_y_q) {
+    fbb_.AddElement<int16_t>(StateSnapshotDelta::VT_GRAPPLE_Y_Q, grapple_y_q, 0);
+  }
+  void add_grapple_z_q(int16_t grapple_z_q) {
+    fbb_.AddElement<int16_t>(StateSnapshotDelta::VT_GRAPPLE_Z_Q, grapple_z_q, 0);
+  }
   explicit StateSnapshotDeltaBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -4100,7 +4481,10 @@ inline ::flatbuffers::Offset<StateSnapshotDelta> CreateStateSnapshotDelta(
     int16_t view_pitch_q = 0,
     uint8_t player_flags = 0,
     uint16_t weapon_heat_q = 0,
-    uint32_t loadout_bits = 0) {
+    uint32_t loadout_bits = 0,
+    int16_t grapple_x_q = 0,
+    int16_t grapple_y_q = 0,
+    int16_t grapple_z_q = 0) {
   StateSnapshotDeltaBuilder builder_(_fbb);
   builder_.add_health(health);
   builder_.add_dash_cooldown(dash_cooldown);
@@ -4120,6 +4504,9 @@ inline ::flatbuffers::Offset<StateSnapshotDelta> CreateStateSnapshotDelta(
   builder_.add_last_processed_input_seq(last_processed_input_seq);
   builder_.add_base_tick(base_tick);
   builder_.add_server_tick(server_tick);
+  builder_.add_grapple_z_q(grapple_z_q);
+  builder_.add_grapple_y_q(grapple_y_q);
+  builder_.add_grapple_x_q(grapple_x_q);
   builder_.add_weapon_heat_q(weapon_heat_q);
   builder_.add_view_pitch_q(view_pitch_q);
   builder_.add_view_yaw_q(view_yaw_q);
@@ -4150,7 +4537,10 @@ inline ::flatbuffers::Offset<StateSnapshotDelta> CreateStateSnapshotDeltaDirect(
     int16_t view_pitch_q = 0,
     uint8_t player_flags = 0,
     uint16_t weapon_heat_q = 0,
-    uint32_t loadout_bits = 0) {
+    uint32_t loadout_bits = 0,
+    int16_t grapple_x_q = 0,
+    int16_t grapple_y_q = 0,
+    int16_t grapple_z_q = 0) {
   auto client_id__ = client_id ? _fbb.CreateString(client_id) : 0;
   return afps::protocol::CreateStateSnapshotDelta(
       _fbb,
@@ -4175,7 +4565,10 @@ inline ::flatbuffers::Offset<StateSnapshotDelta> CreateStateSnapshotDeltaDirect(
       view_pitch_q,
       player_flags,
       weapon_heat_q,
-      loadout_bits);
+      loadout_bits,
+      grapple_x_q,
+      grapple_y_q,
+      grapple_z_q);
 }
 
 ::flatbuffers::Offset<StateSnapshotDelta> CreateStateSnapshotDelta(::flatbuffers::FlatBufferBuilder &_fbb, const StateSnapshotDeltaT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -4272,6 +4665,69 @@ inline ::flatbuffers::Offset<PlayerProfile> CreatePlayerProfileDirect(
 }
 
 ::flatbuffers::Offset<PlayerProfile> CreatePlayerProfile(::flatbuffers::FlatBufferBuilder &_fbb, const PlayerProfileT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
+struct PlayerLeftT : public ::flatbuffers::NativeTable {
+  typedef PlayerLeft TableType;
+  std::string client_id{};
+};
+
+struct PlayerLeft FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef PlayerLeftT NativeTableType;
+  typedef PlayerLeftBuilder Builder;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_CLIENT_ID = 4
+  };
+  const ::flatbuffers::String *client_id() const {
+    return GetPointer<const ::flatbuffers::String *>(VT_CLIENT_ID);
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyOffset(verifier, VT_CLIENT_ID) &&
+           verifier.VerifyString(client_id()) &&
+           verifier.EndTable();
+  }
+  PlayerLeftT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(PlayerLeftT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<PlayerLeft> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const PlayerLeftT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct PlayerLeftBuilder {
+  typedef PlayerLeft Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_client_id(::flatbuffers::Offset<::flatbuffers::String> client_id) {
+    fbb_.AddOffset(PlayerLeft::VT_CLIENT_ID, client_id);
+  }
+  explicit PlayerLeftBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<PlayerLeft> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<PlayerLeft>(end);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<PlayerLeft> CreatePlayerLeft(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    ::flatbuffers::Offset<::flatbuffers::String> client_id = 0) {
+  PlayerLeftBuilder builder_(_fbb);
+  builder_.add_client_id(client_id);
+  return builder_.Finish();
+}
+
+inline ::flatbuffers::Offset<PlayerLeft> CreatePlayerLeftDirect(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    const char *client_id = nullptr) {
+  auto client_id__ = client_id ? _fbb.CreateString(client_id) : 0;
+  return afps::protocol::CreatePlayerLeft(
+      _fbb,
+      client_id__);
+}
+
+::flatbuffers::Offset<PlayerLeft> CreatePlayerLeft(::flatbuffers::FlatBufferBuilder &_fbb, const PlayerLeftT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
 
 struct GameEventT : public ::flatbuffers::NativeTable {
   typedef GameEvent TableType;
@@ -4639,6 +5095,7 @@ inline void ShotFiredFx::UnPackTo(ShotFiredFxT *_o, const ::flatbuffers::resolve
   { auto _e = weapon_slot(); _o->weapon_slot = _e; }
   { auto _e = shot_seq(); _o->shot_seq = _e; }
   { auto _e = dry_fire(); _o->dry_fire = _e; }
+  { auto _e = client_shot_seq(); _o->client_shot_seq = _e; }
 }
 
 inline ::flatbuffers::Offset<ShotFiredFx> CreateShotFiredFx(::flatbuffers::FlatBufferBuilder &_fbb, const ShotFiredFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -4653,12 +5110,14 @@ inline ::flatbuffers::Offset<ShotFiredFx> ShotFiredFx::Pack(::flatbuffers::FlatB
   auto _weapon_slot = _o->weapon_slot;
   auto _shot_seq = _o->shot_seq;
   auto _dry_fire = _o->dry_fire;
+  auto _client_shot_seq = _o->client_shot_seq;
   return afps::protocol::CreateShotFiredFx(
       _fbb,
       _shooter_id,
       _weapon_slot,
       _shot_seq,
-      _dry_fire);
+      _dry_fire,
+      _client_shot_seq);
 }
 
 inline ShotTraceFxT *ShotTraceFx::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
@@ -4860,6 +5319,7 @@ inline void HitConfirmedFx::UnPackTo(HitConfirmedFxT *_o, const ::flatbuffers::r
   { auto _e = target_id(); if (_e) _o->target_id = _e->str(); }
   { auto _e = damage(); _o->damage = _e; }
   { auto _e = killed(); _o->killed = _e; }
+  { auto _e = shielded(); _o->shielded = _e; }
 }
 
 inline ::flatbuffers::Offset<HitConfirmedFx> CreateHitConfirmedFx(::flatbuffers::FlatBufferBuilder &_fbb, const HitConfirmedFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -4873,11 +5333,13 @@ inline ::flatbuffers::Offset<HitConfirmedFx> HitConfirmedFx::Pack(::flatbuffers:
   auto _target_id = _o->target_id.empty() ? 0 : _fbb.CreateString(_o->target_id);
   auto _damage = _o->damage;
   auto _killed = _o->killed;
+  auto _shielded = _o->shielded;
   return afps::protocol::CreateHitConfirmedFx(
       _fbb,
       _target_id,
       _damage,
-      _killed);
+      _killed,
+      _shielded);
 }
 
 inline KillFeedFxT *KillFeedFx::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
@@ -5121,6 +5583,79 @@ inline ::flatbuffers::Offset<PickupTakenFx> PickupTakenFx::Pack(::flatbuffers::F
       _pickup_id,
       _taker_id,
       _server_tick);
+}
+
+inline DamageTakenFxT *DamageTakenFx::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<DamageTakenFxT>(new DamageTakenFxT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void DamageTakenFx::UnPackTo(DamageTakenFxT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = damage(); _o->damage = _e; }
+  { auto _e = direction(); _o->direction = _e; }
+  { auto _e = shielded(); _o->shielded = _e; }
+}
+
+inline ::flatbuffers::Offset<DamageTakenFx> CreateDamageTakenFx(::flatbuffers::FlatBufferBuilder &_fbb, const DamageTakenFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return DamageTakenFx::Pack(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<DamageTakenFx> DamageTakenFx::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const DamageTakenFxT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const DamageTakenFxT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _damage = _o->damage;
+  auto _direction = _o->direction;
+  auto _shielded = _o->shielded;
+  return afps::protocol::CreateDamageTakenFx(
+      _fbb,
+      _damage,
+      _direction,
+      _shielded);
+}
+
+inline AbilityUsedFxT *AbilityUsedFx::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<AbilityUsedFxT>(new AbilityUsedFxT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void AbilityUsedFx::UnPackTo(AbilityUsedFxT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = player_id(); if (_e) _o->player_id = _e->str(); }
+  { auto _e = ability(); _o->ability = _e; }
+  { auto _e = pos_x_q(); _o->pos_x_q = _e; }
+  { auto _e = pos_y_q(); _o->pos_y_q = _e; }
+  { auto _e = pos_z_q(); _o->pos_z_q = _e; }
+  { auto _e = dir_yaw_q(); _o->dir_yaw_q = _e; }
+}
+
+inline ::flatbuffers::Offset<AbilityUsedFx> CreateAbilityUsedFx(::flatbuffers::FlatBufferBuilder &_fbb, const AbilityUsedFxT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return AbilityUsedFx::Pack(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<AbilityUsedFx> AbilityUsedFx::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const AbilityUsedFxT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const AbilityUsedFxT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _player_id = _o->player_id.empty() ? 0 : _fbb.CreateString(_o->player_id);
+  auto _ability = _o->ability;
+  auto _pos_x_q = _o->pos_x_q;
+  auto _pos_y_q = _o->pos_y_q;
+  auto _pos_z_q = _o->pos_z_q;
+  auto _dir_yaw_q = _o->dir_yaw_q;
+  return afps::protocol::CreateAbilityUsedFx(
+      _fbb,
+      _player_id,
+      _ability,
+      _pos_x_q,
+      _pos_y_q,
+      _pos_z_q,
+      _dir_yaw_q);
 }
 
 inline ClientHelloT *ClientHello::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
@@ -5637,6 +6172,9 @@ inline void StateSnapshot::UnPackTo(StateSnapshotT *_o, const ::flatbuffers::res
   { auto _e = player_flags(); _o->player_flags = _e; }
   { auto _e = weapon_heat_q(); _o->weapon_heat_q = _e; }
   { auto _e = loadout_bits(); _o->loadout_bits = _e; }
+  { auto _e = grapple_x_q(); _o->grapple_x_q = _e; }
+  { auto _e = grapple_y_q(); _o->grapple_y_q = _e; }
+  { auto _e = grapple_z_q(); _o->grapple_z_q = _e; }
 }
 
 inline ::flatbuffers::Offset<StateSnapshot> CreateStateSnapshot(::flatbuffers::FlatBufferBuilder &_fbb, const StateSnapshotT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -5667,6 +6205,9 @@ inline ::flatbuffers::Offset<StateSnapshot> StateSnapshot::Pack(::flatbuffers::F
   auto _player_flags = _o->player_flags;
   auto _weapon_heat_q = _o->weapon_heat_q;
   auto _loadout_bits = _o->loadout_bits;
+  auto _grapple_x_q = _o->grapple_x_q;
+  auto _grapple_y_q = _o->grapple_y_q;
+  auto _grapple_z_q = _o->grapple_z_q;
   return afps::protocol::CreateStateSnapshot(
       _fbb,
       _server_tick,
@@ -5688,7 +6229,10 @@ inline ::flatbuffers::Offset<StateSnapshot> StateSnapshot::Pack(::flatbuffers::F
       _view_pitch_q,
       _player_flags,
       _weapon_heat_q,
-      _loadout_bits);
+      _loadout_bits,
+      _grapple_x_q,
+      _grapple_y_q,
+      _grapple_z_q);
 }
 
 inline StateSnapshotDeltaT *StateSnapshotDelta::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
@@ -5722,6 +6266,9 @@ inline void StateSnapshotDelta::UnPackTo(StateSnapshotDeltaT *_o, const ::flatbu
   { auto _e = player_flags(); _o->player_flags = _e; }
   { auto _e = weapon_heat_q(); _o->weapon_heat_q = _e; }
   { auto _e = loadout_bits(); _o->loadout_bits = _e; }
+  { auto _e = grapple_x_q(); _o->grapple_x_q = _e; }
+  { auto _e = grapple_y_q(); _o->grapple_y_q = _e; }
+  { auto _e = grapple_z_q(); _o->grapple_z_q = _e; }
 }
 
 inline ::flatbuffers::Offset<StateSnapshotDelta> CreateStateSnapshotDelta(::flatbuffers::FlatBufferBuilder &_fbb, const StateSnapshotDeltaT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -5754,6 +6301,9 @@ inline ::flatbuffers::Offset<StateSnapshotDelta> StateSnapshotDelta::Pack(::flat
   auto _player_flags = _o->player_flags;
   auto _weapon_heat_q = _o->weapon_heat_q;
   auto _loadout_bits = _o->loadout_bits;
+  auto _grapple_x_q = _o->grapple_x_q;
+  auto _grapple_y_q = _o->grapple_y_q;
+  auto _grapple_z_q = _o->grapple_z_q;
   return afps::protocol::CreateStateSnapshotDelta(
       _fbb,
       _server_tick,
@@ -5777,7 +6327,10 @@ inline ::flatbuffers::Offset<StateSnapshotDelta> StateSnapshotDelta::Pack(::flat
       _view_pitch_q,
       _player_flags,
       _weapon_heat_q,
-      _loadout_bits);
+      _loadout_bits,
+      _grapple_x_q,
+      _grapple_y_q,
+      _grapple_z_q);
 }
 
 inline PlayerProfileT *PlayerProfile::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
@@ -5810,6 +6363,32 @@ inline ::flatbuffers::Offset<PlayerProfile> PlayerProfile::Pack(::flatbuffers::F
       _client_id,
       _nickname,
       _character_id);
+}
+
+inline PlayerLeftT *PlayerLeft::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<PlayerLeftT>(new PlayerLeftT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void PlayerLeft::UnPackTo(PlayerLeftT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = client_id(); if (_e) _o->client_id = _e->str(); }
+}
+
+inline ::flatbuffers::Offset<PlayerLeft> CreatePlayerLeft(::flatbuffers::FlatBufferBuilder &_fbb, const PlayerLeftT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return PlayerLeft::Pack(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<PlayerLeft> PlayerLeft::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const PlayerLeftT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const PlayerLeftT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _client_id = _o->client_id.empty() ? 0 : _fbb.CreateString(_o->client_id);
+  return afps::protocol::CreatePlayerLeft(
+      _fbb,
+      _client_id);
 }
 
 inline GameEventT *GameEvent::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
@@ -6012,6 +6591,14 @@ inline bool VerifyFxEvent(::flatbuffers::VerifierTemplate<B> &verifier, const vo
       auto ptr = reinterpret_cast<const afps::protocol::PickupTakenFx *>(obj);
       return verifier.VerifyTable(ptr);
     }
+    case FxEvent::DamageTakenFx: {
+      auto ptr = reinterpret_cast<const afps::protocol::DamageTakenFx *>(obj);
+      return verifier.VerifyTable(ptr);
+    }
+    case FxEvent::AbilityUsedFx: {
+      auto ptr = reinterpret_cast<const afps::protocol::AbilityUsedFx *>(obj);
+      return verifier.VerifyTable(ptr);
+    }
     default: return true;
   }
 }
@@ -6084,6 +6671,14 @@ inline void *FxEventUnion::UnPack(const void *obj, FxEvent type, const ::flatbuf
       auto ptr = reinterpret_cast<const afps::protocol::PickupTakenFx *>(obj);
       return ptr->UnPack(resolver);
     }
+    case FxEvent::DamageTakenFx: {
+      auto ptr = reinterpret_cast<const afps::protocol::DamageTakenFx *>(obj);
+      return ptr->UnPack(resolver);
+    }
+    case FxEvent::AbilityUsedFx: {
+      auto ptr = reinterpret_cast<const afps::protocol::AbilityUsedFx *>(obj);
+      return ptr->UnPack(resolver);
+    }
     default: return nullptr;
   }
 }
@@ -6143,6 +6738,14 @@ inline ::flatbuffers::Offset<void> FxEventUnion::Pack(::flatbuffers::FlatBufferB
       auto ptr = reinterpret_cast<const afps::protocol::PickupTakenFxT *>(value);
       return CreatePickupTakenFx(_fbb, ptr, _rehasher).Union();
     }
+    case FxEvent::DamageTakenFx: {
+      auto ptr = reinterpret_cast<const afps::protocol::DamageTakenFxT *>(value);
+      return CreateDamageTakenFx(_fbb, ptr, _rehasher).Union();
+    }
+    case FxEvent::AbilityUsedFx: {
+      auto ptr = reinterpret_cast<const afps::protocol::AbilityUsedFxT *>(value);
+      return CreateAbilityUsedFx(_fbb, ptr, _rehasher).Union();
+    }
     default: return 0;
   }
 }
@@ -6199,6 +6802,14 @@ inline FxEventUnion::FxEventUnion(const FxEventUnion &u) : type(u.type), value(n
     }
     case FxEvent::PickupTakenFx: {
       value = new afps::protocol::PickupTakenFxT(*reinterpret_cast<afps::protocol::PickupTakenFxT *>(u.value));
+      break;
+    }
+    case FxEvent::DamageTakenFx: {
+      value = new afps::protocol::DamageTakenFxT(*reinterpret_cast<afps::protocol::DamageTakenFxT *>(u.value));
+      break;
+    }
+    case FxEvent::AbilityUsedFx: {
+      value = new afps::protocol::AbilityUsedFxT(*reinterpret_cast<afps::protocol::AbilityUsedFxT *>(u.value));
       break;
     }
     default:
@@ -6270,6 +6881,16 @@ inline void FxEventUnion::Reset() {
     }
     case FxEvent::PickupTakenFx: {
       auto ptr = reinterpret_cast<afps::protocol::PickupTakenFxT *>(value);
+      delete ptr;
+      break;
+    }
+    case FxEvent::DamageTakenFx: {
+      auto ptr = reinterpret_cast<afps::protocol::DamageTakenFxT *>(value);
+      delete ptr;
+      break;
+    }
+    case FxEvent::AbilityUsedFx: {
+      auto ptr = reinterpret_cast<afps::protocol::AbilityUsedFxT *>(value);
       delete ptr;
       break;
     }

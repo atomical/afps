@@ -38,6 +38,7 @@ private:
 #include "map_world.h"
 #include "signaling.h"
 #include "sim/sim.h"
+#include "spread.h"
 #include "weapons/weapon_defs.h"
 #include "world_collision_mesh.h"
 
@@ -116,6 +117,7 @@ private:
   std::vector<PickupState> pickups_;
   std::unordered_set<std::string> pickup_sync_sent_;
   int next_projectile_id_ = 1;
+  const afps::spread::Key spread_key_ = afps::spread::RandomKey();
   uint32_t map_seed_ = 0;
   afps::world::MapWorldOptions map_options_{};
   afps::sim::CollisionWorld collision_world_;

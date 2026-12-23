@@ -1,5 +1,8 @@
 import * as flatbuffers from 'flatbuffers';
+import { AbilityKind } from './fbs/afps/protocol/ability-kind';
+import { AbilityUsedFx } from './fbs/afps/protocol/ability-used-fx';
 import { ClientHello } from './fbs/afps/protocol/client-hello';
+import { DamageTakenFx } from './fbs/afps/protocol/damage-taken-fx';
 import { Error as ProtocolError } from './fbs/afps/protocol/error';
 import { FireWeaponRequestT } from './fbs/afps/protocol/fire-weapon-request';
 import { GameEvent as GameEventFbs } from './fbs/afps/protocol/game-event';
@@ -15,6 +18,7 @@ import { Ping } from './fbs/afps/protocol/ping';
 import { PickupKind } from './fbs/afps/protocol/pickup-kind';
 import { PickupSpawnedFx } from './fbs/afps/protocol/pickup-spawned-fx';
 import { PickupTakenFx } from './fbs/afps/protocol/pickup-taken-fx';
+import { PlayerLeft as PlayerLeftFbs } from './fbs/afps/protocol/player-left';
 import { PlayerProfile as PlayerProfileFbs } from './fbs/afps/protocol/player-profile';
 import { Pong } from './fbs/afps/protocol/pong';
 import { ProjectileImpactFx } from './fbs/afps/protocol/projectile-impact-fx';
@@ -32,7 +36,7 @@ import { VentFx } from './fbs/afps/protocol/vent-fx';
 import { MessageType } from './fbs/afps/protocol/message-type';
 import type { InputCmd } from './input_cmd';
 
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 export const SNAPSHOT_MASK_POS_X = 1 << 0;
 export const SNAPSHOT_MASK_POS_Y = 1 << 1;
 export const SNAPSHOT_MASK_POS_Z = 1 << 2;
@@ -50,6 +54,7 @@ export const SNAPSHOT_MASK_VIEW_PITCH_Q = 1 << 13;
 export const SNAPSHOT_MASK_PLAYER_FLAGS = 1 << 14;
 export const SNAPSHOT_MASK_WEAPON_HEAT_Q = 1 << 15;
 export const SNAPSHOT_MASK_LOADOUT_BITS = 1 << 16;
+export const SNAPSHOT_MASK_GRAPPLE = 1 << 17;
 const SNAPSHOT_MASK_ALL =
   SNAPSHOT_MASK_POS_X |
   SNAPSHOT_MASK_POS_Y |
@@ -67,7 +72,8 @@ const SNAPSHOT_MASK_ALL =
   SNAPSHOT_MASK_VIEW_PITCH_Q |
   SNAPSHOT_MASK_PLAYER_FLAGS |
   SNAPSHOT_MASK_WEAPON_HEAT_Q |
-  SNAPSHOT_MASK_LOADOUT_BITS;
+  SNAPSHOT_MASK_LOADOUT_BITS |
+  SNAPSHOT_MASK_GRAPPLE;
 
 const MAGIC = new Uint8Array([0x41, 0x46, 0x50, 0x53]);
 const HEADER_BYTES = 20;
@@ -129,6 +135,10 @@ export interface StateSnapshot {
   playerFlags: number;
   weaponHeatQ: number;
   loadoutBits: number;
+  /** Where the grapple rope is attached, in centimetres; only meaningful while the player flag says grappling. */
+  grappleXQ?: number;
+  grappleYQ?: number;
+  grappleZQ?: number;
   clientId?: string;
   /** Decoded without its keyframe: only the position and other fields that were moving are current. */
   partial?: boolean;
@@ -157,6 +167,9 @@ export interface StateSnapshotDelta {
   playerFlags?: number;
   weaponHeatQ?: number;
   loadoutBits?: number;
+  grappleXQ?: number;
+  grappleYQ?: number;
+  grappleZQ?: number;
   clientId?: string;
 }
 
@@ -214,6 +227,8 @@ export type FxEvent =
       weaponSlot: number;
       shotSeq: number;
       dryFire: boolean;
+      /** The number the shooter's client gave this shot; -1 when unknown. */
+      clientShotSeq?: number;
     }
   | {
       type: 'ShotTraceFx';
@@ -259,6 +274,7 @@ export type FxEvent =
       targetId: string;
       damage: number;
       killed: boolean;
+      shielded?: boolean;
     }
   | {
       type: 'KillFeedFx';
@@ -312,7 +328,26 @@ export type FxEvent =
       pickupId: number;
       takerId?: string;
       serverTick: number;
+    }
+  | {
+      type: 'DamageTakenFx';
+      damage: number;
+      /** World compass sector (see damage_direction.h), or DAMAGE_DIRECTION_UNKNOWN. */
+      direction: number;
+      shielded: boolean;
+    }
+  | {
+      type: 'AbilityUsedFx';
+      playerId: string;
+      ability: AbilityKind;
+      posXQ: number;
+      posYQ: number;
+      posZQ: number;
+      dirYawQ: number;
     };
+
+export const DAMAGE_DIRECTION_UNKNOWN = 255;
+export const DAMAGE_DIRECTION_SECTORS = 8;
 
 export interface GameEventBatch {
   type: 'GameEventBatch';
@@ -328,7 +363,7 @@ const toUint8Array = (data: ArrayBuffer | Uint8Array) =>
   data instanceof Uint8Array ? data : new Uint8Array(data);
 
 const isMessageType = (value: number): value is MessageType =>
-  value >= MessageType.ClientHello && value <= MessageType.SetLoadoutRequest;
+  value >= MessageType.ClientHello && value <= MessageType.PlayerLeft;
 
 export const decodeEnvelope = (data: ArrayBuffer | Uint8Array): DecodedEnvelope | null => {
   const bytes = toUint8Array(data);
@@ -563,6 +598,10 @@ export const parsePlayerProfilePayload = (payload: Uint8Array): PlayerProfile | 
   };
 };
 
+/** Returns the ID of the player who left. */
+export const parsePlayerLeftPayload = (payload: Uint8Array): string | null =>
+  PlayerLeftFbs.getRootAsPlayerLeft(new flatbuffers.ByteBuffer(payload)).clientId() || null;
+
 export const parsePongPayload = (payload: Uint8Array): PongMessage | null => {
   const bb = new flatbuffers.ByteBuffer(payload);
   const message = Pong.getRootAsPong(bb);
@@ -613,7 +652,10 @@ export const parseStateSnapshotPayload = (payload: Uint8Array): StateSnapshot | 
     viewPitchQ: message.viewPitchQ(),
     playerFlags: message.playerFlags(),
     weaponHeatQ: message.weaponHeatQ(),
-    loadoutBits: message.loadoutBits()
+    loadoutBits: message.loadoutBits(),
+    grappleXQ: message.grappleXQ(),
+    grappleYQ: message.grappleYQ(),
+    grappleZQ: message.grappleZQ()
   };
   const clientId = message.clientId();
   if (clientId && clientId.length > 0) {
@@ -663,6 +705,11 @@ export const parseStateSnapshotDeltaPayload = (payload: Uint8Array): StateSnapsh
   if (mask & SNAPSHOT_MASK_PLAYER_FLAGS) snapshot.playerFlags = message.playerFlags();
   if (mask & SNAPSHOT_MASK_WEAPON_HEAT_Q) snapshot.weaponHeatQ = message.weaponHeatQ();
   if (mask & SNAPSHOT_MASK_LOADOUT_BITS) snapshot.loadoutBits = message.loadoutBits();
+  if (mask & SNAPSHOT_MASK_GRAPPLE) {
+    snapshot.grappleXQ = message.grappleXQ();
+    snapshot.grappleYQ = message.grappleYQ();
+    snapshot.grappleZQ = message.grappleZQ();
+  }
 
   const numericValues = [
     snapshot.posX,
@@ -716,7 +763,8 @@ export const parseGameEventPayload = (payload: Uint8Array): GameEventBatch | nul
           shooterId,
           weaponSlot: typed.weaponSlot(),
           shotSeq: typed.shotSeq(),
-          dryFire: typed.dryFire()
+          dryFire: typed.dryFire(),
+          clientShotSeq: typed.clientShotSeq()
         });
         break;
       }
@@ -810,7 +858,8 @@ export const parseGameEventPayload = (payload: Uint8Array): GameEventBatch | nul
           type: 'HitConfirmedFx',
           targetId,
           damage,
-          killed: typed.killed()
+          killed: typed.killed(),
+          shielded: typed.shielded()
         });
         break;
       }
@@ -899,6 +948,37 @@ export const parseGameEventPayload = (payload: Uint8Array): GameEventBatch | nul
           pickupId: typed.pickupId() >>> 0,
           takerId: takerId && takerId.length > 0 ? takerId : undefined,
           serverTick: typed.serverTick()
+        });
+        break;
+      }
+      case FxEventType.DamageTakenFx: {
+        const typed = event as DamageTakenFx;
+        const damage = typed.damage();
+        if (!isFiniteNumber(damage)) {
+          return null;
+        }
+        events.push({
+          type: 'DamageTakenFx',
+          damage,
+          direction: typed.direction(),
+          shielded: typed.shielded()
+        });
+        break;
+      }
+      case FxEventType.AbilityUsedFx: {
+        const typed = event as AbilityUsedFx;
+        const playerId = typed.playerId();
+        if (!playerId) {
+          return null;
+        }
+        events.push({
+          type: 'AbilityUsedFx',
+          playerId,
+          ability: typed.ability(),
+          posXQ: typed.posXQ(),
+          posYQ: typed.posYQ(),
+          posZQ: typed.posZQ(),
+          dirYawQ: typed.dirYawQ()
         });
         break;
       }
@@ -994,4 +1074,4 @@ export const __test = {
   MAGIC
 };
 
-export { MessageType, FxEventType, HitKind, KillCause, SurfaceType, PickupKind };
+export { MessageType, FxEventType, HitKind, KillCause, SurfaceType, PickupKind, AbilityKind };

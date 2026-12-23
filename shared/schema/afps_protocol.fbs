@@ -19,7 +19,8 @@ enum MessageType:ushort {
   Error = 12,
   Disconnect = 13,
   FireWeaponRequest = 14,
-  SetLoadoutRequest = 15
+  SetLoadoutRequest = 15,
+  PlayerLeft = 16
 }
 
 enum HitKind:ubyte {
@@ -48,11 +49,18 @@ enum KillCause:ubyte {
   Shockwave = 3
 }
 
+enum AbilityKind:ubyte {
+  None = 0,
+  Dash = 1,
+  Shockwave = 2
+}
+
 table ShotFiredFx {
   shooter_id:string;
   weapon_slot:ubyte;
   shot_seq:int;
   dry_fire:bool;
+  client_shot_seq:int = -1;
 }
 
 table ShotTraceFx {
@@ -98,6 +106,7 @@ table HitConfirmedFx {
   target_id:string;
   damage:double;
   killed:bool;
+  shielded:bool;
 }
 
 table KillFeedFx {
@@ -153,6 +162,23 @@ table PickupTakenFx {
   server_tick:int;
 }
 
+// Sent only to the player who was hurt. direction is a world compass sector, not a position:
+// 0 faces sim -y and each step turns 45 degrees the way yaw does; 255 means unknown.
+table DamageTakenFx {
+  damage:double;
+  direction:ubyte = 255;
+  shielded:bool;
+}
+
+table AbilityUsedFx {
+  player_id:string;
+  ability:AbilityKind;
+  pos_x_q:short;
+  pos_y_q:short;
+  pos_z_q:short;
+  dir_yaw_q:short;
+}
+
 union FxEvent {
   ShotFiredFx,
   ShotTraceFx,
@@ -166,7 +192,9 @@ union FxEvent {
   ProjectileImpactFx,
   ProjectileRemoveFx,
   PickupSpawnedFx,
-  PickupTakenFx
+  PickupTakenFx,
+  DamageTakenFx,
+  AbilityUsedFx
 }
 
 table ClientHello {
@@ -289,6 +317,9 @@ table StateSnapshot {
   player_flags:ubyte;
   weapon_heat_q:ushort;
   loadout_bits:uint;
+  grapple_x_q:short;
+  grapple_y_q:short;
+  grapple_z_q:short;
 }
 
 table StateSnapshotDelta {
@@ -314,12 +345,19 @@ table StateSnapshotDelta {
   player_flags:ubyte;
   weapon_heat_q:ushort;
   loadout_bits:uint;
+  grapple_x_q:short;
+  grapple_y_q:short;
+  grapple_z_q:short;
 }
 
 table PlayerProfile {
   client_id:string;
   nickname:string;
   character_id:string;
+}
+
+table PlayerLeft {
+  client_id:string;
 }
 
 table GameEvent {

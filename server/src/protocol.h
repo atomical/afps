@@ -6,7 +6,7 @@
 #include <variant>
 #include <vector>
 
-constexpr int kProtocolVersion = 8;
+constexpr int kProtocolVersion = 9;
 constexpr int kServerTickRate = 60;
 constexpr int kSnapshotRate = 20;
 constexpr int kSnapshotKeyframeInterval = 5;
@@ -33,13 +33,15 @@ constexpr int kSnapshotMaskViewPitchQ = 1 << 13;
 constexpr int kSnapshotMaskPlayerFlags = 1 << 14;
 constexpr int kSnapshotMaskWeaponHeatQ = 1 << 15;
 constexpr int kSnapshotMaskLoadoutBits = 1 << 16;
+constexpr int kSnapshotMaskGrapple = 1 << 17;
 constexpr int kSnapshotMaskAll =
     kSnapshotMaskPosX | kSnapshotMaskPosY | kSnapshotMaskPosZ |
     kSnapshotMaskVelX | kSnapshotMaskVelY | kSnapshotMaskVelZ |
     kSnapshotMaskDashCooldown | kSnapshotMaskHealth | kSnapshotMaskKills |
     kSnapshotMaskDeaths | kSnapshotMaskWeaponSlot | kSnapshotMaskAmmoInMag |
     kSnapshotMaskViewYawQ | kSnapshotMaskViewPitchQ | kSnapshotMaskPlayerFlags |
-    kSnapshotMaskWeaponHeatQ | kSnapshotMaskLoadoutBits;
+    kSnapshotMaskWeaponHeatQ | kSnapshotMaskLoadoutBits |
+    kSnapshotMaskGrapple;
 
 struct ClientHello {
   int protocol_version = 0;
@@ -176,6 +178,8 @@ struct ShotFiredFx {
   uint8_t weapon_slot = 0;
   int shot_seq = 0;
   bool dry_fire = false;
+  // The number the shooter's client gave this shot, so it can match it to what it already showed.
+  int client_shot_seq = -1;
 };
 
 struct ShotTraceFx {
@@ -221,6 +225,7 @@ struct HitConfirmedFx {
   std::string target_id;
   double damage = 0.0;
   bool killed = false;
+  bool shielded = false;
 };
 
 struct KillFeedFx {
@@ -277,6 +282,29 @@ struct PickupTakenFx {
   int server_tick = 0;
 };
 
+constexpr uint8_t kDamageDirectionUnknown = 255;
+
+// Tells a player they were hurt and roughly from where. Never names the attacker.
+struct DamageTakenFx {
+  double damage = 0.0;
+  uint8_t direction = kDamageDirectionUnknown;
+  bool shielded = false;
+};
+
+enum class AbilityKind : uint8_t {
+  Dash = 1,
+  Shockwave = 2,
+};
+
+struct AbilityUsedFx {
+  std::string player_id;
+  AbilityKind ability = AbilityKind::Dash;
+  int16_t pos_x_q = 0;
+  int16_t pos_y_q = 0;
+  int16_t pos_z_q = 0;
+  int16_t dir_yaw_q = 0;
+};
+
 using FxEventData = std::variant<ShotFiredFx,
                                  ShotTraceFx,
                                  ReloadFx,
@@ -289,7 +317,9 @@ using FxEventData = std::variant<ShotFiredFx,
                                  ProjectileImpactFx,
                                  ProjectileRemoveFx,
                                  PickupSpawnedFx,
-                                 PickupTakenFx>;
+                                 PickupTakenFx,
+                                 DamageTakenFx,
+                                 AbilityUsedFx>;
 
 struct GameEventBatch {
   int server_tick = 0;
@@ -317,6 +347,10 @@ struct StateSnapshot {
   uint8_t player_flags = 0;
   uint16_t weapon_heat_q = 0;
   uint32_t loadout_bits = 0;
+  // Where the grapple rope is attached; only meaningful with kPlayerFlagGrappling.
+  int16_t grapple_x_q = 0;
+  int16_t grapple_y_q = 0;
+  int16_t grapple_z_q = 0;
 };
 
 struct StateSnapshotDelta {
@@ -342,6 +376,9 @@ struct StateSnapshotDelta {
   uint8_t player_flags = 0;
   uint16_t weapon_heat_q = 0;
   uint32_t loadout_bits = 0;
+  int16_t grapple_x_q = 0;
+  int16_t grapple_y_q = 0;
+  int16_t grapple_z_q = 0;
 };
 
 struct PlayerProfile {
@@ -365,7 +402,8 @@ enum class MessageType : uint16_t {
   Error = 12,
   Disconnect = 13,
   FireWeaponRequest = 14,
-  SetLoadoutRequest = 15
+  SetLoadoutRequest = 15,
+  PlayerLeft = 16
 };
 
 struct MessageHeader {
@@ -404,3 +442,4 @@ std::vector<uint8_t> BuildStateSnapshot(const StateSnapshot &snapshot, uint32_t 
 std::vector<uint8_t> BuildStateSnapshotDelta(const StateSnapshotDelta &delta, uint32_t msg_seq,
                                              uint32_t server_seq_ack);
 std::vector<uint8_t> BuildPlayerProfile(const PlayerProfile &profile, uint32_t msg_seq, uint32_t server_seq_ack);
+std::vector<uint8_t> BuildPlayerLeft(const std::string &client_id, uint32_t msg_seq, uint32_t server_seq_ack);

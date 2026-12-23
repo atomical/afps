@@ -41,8 +41,13 @@ killed():boolean {
   return offset ? !!this.bb!.readInt8(this.bb_pos + offset) : false;
 }
 
+shielded():boolean {
+  const offset = this.bb!.__offset(this.bb_pos, 10);
+  return offset ? !!this.bb!.readInt8(this.bb_pos + offset) : false;
+}
+
 static startHitConfirmedFx(builder:flatbuffers.Builder) {
-  builder.startObject(3);
+  builder.startObject(4);
 }
 
 static addTargetId(builder:flatbuffers.Builder, targetIdOffset:flatbuffers.Offset) {
@@ -57,16 +62,21 @@ static addKilled(builder:flatbuffers.Builder, killed:boolean) {
   builder.addFieldInt8(2, +killed, +false);
 }
 
+static addShielded(builder:flatbuffers.Builder, shielded:boolean) {
+  builder.addFieldInt8(3, +shielded, +false);
+}
+
 static endHitConfirmedFx(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createHitConfirmedFx(builder:flatbuffers.Builder, targetIdOffset:flatbuffers.Offset, damage:number, killed:boolean):flatbuffers.Offset {
+static createHitConfirmedFx(builder:flatbuffers.Builder, targetIdOffset:flatbuffers.Offset, damage:number, killed:boolean, shielded:boolean):flatbuffers.Offset {
   HitConfirmedFx.startHitConfirmedFx(builder);
   HitConfirmedFx.addTargetId(builder, targetIdOffset);
   HitConfirmedFx.addDamage(builder, damage);
   HitConfirmedFx.addKilled(builder, killed);
+  HitConfirmedFx.addShielded(builder, shielded);
   return HitConfirmedFx.endHitConfirmedFx(builder);
 }
 
@@ -74,7 +84,8 @@ unpack(): HitConfirmedFxT {
   return new HitConfirmedFxT(
     this.targetId(),
     this.damage(),
-    this.killed()
+    this.killed(),
+    this.shielded()
   );
 }
 
@@ -83,6 +94,7 @@ unpackTo(_o: HitConfirmedFxT): void {
   _o.targetId = this.targetId();
   _o.damage = this.damage();
   _o.killed = this.killed();
+  _o.shielded = this.shielded();
 }
 }
 
@@ -90,7 +102,8 @@ export class HitConfirmedFxT implements flatbuffers.IGeneratedObject {
 constructor(
   public targetId: string|Uint8Array|null = null,
   public damage: number = 0.0,
-  public killed: boolean = false
+  public killed: boolean = false,
+  public shielded: boolean = false
 ){}
 
 
@@ -100,7 +113,8 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
   return HitConfirmedFx.createHitConfirmedFx(builder,
     targetId,
     this.damage,
-    this.killed
+    this.killed,
+    this.shielded
   );
 }
 }

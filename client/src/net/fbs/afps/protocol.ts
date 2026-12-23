@@ -2,7 +2,10 @@
 
 /* eslint-disable @typescript-eslint/no-unused-vars, @typescript-eslint/no-explicit-any, @typescript-eslint/no-non-null-assertion */
 
+export { AbilityKind } from './protocol/ability-kind.js';
+export { AbilityUsedFx, AbilityUsedFxT } from './protocol/ability-used-fx.js';
 export { ClientHello, ClientHelloT } from './protocol/client-hello.js';
+export { DamageTakenFx, DamageTakenFxT } from './protocol/damage-taken-fx.js';
 export { Disconnect, DisconnectT } from './protocol/disconnect.js';
 export { Error, ErrorT } from './protocol/error.js';
 export { FireWeaponRequest, FireWeaponRequestT } from './protocol/fire-weapon-request.js';
@@ -22,6 +25,7 @@ export { PickupKind } from './protocol/pickup-kind.js';
 export { PickupSpawnedFx, PickupSpawnedFxT } from './protocol/pickup-spawned-fx.js';
 export { PickupTakenFx, PickupTakenFxT } from './protocol/pickup-taken-fx.js';
 export { Ping, PingT } from './protocol/ping.js';
+export { PlayerLeft, PlayerLeftT } from './protocol/player-left.js';
 export { PlayerProfile, PlayerProfileT } from './protocol/player-profile.js';
 export { Pong, PongT } from './protocol/pong.js';
 export { ProjectileImpactFx, ProjectileImpactFxT } from './protocol/projectile-impact-fx.js';

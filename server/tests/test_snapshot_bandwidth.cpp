@@ -31,6 +31,9 @@ TEST_CASE("Snapshot bandwidth stays within budget") {
   snapshot.health = 85.0;
   snapshot.kills = 2;
   snapshot.deaths = 1;
+  snapshot.grapple_x_q = 1000;
+  snapshot.grapple_y_q = -1200;
+  snapshot.grapple_z_q = 600;
 
   StateSnapshotDelta delta;
   delta.server_tick = 121;
@@ -50,6 +53,9 @@ TEST_CASE("Snapshot bandwidth stays within budget") {
   delta.health = 85.0;
   delta.kills = 2;
   delta.deaths = 1;
+  delta.grapple_x_q = 1000;
+  delta.grapple_y_q = -1200;
+  delta.grapple_z_q = 600;
 
   const size_t keyframe_bytes = BuildStateSnapshot(snapshot, 1, 0).size();
   const size_t delta_bytes = BuildStateSnapshotDelta(delta, 2, 0).size();

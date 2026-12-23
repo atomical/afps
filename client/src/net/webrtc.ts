@@ -2,6 +2,7 @@ import {
   buildClientHello as buildClientHelloMessage,
   decodeEnvelope,
   parseGameEventPayload,
+  parsePlayerLeftPayload,
   parsePlayerProfilePayload,
   parsePongPayload,
   parseServerHelloPayload,
@@ -45,6 +46,7 @@ interface WebRtcConnectOptions {
   onPong?: (pong: PongMessage) => void;
   onGameEvent?: (event: GameEventBatch) => void;
   onPlayerProfile?: (profile: PlayerProfile) => void;
+  onPlayerLeft?: (clientId: string) => void;
 }
 
 const RELIABLE_LABEL = 'afps_reliable';
@@ -156,7 +158,8 @@ export const createWebRtcConnector = ({
   onSnapshot,
   onPong,
   onGameEvent,
-  onPlayerProfile
+  onPlayerProfile,
+  onPlayerLeft
 }: WebRtcConnectOptions) => {
   const connect = async (): Promise<WebRtcSession> => {
     const session = await signaling.createSession();
@@ -215,6 +218,13 @@ export const createWebRtcConnector = ({
         const profile = parsePlayerProfilePayload(envelope.payload);
         if (profile) {
           onPlayerProfile?.(profile);
+        }
+        return;
+      }
+      if (envelope.header.msgType === MessageType.PlayerLeft) {
+        const clientId = parsePlayerLeftPayload(envelope.payload);
+        if (clientId) {
+          onPlayerLeft?.(clientId);
         }
         return;
       }

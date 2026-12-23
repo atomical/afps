@@ -26,6 +26,7 @@ export interface NetworkRuntimeConfig {
   onPong?: (pong: PongMessage) => void;
   onGameEvent?: (event: GameEventBatch) => void;
   onPlayerProfile?: (profile: PlayerProfile) => void;
+  onPlayerLeft?: (clientId: string) => void;
 }
 
 interface RuntimeDependencies {
@@ -53,6 +54,7 @@ interface RuntimeDependencies {
     onPong?: (pong: PongMessage) => void;
     onGameEvent?: (event: GameEventBatch) => void;
     onPlayerProfile?: (profile: PlayerProfile) => void;
+    onPlayerLeft?: (clientId: string) => void;
   }) => { connect: () => Promise<WebRtcSession> };
   fetcher?: typeof fetch;
   rtcFactory?: PeerConnectionFactory;
@@ -86,7 +88,8 @@ export const connectIfConfigured = async (
     onSnapshot: config.onSnapshot,
     onPong: config.onPong,
     onGameEvent: config.onGameEvent,
-    onPlayerProfile: config.onPlayerProfile
+    onPlayerProfile: config.onPlayerProfile,
+    onPlayerLeft: config.onPlayerLeft
   });
 
   return connector.connect();

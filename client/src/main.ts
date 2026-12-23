@@ -2883,6 +2883,9 @@ const debugFxLog = (...args: unknown[]) => {
             }
             break;
           }
+          case 'DamageTakenFx':
+          case 'AbilityUsedFx':
+            break;
           default: {
             const exhaustiveCheck: never = event;
             void exhaustiveCheck;

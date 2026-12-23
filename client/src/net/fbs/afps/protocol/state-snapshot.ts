@@ -126,8 +126,23 @@ loadoutBits():number {
   return offset ? this.bb!.readUint32(this.bb_pos + offset) : 0;
 }
 
+grappleXQ():number {
+  const offset = this.bb!.__offset(this.bb_pos, 44);
+  return offset ? this.bb!.readInt16(this.bb_pos + offset) : 0;
+}
+
+grappleYQ():number {
+  const offset = this.bb!.__offset(this.bb_pos, 46);
+  return offset ? this.bb!.readInt16(this.bb_pos + offset) : 0;
+}
+
+grappleZQ():number {
+  const offset = this.bb!.__offset(this.bb_pos, 48);
+  return offset ? this.bb!.readInt16(this.bb_pos + offset) : 0;
+}
+
 static startStateSnapshot(builder:flatbuffers.Builder) {
-  builder.startObject(20);
+  builder.startObject(23);
 }
 
 static addServerTick(builder:flatbuffers.Builder, serverTick:number) {
@@ -210,12 +225,24 @@ static addLoadoutBits(builder:flatbuffers.Builder, loadoutBits:number) {
   builder.addFieldInt32(19, loadoutBits, 0);
 }
 
+static addGrappleXQ(builder:flatbuffers.Builder, grappleXQ:number) {
+  builder.addFieldInt16(20, grappleXQ, 0);
+}
+
+static addGrappleYQ(builder:flatbuffers.Builder, grappleYQ:number) {
+  builder.addFieldInt16(21, grappleYQ, 0);
+}
+
+static addGrappleZQ(builder:flatbuffers.Builder, grappleZQ:number) {
+  builder.addFieldInt16(22, grappleZQ, 0);
+}
+
 static endStateSnapshot(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createStateSnapshot(builder:flatbuffers.Builder, serverTick:number, lastProcessedInputSeq:number, clientIdOffset:flatbuffers.Offset, posX:number, posY:number, posZ:number, velX:number, velY:number, velZ:number, weaponSlot:number, ammoInMag:number, dashCooldown:number, health:number, kills:number, deaths:number, viewYawQ:number, viewPitchQ:number, playerFlags:number, weaponHeatQ:number, loadoutBits:number):flatbuffers.Offset {
+static createStateSnapshot(builder:flatbuffers.Builder, serverTick:number, lastProcessedInputSeq:number, clientIdOffset:flatbuffers.Offset, posX:number, posY:number, posZ:number, velX:number, velY:number, velZ:number, weaponSlot:number, ammoInMag:number, dashCooldown:number, health:number, kills:number, deaths:number, viewYawQ:number, viewPitchQ:number, playerFlags:number, weaponHeatQ:number, loadoutBits:number, grappleXQ:number, grappleYQ:number, grappleZQ:number):flatbuffers.Offset {
   StateSnapshot.startStateSnapshot(builder);
   StateSnapshot.addServerTick(builder, serverTick);
   StateSnapshot.addLastProcessedInputSeq(builder, lastProcessedInputSeq);
@@ -237,6 +264,9 @@ static createStateSnapshot(builder:flatbuffers.Builder, serverTick:number, lastP
   StateSnapshot.addPlayerFlags(builder, playerFlags);
   StateSnapshot.addWeaponHeatQ(builder, weaponHeatQ);
   StateSnapshot.addLoadoutBits(builder, loadoutBits);
+  StateSnapshot.addGrappleXQ(builder, grappleXQ);
+  StateSnapshot.addGrappleYQ(builder, grappleYQ);
+  StateSnapshot.addGrappleZQ(builder, grappleZQ);
   return StateSnapshot.endStateSnapshot(builder);
 }
 
@@ -261,7 +291,10 @@ unpack(): StateSnapshotT {
     this.viewPitchQ(),
     this.playerFlags(),
     this.weaponHeatQ(),
-    this.loadoutBits()
+    this.loadoutBits(),
+    this.grappleXQ(),
+    this.grappleYQ(),
+    this.grappleZQ()
   );
 }
 
@@ -287,6 +320,9 @@ unpackTo(_o: StateSnapshotT): void {
   _o.playerFlags = this.playerFlags();
   _o.weaponHeatQ = this.weaponHeatQ();
   _o.loadoutBits = this.loadoutBits();
+  _o.grappleXQ = this.grappleXQ();
+  _o.grappleYQ = this.grappleYQ();
+  _o.grappleZQ = this.grappleZQ();
 }
 }
 
@@ -311,7 +347,10 @@ constructor(
   public viewPitchQ: number = 0,
   public playerFlags: number = 0,
   public weaponHeatQ: number = 0,
-  public loadoutBits: number = 0
+  public loadoutBits: number = 0,
+  public grappleXQ: number = 0,
+  public grappleYQ: number = 0,
+  public grappleZQ: number = 0
 ){}
 
 
@@ -338,7 +377,10 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
     this.viewPitchQ,
     this.playerFlags,
     this.weaponHeatQ,
-    this.loadoutBits
+    this.loadoutBits,
+    this.grappleXQ,
+    this.grappleYQ,
+    this.grappleZQ
   );
 }
 }
