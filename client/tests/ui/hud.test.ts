@@ -85,9 +85,17 @@ describe('hud overlay', () => {
     hud.triggerHitmarker(true);
     expect(hitmarker?.classList.contains('is-active')).toBe(true);
     expect(hitmarker?.classList.contains('is-kill')).toBe(true);
+    // A kill stays up longer than a hit, and a hit right after it does not cut it short.
     hud.triggerHitmarker(false);
-    vi.advanceTimersByTime(150);
+    vi.advanceTimersByTime(300);
+    expect(hitmarker?.classList.contains('is-kill')).toBe(true);
+    vi.advanceTimersByTime(200);
     expect(hitmarker?.classList.contains('is-active')).toBe(false);
+    hud.triggerHitmarker(false, true);
+    expect(hitmarker?.className).toContain('is-shielded');
+    expect(hitmarker?.className).not.toContain('is-kill');
+    vi.advanceTimersByTime(150);
+    expect(hitmarker?.className).not.toMatch(/is-/);
     hud.triggerHitmarker(true);
 
     hud.dispose();

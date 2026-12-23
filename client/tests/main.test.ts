@@ -261,6 +261,8 @@ vi.mock('../src/weapons/sfx', () => ({
   generateWeaponSfx: vi.fn()
 }));
 
+vi.mock('../src/audio/feedback_sfx', () => ({ generateFeedbackSfx: vi.fn() }));
+
 vi.mock('../src/weapons/casing_pool', () => ({
   createCasingPool: () => casingPoolMock
 }));
@@ -739,7 +741,7 @@ describe('main entry', () => {
     expect(appInstance.ingestSnapshot).toHaveBeenCalledWith(snapshot, expect.any(Number));
     expect(hudMock.setVitals).toHaveBeenCalledWith({ health: 100, ammo: 12 });
     expect(hudMock.setScore).toHaveBeenCalledWith({ kills: 0, deaths: 0 });
-    expect(hudMock.triggerHitmarker).toHaveBeenCalledWith(true);
+    expect(hudMock.triggerHitmarker).toHaveBeenCalledWith(true, undefined);
     expect(appInstance.triggerOutlineFlash).toHaveBeenCalledWith({ killed: true });
     expect(appInstance.spawnProjectileVfx).toHaveBeenCalledWith({
       origin: { x: 1, y: 3, z: 2 },
@@ -2406,6 +2408,7 @@ describe('main entry', () => {
         onSnapshot: (snapshot: Record<string, unknown>) => void;
         onGameEvent: (batch: Record<string, unknown>) => void;
         onPlayerProfile: (profile: Record<string, unknown>) => void;
+        onPlayerLeft: (clientId: string) => void;
       };
       const { onSend } = createInputSenderMock.mock.calls[0]?.[0] as {
         onSend: (cmd: Record<string, unknown>) => void;
@@ -2775,7 +2778,9 @@ describe('main entry', () => {
           events: [
             { type: 'HitConfirmedFx', targetId: 'eve', damage: 1, killed: true },
             { type: 'ShotFiredFx', shooterId: 'eve', weaponSlot: 0, shotSeq: 5, dryFire: false },
-            { type: 'KillFeedFx', killerId: 'conn', victimId: 'eve', cause: 2, weaponSlot: 1 }
+            { type: 'KillFeedFx', killerId: 'conn', victimId: 'eve', cause: 2, weaponSlot: 1 },
+            { type: 'DamageTakenFx', damage: 20, direction: 2, shielded: false },
+            { type: 'AbilityUsedFx', playerId: 'eve', ability: 2, posXQ: 0, posYQ: 0, posZQ: 0, dirYawQ: 0 }
           ]
         });
         // Effects wait until the players they belong to are drawn at that tick.
@@ -2791,6 +2796,7 @@ describe('main entry', () => {
         expect(audioManagerMock.playPositional).not.toHaveBeenCalled();
         expect(hudMock.triggerHitmarker).not.toHaveBeenCalled();
         expect(casingPoolMock.spawn).not.toHaveBeenCalled();
+        expect(document.querySelectorAll('.damage-indicator')).toHaveLength(0);
       });
 
       it('does not turn the player while they watch', async () => {
@@ -3008,6 +3014,200 @@ describe('main entry', () => {
       const remote = appInstance.spawnMuzzleFlashVfx.mock.calls.at(-1)?.[0] as { position: typeof muzzle };
       expect(remote).toMatchObject({ followViewmodel: false });
       expect(remote.position.z).toBeCloseTo(-0.2);
+    });
+
+    describe('combat feedback', () => {
+      let nowMs = 0;
+      let clock: { mockRestore: () => void };
+      beforeEach(() => {
+        nowMs = 1000;
+        clock = vi.spyOn(window.performance, 'now').mockImplementation(() => nowMs);
+        document.querySelectorAll('.damage-feedback').forEach((node) => node.remove());
+      });
+      afterEach(() => clock.mockRestore());
+
+      const connected = async () => {
+        const session = await connectSession();
+        const own = (overrides: Record<string, unknown> = {}) =>
+          session.config.onSnapshot({
+            type: 'StateSnapshot',
+            clientId: 'conn',
+            serverTick: 1,
+            lastProcessedInputSeq: 0,
+            health: 100,
+            ammoInMag: 30,
+            weaponSlot: 0,
+            weaponHeatQ: 0,
+            playerFlags: 0,
+            posX: 0,
+            posY: 0,
+            posZ: 0,
+            kills: 0,
+            ...overrides
+          });
+        own();
+        const reset = () => {
+          for (const mock of [
+            appInstance.spawnMuzzleFlashVfx,
+            appInstance.spawnTracerVfx,
+            appInstance.spawnImpactVfx,
+            appInstance.recordWeaponFired,
+            casingPoolMock.spawn,
+            audioManagerMock.play,
+            audioManagerMock.playPositional
+          ]) {
+            mock.mockClear();
+          }
+        };
+        reset();
+        const events = (...list: Record<string, unknown>[]) => {
+          session.config.onGameEvent({ type: 'GameEventBatch', serverTick: 0, events: list });
+          beforeRenderHook?.(0.016, nowMs);
+        };
+        const shot = (clientShotSeq: number, shotSeq = clientShotSeq, dryFire = false) => [
+          { type: 'ShotFiredFx', shooterId: 'conn', weaponSlot: 0, shotSeq, dryFire, clientShotSeq },
+          {
+            type: 'ShotTraceFx',
+            shooterId: 'conn',
+            weaponSlot: 0,
+            shotSeq,
+            dirOctX: 0,
+            dirOctY: -32767,
+            hitDistQ: 1000,
+            hitKind: 1,
+            surfaceType: 0,
+            normalOctX: 0,
+            normalOctY: 32767,
+            showTracer: true,
+            hitPosXQ: 0,
+            hitPosYQ: -1000,
+            hitPosZQ: 160
+          }
+        ];
+        const fireSounds = () =>
+          audioManagerMock.playPositional.mock.calls.filter(([key]) => String(key).includes(':fire')).length;
+        let inputSeq = 10;
+        const pull = (slot = 0) => {
+          session.sendCmd({ inputSeq: (inputSeq += 30), fire: false, weaponSlot: slot });
+          nowMs += 200;
+          session.sendCmd({ inputSeq: (inputSeq += 30), fire: true, weaponSlot: slot });
+        };
+        return { ...session, own, reset, events, shot, fireSounds, pull };
+      };
+
+      it('shows our own shot at once and not again when the server reports it', async () => {
+        const t = await connected();
+        for (let i = 1; i <= 3; i += 1) {
+          t.pull();
+        }
+        expect(t.shotsSent()).toBeGreaterThanOrEqual(3);
+        expect(appInstance.spawnMuzzleFlashVfx).toHaveBeenCalledTimes(3);
+        expect(casingPoolMock.spawn).toHaveBeenCalledTimes(3);
+        expect(t.fireSounds()).toBe(3);
+        expect(appInstance.recordWeaponFired).toHaveBeenCalledTimes(3);
+        // The third shot of the automatic rifle carries the tracer, from the gun to straight ahead.
+        expect(appInstance.spawnTracerVfx).toHaveBeenCalledTimes(1);
+        expect(appInstance.spawnTracerVfx.mock.calls[0]![0]).toMatchObject({ origin: { x: 0.4, y: 1.3, z: -1 } });
+        expect(appInstance.spawnImpactVfx).not.toHaveBeenCalled();
+
+        t.reset();
+        t.events(...t.shot(1), ...t.shot(2), ...t.shot(3));
+        expect(appInstance.spawnMuzzleFlashVfx).not.toHaveBeenCalled();
+        expect(appInstance.spawnTracerVfx).not.toHaveBeenCalled();
+        expect(casingPoolMock.spawn).not.toHaveBeenCalled();
+        expect(t.fireSounds()).toBe(0);
+        // Where it hit is only known to the server.
+        expect(appInstance.spawnImpactVfx).toHaveBeenCalledTimes(3);
+      });
+
+      it('waits for the server when a shot may be refused, then shows it once', async () => {
+        const t = await connected();
+        t.own({ serverTick: 2, ammoInMag: 0 });
+        t.pull();
+        expect(t.shotsSent()).toBeGreaterThan(0);
+        expect(appInstance.spawnMuzzleFlashVfx).not.toHaveBeenCalled();
+        expect(t.fireSounds()).toBe(0);
+        t.events(...t.shot(1));
+        expect(appInstance.spawnMuzzleFlashVfx).toHaveBeenCalledTimes(1);
+        expect(t.fireSounds()).toBe(1);
+      });
+
+      it('still clicks when a shown shot turns out to be a dry fire', async () => {
+        const t = await connected();
+        t.pull();
+        t.reset();
+        t.events(t.shot(1, 1, true)[0]!);
+        expect(audioManagerMock.playPositional.mock.calls.map(([key]) => key)).toEqual([expect.stringContaining('dry')]);
+      });
+
+      it('shows damage on arrival, with its direction, and hides it in time', async () => {
+        const t = await connected();
+        t.config.onGameEvent({
+          type: 'GameEventBatch',
+          serverTick: 500,
+          events: [{ type: 'DamageTakenFx', damage: 20, direction: 2, shielded: false }]
+        });
+        expect(audioManagerMock.play).toHaveBeenCalledWith('fx:hurt', expect.anything());
+        beforeRenderHook?.(0.016, nowMs);
+        const mark = document.querySelector<HTMLElement>('.damage-indicator')!;
+        expect(mark.style.transform).toContain('rotate(1.57');
+        beforeRenderHook?.(0.016, nowMs + 2000);
+        expect(document.querySelector('.damage-indicator')).toBeNull();
+        t.own({ serverTick: 3, health: 20 });
+        expect(audioManagerMock.play).toHaveBeenCalledWith('fx:low-health', expect.anything());
+      });
+
+      it('gives hits, shielded hits and kills their own sounds', async () => {
+        const t = await connected();
+        const soundOf = (event: Record<string, unknown>) => {
+          t.reset();
+          t.events({ type: 'HitConfirmedFx', targetId: 'eve', damage: 10, killed: false, shielded: false, ...event });
+          return audioManagerMock.play.mock.calls.map(([key]) => key);
+        };
+        expect(soundOf({})).toEqual(['impact']);
+        expect(soundOf({ shielded: true })).toEqual(['fx:shield-hit']);
+        expect(hudMock.triggerHitmarker).toHaveBeenLastCalledWith(false, true);
+        expect(soundOf({ killed: true })).toEqual(['fx:kill']);
+      });
+
+      it('plays a near miss from the side it passes on', async () => {
+        const t = await connected();
+        const [, trace] = t.shot(9);
+        t.events(
+          { ...trace, shooterId: 'eve', hitPosXQ: 100, hitPosYQ: 1000, hitDistQ: 2000, dirOctY: 32767 },
+          { type: 'NearMissFx', shooterId: 'eve', shotSeq: 9, strength: 255 }
+        );
+        const [key, position] = audioManagerMock.playPositional.mock.calls.find(([name]) => String(name).includes('whiz'))!;
+        expect(key).toBe('fx:whiz:2');
+        expect((position as { x: number }).x).toBeGreaterThan(0.4);
+        expect((position as { z: number }).z).toBeLessThan(-0.4);
+      });
+
+      it('shows our own abilities when we use them and ignores the echo', async () => {
+        const t = await connected();
+        const cooldowns = { dash: 0, shockwave: 0, shieldCooldown: 0, shieldTimer: 0, shieldActive: false };
+        appInstance.getAbilityCooldowns.mockReturnValueOnce(cooldowns).mockReturnValueOnce({ ...cooldowns, dash: 1 });
+        t.sendCmd({ inputSeq: 500, dash: true });
+        const dashes = () => audioManagerMock.playPositional.mock.calls.filter(([key]) => key === 'fx:dash').length;
+        expect(dashes()).toBe(1);
+        const used = { type: 'AbilityUsedFx', ability: 1, posXQ: 0, posYQ: 0, posZQ: 0, dirYawQ: 0 };
+        t.events({ ...used, playerId: 'conn' });
+        expect(dashes()).toBe(1);
+        t.events({ ...used, playerId: 'eve' });
+        expect(dashes()).toBe(2);
+      });
+
+      it('forgets a player who left at once, even when an older snapshot arrives after', async () => {
+        const t = await connected();
+        const text = () => Array.from(document.querySelectorAll('.scoreboard-overlay')).at(-1)?.textContent ?? '';
+        t.config.onPlayerProfile({ type: 'PlayerProfile', clientId: 'gone', nickname: 'Leaver', characterId: 'placeholder-a' });
+        t.snapshot('gone');
+        expect(text()).toContain('Leaver');
+        t.config.onPlayerLeft('gone');
+        expect(text()).not.toContain('Leaver');
+        t.snapshot('gone');
+        expect(text()).not.toContain('gone');
+      });
     });
 
     it('plays footsteps on roofs but not in the air', async () => {

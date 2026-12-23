@@ -67,6 +67,13 @@ import { createRetryPolicy, MAX_RETRY_ATTEMPTS } from './net/retry_policy';
 import { resolveStorage } from './profile/safe_storage';
 import { createConnectionActions } from './ui/connection_actions';
 import { createLoadoutSync, type LoadoutSync } from './weapons/loadout_sync';
+import { ShotPrediction, distanceToBody, showsTracer } from './weapons/shot_prediction';
+import { generateFeedbackSfx } from './audio/feedback_sfx';
+import { createFootsteps } from './audio/footsteps';
+import { resolveNearMissPosition } from './audio/near_miss';
+import { createDamageFeedback } from './ui/damage_feedback';
+import { FIRST_PERSON_ROPE_HAND, createAbilityFx, offsetFromView, playAbility, type Rope } from './players/ability_fx';
+import { AbilityKind } from './net/protocol';
 
 const three = {
   ...THREE,
@@ -107,6 +114,7 @@ const SKY_DECAL_FADE_SECONDS = 3;
 const SKY_DECAL_HEIGHT_METERS = 8;
 const SKY_DECAL_VERTICAL_DELTA_METERS = 1;
 const AUTHORITATIVE_WORLD_HIT_SURFACE_OFFSET_METERS = 0.005;
+const PLAYER_FLAG_GRAPPLING = 1 << 6;
 const FX_DEDUP_TTL_TICKS = 600;
 const FX_DEDUP_MAX_ENTRIES = 4096;
 const GRENADE_HIT_EXPLOSION_FRAME_URLS = [
@@ -1050,6 +1058,7 @@ if (shouldValidateWeapons) {
   }
 }
 generateWeaponSfx(audio, WEAPON_CONFIG.weapons);
+generateFeedbackSfx(audio);
 if (shouldValidateWeapons) {
   const soundErrors = validateWeaponSounds(WEAPON_CONFIG.weapons, audio);
   if (soundErrors.length > 0) {
@@ -1090,7 +1099,20 @@ if (debugAudio) {
 // Live avatars share a layer so a kill cam replay can leave them out of its view.
 const liveAvatarLayer = new three.Object3D();
 (app.state.scene as unknown as THREE.Scene).add(liveAvatarLayer);
-const remoteAvatars = createRemoteAvatarManager({ three, scene: liveAvatarLayer as unknown as SceneLike });
+const footsteps = createFootsteps({
+  play: (...args) => liveAudio.playPositional(...args),
+  getListener: () => app.state.camera?.position ?? null
+});
+const remoteAvatars = createRemoteAvatarManager({
+  three,
+  scene: liveAvatarLayer as unknown as SceneLike,
+  onFootstep: (step) => {
+    if (step.clientId !== localConnectionId) {
+      footsteps.step(step, window.performance.now());
+    }
+  }
+});
+const abilityFx = createAbilityFx(three, liveAvatarLayer as unknown as SceneLike);
 const remoteTimeline = new RemoteTimeline();
 remoteAvatars.setAimDebugEnabled(fxSettings.aimDebug);
 remoteAvatars.setNameplatesVisible(nameplatesVisible);
@@ -1116,6 +1138,24 @@ const killCam = createKillCam({
 const liveAudio: Pick<typeof audio, 'play' | 'playPositional'> = {
   play: (...args) => !killCam.isActive() && audio.play(...args),
   playPositional: (...args) => !killCam.isActive() && audio.playPositional(...args)
+};
+const damageFeedback = createDamageFeedback(document, (key, options) => {
+  liveAudio.play(key, options);
+});
+/** The player's own rope as predicted, or as last reported when the simulation cannot tell. */
+const resolveOwnRope = (viewAngles: { yaw: number; pitch: number }): Rope | null => {
+  const eye = app.state.camera?.position;
+  const own = localConnectionId ? lastSnapshots.get(localConnectionId) : undefined;
+  if (!eye || !localPlayerAlive) {
+    return null;
+  }
+  let anchor = app.getGrappleAnchor?.();
+  if (anchor === undefined && own && (own.playerFlags & PLAYER_FLAG_GRAPPLING) !== 0) {
+    anchor = { x: (own.grappleXQ ?? 0) * 0.01, y: (own.grappleYQ ?? 0) * 0.01, z: (own.grappleZQ ?? 0) * 0.01 };
+  }
+  return anchor
+    ? { hand: offsetFromView(eye, viewAngles.yaw, viewAngles.pitch, FIRST_PERSON_ROPE_HAND), anchor: swapYZ(anchor) }
+    : null;
 };
 const casingPool = createCasingPool({
   three,
@@ -1352,6 +1392,10 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
     }
   }
   remoteAvatars.update(safeDelta);
+  const ownRope = resolveOwnRope(viewAngles);
+  abilityFx.setRopes(ownRope ? [...remoteAvatars.listRopes(), ownRope] : remoteAvatars.listRopes());
+  abilityFx.update(safeDelta);
+  damageFeedback.update(viewAngles.yaw, nowMs, killCam.isActive());
   pickupManager.update(safeDelta, nowMs);
   casingPool.update(safeDelta);
   const replayView = killCam.update(safeDelta, nowMs);
@@ -1475,6 +1519,22 @@ const resolveTeamIndex = (connectionId: string | null) => {
   return hash;
 };
 const swapYZ = (vec: { x: number; y: number; z: number }) => ({ x: vec.x, y: vec.z, z: vec.y });
+const advanceAlong = (origin: Vec3, dir: Vec3, distance: number): Vec3 => ({
+  x: origin.x + dir.x * distance,
+  y: origin.y + dir.y * distance,
+  z: origin.z + dir.z * distance
+});
+type PredictedTrace = {
+  dirServer: Vec3;
+  dir: Vec3;
+  hitPos: Vec3;
+  normal: Vec3;
+  hitDistance: number;
+  hitKind: number;
+  surfaceType: number;
+  showTracer: boolean;
+  muzzlePos: Vec3;
+};
 const anglesToDirection = (angles: { yaw: number; pitch: number }) => {
   const cosPitch = Math.cos(angles.pitch);
   return {
@@ -1862,6 +1922,21 @@ if (!signalingUrl) {
     refreshScoreboard();
   };
 
+  const departedPlayers = new Set<string>();
+  const handlePlayerLeft = (clientId: string) => {
+    if (clientId === localConnectionId) {
+      return;
+    }
+    // A snapshot that was overtaken by this message must not bring them back.
+    departedPlayers.add(clientId);
+    remoteTimeline.remove(clientId);
+    remoteAvatars.remove(clientId);
+    playerProfiles.delete(clientId);
+    playerLastSeenAt.delete(clientId);
+    lastSnapshots.delete(clientId);
+    refreshScoreboard();
+  };
+
   const bootstrapNetwork = async (profile: LocalPlayerProfile) => {
     status.setState('connecting', reconnecting ? `Reconnecting to ${signalingUrl}` : signalingUrl);
     refreshStatusVisibility();
@@ -1873,6 +1948,10 @@ if (!signalingUrl) {
     killCam.reset(window.performance.now());
     remoteAvatars.setLocalClientId(null);
     remoteTimeline.clear();
+    departedPlayers.clear();
+    abilityFx.clear();
+    damageFeedback.setHealth(100);
+    const shotPrediction = new ShotPrediction();
     refreshScoreboard();
     let lastSnapshotAt = 0;
     let lastRttMs = 0;
@@ -2007,6 +2086,9 @@ if (!signalingUrl) {
     const onSnapshot = (snapshot: StateSnapshot) => {
       const now = window.performance.now();
       lastServerActivityAt = now;
+      if (snapshot.clientId && departedPlayers.has(snapshot.clientId)) {
+        return;
+      }
       const isLocalSnapshot =
         Boolean(localConnectionId) &&
         Boolean(snapshot.clientId) &&
@@ -2048,6 +2130,8 @@ if (!signalingUrl) {
       lastPredictionError = app.ingestSnapshot(snapshot, now);
       updateMetrics();
       hudStore.dispatch({ type: 'vitals', value: { health: snapshot.health, ammo: snapshot.ammoInMag } });
+      damageFeedback.setHealth(snapshot.health);
+      shotPrediction.observe(snapshot);
       hudStore.dispatch({ type: 'score', value: { kills: snapshot.kills, deaths: snapshot.deaths } });
     };
 
@@ -2332,7 +2416,8 @@ const debugFxLog = (...args: unknown[]) => {
       });
     };
 
-    const processGameEventBatch = (batch: GameEventBatch) => {
+    /** With `predicted`, the batch is our own shot shown before the server has seen it, along that path. */
+    const processGameEventBatch = (batch: GameEventBatch, predicted?: PredictedTrace) => {
       pruneSeenFx(batch.serverTick);
       const traceByShot = new Map<
         string,
@@ -2357,6 +2442,11 @@ const debugFxLog = (...args: unknown[]) => {
         }
       >();
 
+      for (const event of predicted ? batch.events : []) {
+        if (event.type === 'ShotFiredFx') {
+          traceByShot.set(`${event.shooterId}:${event.shotSeq}`, predicted!);
+        }
+      }
       for (const event of batch.events) {
         if (event.type === 'ShotTraceFx') {
           const dirServer = decodeOct16(event.dirOctX, event.dirOctY);
@@ -2428,9 +2518,15 @@ const debugFxLog = (...args: unknown[]) => {
               // A late hit by a grenade of ours; on screen it would look like the killer's.
               break;
             }
-            hudStore.dispatch({ type: 'hitmarker', killed: event.killed });
+            hudStore.dispatch({ type: 'hitmarker', killed: event.killed, shielded: event.shielded });
             app.triggerOutlineFlash({ killed: event.killed });
-            liveAudio.play('impact', { group: 'sfx', volume: 0.8 });
+            if (event.killed) {
+              liveAudio.play('fx:kill', { group: 'sfx', volume: 0.8 });
+            } else if (event.shielded) {
+              liveAudio.play('fx:shield-hit', { group: 'sfx', volume: 0.7 });
+            } else {
+              liveAudio.play('impact', { group: 'sfx', volume: 0.8 });
+            }
             break;
           }
           case 'KillFeedFx': {
@@ -2550,7 +2646,16 @@ const debugFxLog = (...args: unknown[]) => {
           case 'NearMissFx': {
             const strength = Number.isFinite(event.strength) ? Math.max(0, Math.min(255, Math.floor(event.strength))) : 0;
             const volume = 0.15 + 0.25 * (strength / 255);
-            liveAudio.play(event.shotSeq % 2 === 0 ? 'fx:whiz:1' : 'fx:whiz:2', { group: 'sfx', volume });
+            const whiz = event.shotSeq % 2 === 0 ? 'fx:whiz:1' : 'fx:whiz:2';
+            const listener = app.state.camera?.position;
+            const path = traceByShot.get(`${event.shooterId}:${event.shotSeq}`);
+            const from = path?.muzzlePos ?? resolveSnapshotAim(event.shooterId)?.origin;
+            if (listener && from) {
+              const position = resolveNearMissPosition(from, path?.hitPos ?? from, listener);
+              liveAudio.playPositional(whiz, position, { group: 'sfx', volume });
+            } else {
+              liveAudio.play(whiz, { group: 'sfx', volume });
+            }
             break;
           }
           case 'OverheatFx': {
@@ -2602,6 +2707,14 @@ const debugFxLog = (...args: unknown[]) => {
           case 'ShotFiredFx': {
             const weapon = resolveWeaponForSlot(event.weaponSlot);
             if (!weapon) {
+              break;
+            }
+            if (
+              !predicted &&
+              !event.dryFire &&
+              event.shooterId === localConnectionId &&
+              shotPrediction.wasShown(event.clientShotSeq)
+            ) {
               break;
             }
             const shooterLoadout = resolveLoadoutBits(event.shooterId);
@@ -2884,14 +2997,73 @@ const debugFxLog = (...args: unknown[]) => {
             break;
           }
           case 'DamageTakenFx':
-          case 'AbilityUsedFx':
+            break; // shown on arrival, see onGameEvent
+          case 'AbilityUsedFx': {
+            if (event.playerId !== localConnectionId && !killCam.isActive()) {
+              const position = swapYZ({
+                x: dequantizeI16(event.posXQ, PROJECTILE_POS_STEP_METERS),
+                y: dequantizeI16(event.posYQ, PROJECTILE_POS_STEP_METERS),
+                z: dequantizeI16(event.posZQ, PROJECTILE_POS_STEP_METERS)
+              });
+              const use = { ability: event.ability, position, yaw: decodeYawQ(event.dirYawQ) };
+              playAbility(abilityFx, liveAudio, use, false);
+            }
             break;
+          }
           default: {
             const exhaustiveCheck: never = event;
             void exhaustiveCheck;
           }
         }
       }
+    };
+
+    /** Shows our own shot without waiting for the server. The spread is the server's secret, so aim is straight. */
+    const showPredictedShot = (
+      clientShotSeq: number,
+      weaponSlot: number,
+      weapon: typeof WEAPON_DEFS[number],
+      eye: { x: number; y: number; z: number },
+      dir: { x: number; y: number; z: number }
+    ) => {
+      if (!localConnectionId) {
+        return;
+      }
+      const shotSeq = shotPrediction.expectedShotSeq(clientShotSeq);
+      const showTracer = showsTracer(weapon, localLoadoutBits, shotSeq);
+      let hitDistance = weapon.range;
+      if (showTracer && fxSettings.tracers) {
+        hitDistance = worldSurfaceProjector.raycastStaticSurface(eye, dir, weapon.range)?.distance ?? weapon.range;
+        for (const id of lastSnapshots.keys()) {
+          const feet = id === localConnectionId ? null : resolveSnapshotPosition(id);
+          const distance = feet
+            ? distanceToBody(eye, dir, feet, SIM_CONFIG.playerRadius, resolvePlayerHeight(SIM_CONFIG))
+            : null;
+          hitDistance = Math.min(hitDistance, distance ?? hitDistance);
+        }
+      }
+      const event = {
+        type: 'ShotFiredFx' as const,
+        shooterId: localConnectionId,
+        weaponSlot,
+        shotSeq,
+        dryFire: false,
+        clientShotSeq
+      };
+      processGameEventBatch(
+        { type: 'GameEventBatch', serverTick: lastSnapshots.get(localConnectionId)?.serverTick ?? 0, events: [event] },
+        {
+          dirServer: swapYZ(dir),
+          dir,
+          hitPos: advanceAlong(eye, dir, hitDistance),
+          normal: { x: 0, y: 1, z: 0 },
+          hitDistance,
+          hitKind: 1,
+          surfaceType: 0,
+          showTracer,
+          muzzlePos: advanceAlong(eye, dir, MUZZLE_FORWARD_OFFSET)
+        }
+      );
     };
 
     const queue = new GameEventQueue();
@@ -2909,6 +3081,14 @@ const debugFxLog = (...args: unknown[]) => {
         debugFxLog('batch', { serverTick: batch.serverTick, counts: Object.fromEntries(counts.entries()) });
       }
       killCam.recordEvents(batch);
+      for (const event of batch.events) {
+        if (event.type === 'DamageTakenFx' && !killCam.isActive()) {
+          // Our own body is not drawn in the past, so this does not wait for the render clock.
+          damageFeedback.hit(event, now);
+        } else if (event.type === 'ShotFiredFx' && event.shooterId === localConnectionId) {
+          shotPrediction.confirm(event.clientShotSeq ?? -1, event.shotSeq);
+        }
+      }
       const immediate = queue.push(batch, now, remoteTimeline.getRenderTick() ?? app.getRenderTick());
       for (const dueBatch of immediate) {
         processGameEventBatch(dueBatch);
@@ -2943,7 +3123,8 @@ const debugFxLog = (...args: unknown[]) => {
       onSnapshot,
       onPong,
       onGameEvent,
-      onPlayerProfile: handlePlayerProfile
+      onPlayerProfile: handlePlayerProfile,
+      onPlayerLeft: handlePlayerLeft
     })
       .then((session) => {
         if (!session) {
@@ -2985,6 +3166,7 @@ const debugFxLog = (...args: unknown[]) => {
         app.setTickRate(session.serverHello.serverTickRate);
         app.setMapSeed(session.serverHello.mapSeed ?? 0);
         queue.setTickRate(session.serverHello.serverTickRate);
+        shotPrediction.setTickRate(session.serverHello.serverTickRate);
         queue.setLocalClientId(localConnectionId);
         snapshotKeyframeInterval = session.serverHello.snapshotKeyframeInterval ?? null;
         updateMetrics();
@@ -3134,6 +3316,9 @@ const debugFxLog = (...args: unknown[]) => {
                     renderTick: remoteTimeline.getRenderTick() ?? -1,
                     inputSeq: cmd.inputSeq - 1
                   });
+                  if (shotPrediction.fire(clientShotSeq, currentWeaponSlot, weapon, cmd.inputSeq)) {
+                    showPredictedShot(clientShotSeq, currentWeaponSlot, weapon, cameraPos, dirThree);
+                  }
                   // The server keeps the magazine at zero until a reload finishes, so this covers both.
                   const own = localConnectionId ? lastSnapshots.get(localConnectionId) : undefined;
                   const magazineEmpty = own?.weaponSlot === currentWeaponSlot && own.ammoInMag <= 0;
@@ -3147,8 +3332,25 @@ const debugFxLog = (...args: unknown[]) => {
               }
             }
             hudStore.dispatch({ type: 'weaponCooldown', value: app.getWeaponCooldown(currentWeaponSlot) });
+            const abilitiesBefore = app.getAbilityCooldowns();
             app.recordInput(cmd);
-            hudStore.dispatch({ type: 'abilityCooldowns', value: app.getAbilityCooldowns() });
+            const abilities = app.getAbilityCooldowns();
+            hudStore.dispatch({ type: 'abilityCooldowns', value: abilities });
+            // Our own abilities show at once; the server's copy of them is ignored.
+            const ownPose = app.getPlayerPose();
+            const ownAbility = (ability: AbilityKind, height: number) =>
+              playAbility(
+                abilityFx,
+                liveAudio,
+                { ability, position: { x: ownPose.posX, y: ownPose.posZ + height, z: ownPose.posY }, yaw: cmd.viewYaw },
+                true
+              );
+            if (abilities.dash > abilitiesBefore.dash) {
+              ownAbility(AbilityKind.Dash, 0);
+            }
+            if (abilities.shockwave > abilitiesBefore.shockwave) {
+              ownAbility(AbilityKind.Shockwave, resolvePlayerHeight(SIM_CONFIG) / 2);
+            }
           }
         });
         sender.start();
