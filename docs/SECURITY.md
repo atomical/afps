@@ -14,8 +14,13 @@ This document summarizes the current security posture and remaining gaps.
 
 ## Authentication
 
-- `/session` requires a Bearer token when `--auth-token` is configured.
-- If `--auth-token` is empty, the endpoint is open (dev mode).
+- `--auth-token` is required. It is long-lived and belongs on the server only; local development builds it into the page for convenience.
+- `/session` accepts the auth token or a join token.
+- Join tokens are signed (HMAC-SHA256), expire (default 120 seconds) and only allow joining. They are not single-use.
+- `/join-token` issues them. It needs the auth token unless `--public-join` is set.
+- `/metrics` needs `--metrics-token`, or the auth token when none is set. `/health` is public.
+- Tokens are compared in constant time. Secrets can come from the environment (`AFPS_AUTH_TOKEN`, `AFPS_JOIN_SECRET`, `AFPS_METRICS_TOKEN`, `AFPS_TURN_SECRET`) so that they do not show in the process list.
+- Invite links carry the token in the URL fragment, which browsers do not send to web servers.
 
 Auth errors are returned as:
 ```json
@@ -35,7 +40,7 @@ Signaling layer:
 - Rate limit per session token and per connection ID. Unknown tokens and IDs are rejected without being counted.
 - A session may hold `--max-pending-connections` (default `4`) connections that have not finished the handshake; more are refused with `429 too_many_connections`.
 - Connections that have not finished the handshake after `--handshake-timeout` (default `30`) seconds are closed.
-- Neither limit caps the number of players or sessions.
+- `--max-players` (default `16`) caps joined players. It is checked when a connection is requested (`503 server_full`) and again when the handshake completes. The number of sessions is not capped.
 
 DataChannel layer:
 - Max message size: `4096` bytes.
@@ -88,5 +93,7 @@ Session tokens and connection IDs come from OpenSSL's random generator, or the o
 
 ## Known gaps / TODOs
 
+- Behind a reverse proxy, the HTTP rate limit sees all players as one address.
+- With `--public-join`, nothing tells people from bots.
 - CSRF protection (only relevant if cookies are introduced).
 - TLS certificate rotation/pinning policy.

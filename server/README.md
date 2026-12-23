@@ -7,6 +7,8 @@ cmake -S . -B build
 cmake --build build
 ```
 
+Builds are optimised unless `CMAKE_BUILD_TYPE` says otherwise. Use `-DCMAKE_BUILD_TYPE=Debug` for debugging.
+
 Build uses FetchContent to pull libdatachannel by default. To disable WebRTC integration:
 
 ```bash
@@ -47,6 +49,21 @@ Limits on connections that have not joined yet (defaults shown):
 
 - `--max-pending-connections`: unfinished connections one session may hold.
 - `--handshake-timeout`: seconds before an unfinished connection is closed.
+
+Players and access (`docs/DEPLOYMENT.md` explains them):
+
+- `--max-players`: players allowed at once (default 16, 0 for no limit).
+- `--public-join`, `--join-secret`, `--join-token-ttl`: join tokens.
+- `--metrics-token`: token for `GET /metrics` (default: the auth token).
+- `--udp-ports 40000-40099`: ports for game traffic.
+
+```bash
+curl -H "Authorization: Bearer devtoken" http://localhost:7001/metrics
+```
+
+## Load test
+
+`afps_server_loadtest` joins a running server with players that move and shoot over real WebRTC, and reports tick cost and traffic. See `--help`.
 
 ## Tests
 
