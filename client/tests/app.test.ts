@@ -1846,4 +1846,83 @@ describe('createApp', () => {
     app.dispose();
     second.expectDisposed(true);
   });
+
+  it('draws an override view without touching live state', async () => {
+    const localWeapon = { visible: true };
+    attachWeaponViewmodelMock.mockReturnValue({ remove: vi.fn() });
+    loadWeaponViewmodelMock.mockReturnValue(localWeapon);
+    const app = createApp({
+      three: createFakeThree(),
+      canvas: document.createElement('canvas'),
+      width: 640,
+      height: 480,
+      devicePixelRatio: 1,
+      loadEnvironment: true
+    });
+    await flushAsync();
+    const camera = app.state.camera as FakeCamera;
+    const scene = app.state.scene as FakeScene;
+    const visible = (mesh: unknown) => (mesh as { visible?: boolean }).visible !== false;
+    const origin = { x: 0, y: 1, z: 0 };
+    const dir = { x: 0, y: 0, z: -1 };
+    const spawnAll = () => {
+      const from = scene.children.length;
+      app.spawnDecalVfx({ position: origin, normal: dir, surfaceType: 0, seed: 1 });
+      app.spawnTracerVfx({ origin, dir });
+      app.spawnImpactVfx({ position: origin, normal: dir, surfaceType: 0, seed: 1 });
+      app.spawnMuzzleFlashVfx({ position: origin, dir, seed: 1 });
+      app.spawnProjectileVfx({ origin, velocity: dir, projectileId: from });
+      return scene.children.slice(from);
+    };
+    const [oldDecal, ...oldFx] = spawnAll();
+    const hiddenLayer = { visible: true };
+    const killerWeapon = {};
+    app.setViewOverride({
+      position: { x: 5, y: 6, z: 7 },
+      yaw: 0.5,
+      pitch: 0.2,
+      fov: 40,
+      viewmodel: killerWeapon as never,
+      hidden: [hiddenLayer as never]
+    });
+    const newFx = spawnAll();
+
+    let drawn: Record<string, unknown> | null = null;
+    const composer = FakeEffectComposer.instances[0]!;
+    vi.spyOn(composer, 'render').mockImplementation(() => {
+      drawn = {
+        position: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+        rotation: { x: camera.rotation.x, y: camera.rotation.y, z: camera.rotation.z },
+        fov: camera.fov,
+        weapon: localWeapon.visible,
+        layer: hiddenLayer.visible,
+        oldDecal: visible(oldDecal),
+        fx: [...oldFx, ...newFx].some(visible)
+      };
+    });
+    app.applyLookDelta(100, 0);
+    const live = { yaw: app.getLookAngles().yaw, fov: camera.fov };
+    app.renderFrame(0.001, 1000);
+
+    expect(drawn).toEqual({
+      position: { x: 5, y: 6, z: 7 },
+      rotation: { x: -0.2, y: -0.5, z: 0 },
+      fov: 40,
+      weapon: false,
+      layer: false,
+      oldDecal: true,
+      fx: false
+    });
+    // A shot sent between frames takes its origin from this camera.
+    expect(camera.position.x).toBe(app.getPlayerPose().posX);
+    expect(camera.rotation.y).toBeCloseTo(-live.yaw);
+    expect(camera.fov).toBe(live.fov);
+    expect(localWeapon.visible).toBe(true);
+    expect(hiddenLayer.visible).toBe(true);
+    expect([oldDecal, ...oldFx, ...newFx].every(visible)).toBe(true);
+
+    app.setViewOverride(null);
+    app.renderFrame(0.001, 1010);
+    expect(drawn).toMatchObject({ weapon: true, layer: true, fx: true, fov: live.fov });
+  });
 });
