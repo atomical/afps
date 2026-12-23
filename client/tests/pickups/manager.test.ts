@@ -87,4 +87,51 @@ describe('PickupManager', () => {
     });
     expect(scene.add).toHaveBeenCalledTimes(2);
   });
+
+  it('releases the GPU resources of every pickup on dispose', () => {
+    const disposed: string[] = [];
+    const three = createFakeThree();
+    const track = (name: string) =>
+      class {
+        dispose() {
+          disposed.push(name);
+        }
+      };
+    class Node {
+      children: Node[] = [];
+      position = { x: 0, y: 0, z: 0, set() {} };
+      rotation = { x: 0, y: 0, z: 0 };
+      constructor(
+        public geometry?: unknown,
+        public material?: unknown
+      ) {}
+      add(child: Node) {
+        this.children.push(child);
+      }
+      traverse(visit: (node: Node) => void) {
+        visit(this);
+        this.children.forEach((child) => child.traverse(visit));
+      }
+    }
+    const manager = createPickupManager({
+      three: {
+        ...three,
+        Object3D: Node,
+        Mesh: Node,
+        BoxGeometry: track('geometry'),
+        MeshToonMaterial: track('material')
+      } as unknown as Parameters<typeof createPickupManager>[0]['three'],
+      scene: new FakeScene()
+    });
+    for (const [pickupId, kind] of [
+      [1, PickupKind.Health],
+      [2, PickupKind.Weapon]
+    ]) {
+      manager.applyFx({ type: 'PickupSpawnedFx', pickupId, kind, posXQ: 0, posYQ: 0, posZQ: 0, weaponSlot: 0, amount: 1 });
+    }
+    manager.dispose();
+
+    expect(disposed.filter((name) => name === 'geometry')).toHaveLength(5);
+    expect(disposed).toContain('material');
+  });
 });

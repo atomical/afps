@@ -109,6 +109,7 @@ struct ProjectileState {
   double radius = 0.0;
   double damage = 0.0;
   double explosion_radius = 0.0;
+  int weapon_slot = 0;
 };
 
 struct ProjectileImpact {
@@ -163,6 +164,13 @@ bool ApplyDamage(CombatState &target, CombatState *attacker, double damage);
 double ApplyShieldMultiplier(double damage, bool shield_active, double shield_multiplier);
 bool ApplyDamageWithShield(CombatState &target, CombatState *attacker, double damage,
                            bool shield_active, double shield_multiplier);
+// Same, and also reports the health actually removed.
+struct DamageResult {
+  double applied = 0.0;
+  bool killed = false;
+};
+DamageResult DealDamage(CombatState &target, CombatState *attacker, double damage,
+                        bool shield_active, double shield_multiplier);
 bool UpdateRespawn(CombatState &state, double dt);
 
 // Records a living player's pose. A dead player has no hit volume, so their history is dropped;
@@ -174,6 +182,23 @@ void RecordPose(PoseHistory &history, const CombatState &combat, int server_tick
 // it was early by is added to the next cooldown, which keeps the average rate at the weapon's.
 bool IsFireCooldownReady(double cooldown, double dt);
 void StartFireCooldown(double &cooldown, double weapon_cooldown);
+
+// Shots from two different slots are at least this far apart, whatever their own cooldowns, so one
+// player cannot fire several weapons at once.
+constexpr double kWeaponSwitchLockoutSeconds = 0.1;
+
+struct WeaponSwitchLockout {
+  int slot = -1; // slot of the last shot; -1 before the first one
+  double remaining = 0.0;
+};
+
+bool CanFireFromSlot(const WeaponSwitchLockout &lockout, int slot);
+void StartSwitchLockout(WeaponSwitchLockout &lockout, int slot);
+void UpdateSwitchLockout(WeaponSwitchLockout &lockout, double dt);
+
+// Ammo left in a magazine after its capacity changes. Only a player who has not fired since spawning
+// gets the new capacity filled; otherwise changing the loadout would work as an instant reload.
+int MagazineAfterLoadoutChange(int ammo_in_mag, int next_max, bool fired_since_spawn);
 
 // Adds pickup ammo (amount <= 0 fills the magazine). A full magazine ends any reload in progress.
 void ApplyAmmoPickup(int &ammo_in_mag, double &reload_timer, int amount, int max_ammo);

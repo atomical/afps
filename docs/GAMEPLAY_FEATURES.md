@@ -23,6 +23,7 @@ This document lists implemented gameplay features in AFPS as of the current code
   - Scoreboard (hold): `P`
   - Nameplates toggle: `N`
   - Settings toggle: `Escape`
+  - Skip kill cam: `X`
   - Debug overlay toggle + player coordinate log: `` ` `` (Backquote)
 
 Sources: `client/src/input/sampler.ts`, `client/src/ui/settings.ts`, `client/src/main.ts`
@@ -114,6 +115,8 @@ Sources: `shared/sim/sim.h`, `server/src/tick.cpp`, `client/src/ui/hud.ts`, `cli
 - Server-authoritative combat with lag-compensated hitscan and server-simulated projectiles.
 - Hitscan uses dual-trace corner handling on server (eye intent + muzzle obstruction + near-muzzle grace retrace) to reduce false close-corner world blocks.
 - Weapon fire emits FX events used by clients for muzzle flash, tracer, impacts, decals, and casing ejection.
+- Shots from two different weapons are at least `0.1s` apart. A shot fired sooner after a switch is delayed until then, not lost. Firing one weapon is unaffected.
+- Changing the loadout fills the magazine to its new size only before the first shot after spawning. Later, the larger magazine applies from the next reload.
 - ADS changes local input sensitivity and affects weapon behavior/pose.
 - Projectile explosions support large grenade impact visuals.
 - Walls block explosion damage. A player takes damage if their feet, center, or eyes are exposed to the blast.
@@ -125,10 +128,21 @@ Sources: `server/src/tick.cpp`, `client/src/main.ts`, `client/src/app.ts`, `docs
 
 - Players have health and can be killed.
 - Kills/deaths are tracked in server combat state.
-- Dead players respawn after a timer.
+- Dead players respawn after a timer (3 seconds).
 - Server snapshots include health and kills for client HUD/scoreboard display.
 
 Sources: `server/src/combat.cpp`, `server/src/tick.cpp`, `client/src/ui/hud.ts`, `client/src/ui/scoreboard.ts`
+
+## Kill Cam
+
+- 0.5 seconds after a death, the client replays about the last 2 seconds before the kill, and 0.5 seconds after it, through the killer's eyes. It ends at the respawn, which keeps its normal 3 second timing.
+- The victim and other players are shown as avatars. The killer's avatar is hidden and their weapon, shots and projectiles are replayed. The killer's name and weapon are on screen.
+- `X` skips it. The `Kill cam` setting (Gameplay tab, on by default) turns it off.
+- The replay is built only from snapshots and effect events the client already received (a rolling 5 second history). It is frozen 0.5 seconds after the kill, so it never shows where the killer went next.
+- The match carries on underneath: snapshots, kill feed, scoreboard and pickups keep updating. Live world sounds, hit markers and effects are held back until the replay ends.
+- The plain death view is kept for suicides, kills with no killer in the recent history, kills whose event arrives too late, and when the setting is off.
+
+Sources: `client/src/killcam/*`, `client/src/app.ts` (`setViewOverride`), `client/src/main.ts`
 
 ## Spawning
 
@@ -174,9 +188,11 @@ Sources: `server/src/map_world.cpp`, `server/src/tick.cpp`, `client/src/pickups/
 - Nameplates:
   - Small labels above remote players
   - Toggle with `N`
+- Kill feed:
+  - Names the killer, the victim and the weapon
 - Settings:
   - Fixed-size, scrollable panel
-  - Tabs for `Audio` and `Keyboard`
+  - Tabs for `Audio`, `Keyboard` and `Gameplay`
   - Keyboard section is read-only in this build
 
 Sources: `client/src/ui/hud.ts`, `client/src/ui/scoreboard.ts`, `client/src/ui/settings.ts`, `client/src/players/remote_avatars.ts`, `client/src/style.css`

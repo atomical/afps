@@ -27,6 +27,8 @@ type QueuedBatch = {
 const DEFAULT_TICK_RATE = 60;
 const DEFAULT_GRACE_MS = 150;
 const DEFAULT_MAX_BUFFERED_TICKS = 180;
+// A frame that takes longer than the grace period would otherwise swallow the player's own shots.
+const OWN_FEEDBACK_GRACE_MS = 1000;
 
 const clampInt = (value: number, min: number, max: number) => {
   if (!Number.isFinite(value)) {
@@ -39,11 +41,20 @@ const isFiniteNumber = (value: number) => Number.isFinite(value);
 
 const cloneStats = (stats: GameEventQueueStats): GameEventQueueStats => ({ ...stats });
 
-// Pickup events change persistent world state, so they must still be applied when they are late.
-const keepPickupEvents = (batch: GameEventBatch): GameEventBatch | null => {
-  const events = batch.events.filter(
-    (event) => event.type === 'PickupSpawnedFx' || event.type === 'PickupTakenFx'
-  );
+const isPickupEvent = (event: GameEventBatch['events'][number]) =>
+  event.type === 'PickupSpawnedFx' || event.type === 'PickupTakenFx';
+
+// Feedback the player is waiting for: their own shots, their hits and who was killed.
+const isOwnFeedback = (event: GameEventBatch['events'][number], localClientId: string | null) =>
+  event.type === 'HitConfirmedFx' ||
+  event.type === 'KillFeedFx' ||
+  (localClientId !== null && 'shooterId' in event && event.shooterId === localClientId);
+
+const filterEvents = (
+  batch: GameEventBatch,
+  keep: (event: GameEventBatch['events'][number]) => boolean
+): GameEventBatch | null => {
+  const events = batch.events.filter(keep);
   return events.length > 0 ? { ...batch, events } : null;
 };
 
@@ -55,6 +66,7 @@ export class GameEventQueue {
   private byTick = new Map<number, QueuedBatch[]>();
   private overdue: GameEventBatch[] = [];
   private lastDrainedTick: number | null = null;
+  private localClientId: string | null = null;
   private stats: GameEventQueueStats = {
     receivedBatches: 0,
     receivedEvents: 0,
@@ -89,6 +101,10 @@ export class GameEventQueue {
     this.recomputeGraceTicks();
   }
 
+  setLocalClientId(clientId: string | null) {
+    this.localClientId = clientId;
+  }
+
   getStats(): GameEventQueueStats {
     return cloneStats(this.stats);
   }
@@ -113,7 +129,7 @@ export class GameEventQueue {
         this.stats.lateEvents += batch.events.length;
         return [batch];
       }
-      const kept = this.discard(batch);
+      const kept = this.discard(batch, referenceTick);
       if (!kept) {
         return [];
       }
@@ -143,7 +159,7 @@ export class GameEventQueue {
     const targetTick = clampInt(renderTick, 0, Number.MAX_SAFE_INTEGER);
 
     if (this.lastDrainedTick !== null && targetTick < this.lastDrainedTick) {
-      this.dropQueuedOlderThan(Number.POSITIVE_INFINITY);
+      this.dropQueuedOlderThan(Number.POSITIVE_INFINITY, targetTick);
       this.lastDrainedTick = null;
     }
 
@@ -156,7 +172,7 @@ export class GameEventQueue {
     }
 
     const minAllowedTick = targetTick - this.graceTicks;
-    this.dropQueuedOlderThan(minAllowedTick);
+    this.dropQueuedOlderThan(minAllowedTick, targetTick);
     this.lastDrainedTick = Math.max(this.lastDrainedTick, minAllowedTick - 1);
 
     const due = this.takeOverdue();
@@ -192,8 +208,15 @@ export class GameEventQueue {
     return batches;
   }
 
-  private discard(batch: GameEventBatch) {
-    const kept = keepPickupEvents(batch);
+  /** Drops effects that are too late to show and returns the events that still have to be applied. */
+  private discard(batch: GameEventBatch, currentTick: number) {
+    const lateMs = ((currentTick - batch.serverTick) / Math.max(1, this.tickRate)) * 1000;
+    const kept = filterEvents(
+      batch,
+      (event) =>
+        // Pickups change persistent world state, so they count however late they are.
+        isPickupEvent(event) || (lateMs <= OWN_FEEDBACK_GRACE_MS && isOwnFeedback(event, this.localClientId))
+    );
     if (!kept) {
       this.stats.droppedBatches += 1;
     }
@@ -201,7 +224,7 @@ export class GameEventQueue {
     return kept;
   }
 
-  private dropQueuedOlderThan(minTick: number) {
+  private dropQueuedOlderThan(minTick: number, currentTick: number) {
     const kept: GameEventBatch[] = [];
     for (const [tick, entries] of this.byTick.entries()) {
       if (tick >= minTick) {
@@ -209,13 +232,13 @@ export class GameEventQueue {
       }
       this.byTick.delete(tick);
       for (const entry of entries) {
-        const pickups = this.discard(entry.batch);
-        if (pickups) {
-          kept.push(pickups);
+        const remaining = this.discard(entry.batch, currentTick);
+        if (remaining) {
+          kept.push(remaining);
         }
       }
     }
-    // Batches can be queued out of tick order; apply pickup changes oldest first.
+    // Batches can be queued out of tick order; apply what is left oldest first.
     kept.sort((a, b) => a.serverTick - b.serverTick);
     this.overdue.push(...kept);
   }
@@ -228,6 +251,6 @@ export class GameEventQueue {
       return;
     }
     const minTick = anchorTick - this.maxBufferedTicks;
-    this.dropQueuedOlderThan(minTick);
+    this.dropQueuedOlderThan(minTick, anchorTick);
   }
 }

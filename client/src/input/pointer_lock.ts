@@ -12,7 +12,7 @@ export interface PointerLockOptions {
   bindClick?: boolean;
 }
 
-type LockElement = HTMLElement & { requestPointerLock?: () => void };
+type LockElement = HTMLElement & { requestPointerLock?: () => void | Promise<void> };
 
 export const createPointerLockController = ({
   document,
@@ -25,7 +25,8 @@ export const createPointerLockController = ({
 
   const request = () => {
     if (supported) {
-      target.requestPointerLock?.();
+      // Browsers reject this when re-requested right after Esc; pointerlockerror reports it.
+      void Promise.resolve(target.requestPointerLock?.()).catch(() => {});
     }
   };
 

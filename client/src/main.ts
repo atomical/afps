@@ -56,7 +56,17 @@ import { decodeOct16, decodePitchQ, decodeUnitU16, decodeYawQ, dequantizeI16, de
 import { GameEventQueue } from './net/event_queue';
 import { loadFxSettings, saveFxSettings } from './rendering/fx_settings';
 import type { WebRtcSession } from './net/types';
+import type { SceneLike } from './types';
 import { createPickupManager } from './pickups/manager';
+import { createKillCam, describeKillWeapon } from './killcam/killcam';
+import { createKillCamOverlay } from './killcam/overlay';
+import { loadKillCamEnabled, saveKillCamEnabled } from './killcam/settings';
+import { createReplayStage, viewDirection } from './killcam/stage';
+import { resolveViewmodelTracer } from './environment/viewmodel_muzzle';
+import { createRetryPolicy, MAX_RETRY_ATTEMPTS } from './net/retry_policy';
+import { resolveStorage } from './profile/safe_storage';
+import { createConnectionActions } from './ui/connection_actions';
+import { createLoadoutSync, type LoadoutSync } from './weapons/loadout_sync';
 
 const three = {
   ...THREE,
@@ -86,7 +96,6 @@ const PLAYER_STALE_MS = 8000;
 const SERVER_STALE_TIMEOUT_MS = 4000;
 const SERVER_STALE_POLL_INTERVAL_MS = 500;
 const FOOTSTEP_STRIDE = resolvePlayerHeight(SIM_CONFIG);
-const RECONNECT_DELAY_MS = 1000;
 const PROJECTILE_IMPACT_SIZE_DEFAULT = 0.5;
 const PROJECTILE_IMPACT_TTL_DEFAULT = 0.16;
 const GRENADE_PROJECTILE_IMPACT_SIZE = 1.35;
@@ -964,46 +973,7 @@ const createWorldSurfaceProjector = (
   };
 };
 
-const createMemoryStorage = (): Storage => {
-  const entries = new Map<string, string>();
-  return {
-    getItem: (key) => entries.get(key) ?? null,
-    setItem: (key, value) => {
-      entries.set(key, value);
-    },
-    removeItem: (key) => {
-      entries.delete(key);
-    },
-    clear: () => {
-      entries.clear();
-    },
-    key: (index) => Array.from(entries.keys())[index] ?? null,
-    get length() {
-      return entries.size;
-    }
-  };
-};
-
-const ensureStorage = (storage?: Storage) => {
-  if (storage && typeof storage.getItem === 'function' && typeof storage.setItem === 'function') {
-    return storage;
-  }
-  const memoryStorage = createMemoryStorage();
-  if (storage && typeof storage === 'object') {
-    try {
-      Object.assign(storage, memoryStorage);
-    } catch {}
-  }
-  if (typeof window !== 'undefined') {
-    try {
-      Object.defineProperty(window, 'localStorage', { value: memoryStorage, configurable: true });
-    } catch {}
-  }
-  return memoryStorage;
-};
-
-const localStorageRef =
-  typeof window !== 'undefined' ? ensureStorage(window.localStorage) : ensureStorage(undefined);
+const localStorageRef = resolveStorage(() => window.localStorage);
 const PROJECTION_TELEMETRY_HISTORY_LIMIT = 120;
 const projectionTelemetryHistory: ProjectionTelemetryEvent[] = [];
 let projectionTelemetryEnabled = false;
@@ -1117,16 +1087,42 @@ if (debugAudio) {
     settings: () => audio.getSettings()
   };
 }
-const remoteAvatars = createRemoteAvatarManager({ three, scene: app.state.scene });
+// Live avatars share a layer so a kill cam replay can leave them out of its view.
+const liveAvatarLayer = new three.Object3D();
+(app.state.scene as unknown as THREE.Scene).add(liveAvatarLayer);
+const remoteAvatars = createRemoteAvatarManager({ three, scene: liveAvatarLayer as unknown as SceneLike });
 const remoteTimeline = new RemoteTimeline();
 remoteAvatars.setAimDebugEnabled(fxSettings.aimDebug);
 remoteAvatars.setNameplatesVisible(nameplatesVisible);
 const pickupManager = createPickupManager({ three, scene: app.state.scene });
+const killCamEnabled = loadKillCamEnabled(localStorageRef);
+const killCam = createKillCam({
+  stage: createReplayStage({
+    three,
+    scene: app.state.scene,
+    camera: app.state.camera,
+    audio,
+    baseFov,
+    resolveAdsFovMultiplier: (bits) => resolveAdsFovMultiplier(bits),
+    getFxSettings: () => fxSettings,
+    liveObjects: [liveAvatarLayer as unknown as SceneLike]
+  }),
+  overlay: createKillCamOverlay(document),
+  enabled: killCamEnabled,
+  resolvePlayerName: (id) => resolvePlayerDisplayName(id),
+  onViewChange: (view) => app.setViewOverride(view)
+});
+// Live sounds would seem to come from the replay, so they are dropped while one is running.
+const liveAudio: Pick<typeof audio, 'play' | 'playPositional'> = {
+  play: (...args) => !killCam.isActive() && audio.play(...args),
+  playPositional: (...args) => !killCam.isActive() && audio.playPositional(...args)
+};
 const casingPool = createCasingPool({
   three,
   scene: app.state.scene,
-  audio,
-  impactSounds: ['casing:impact:1', 'casing:impact:2']
+  audio: liveAudio,
+  impactSounds: ['casing:impact:1', 'casing:impact:2'],
+  getSurfaceHeight: app.getSurfaceHeight
 });
 if (shouldValidateWeapons) {
   void casingPool.ready.then((ready) => {
@@ -1296,7 +1292,8 @@ let lookSinceInput = { x: 0, y: 0 };
 const resolveLookScale = () => 1 - adsBlend * (1 - ADS_SENSITIVITY_MULTIPLIER);
 app.setBeforePose(() => {
   const look = sampler?.takeLook();
-  if (!look || reconnecting || (look.x === 0 && look.y === 0)) {
+  // During a replay the player cannot see where they are turning, so they keep the view they died with.
+  if (!look || reconnecting || killCam.isActive() || (look.x === 0 && look.y === 0)) {
     return;
   }
   const scale = resolveLookScale();
@@ -1357,8 +1354,11 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
   remoteAvatars.update(safeDelta);
   pickupManager.update(safeDelta, nowMs);
   casingPool.update(safeDelta);
+  const replayView = killCam.update(safeDelta, nowMs);
   const cameraPos = app.state.camera?.position;
-  if (cameraPos) {
+  if (replayView) {
+    audio.setListenerPosition(replayView.position, viewDirection(replayView.yaw, replayView.pitch));
+  } else if (cameraPos) {
     const cosPitch = Math.cos(viewAngles.pitch);
     const forward = {
       x: Math.sin(viewAngles.yaw) * cosPitch,
@@ -1369,7 +1369,8 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
   }
   const pose = app.getPlayerPose();
   const horizontalSpeed = Math.hypot(pose.velX, pose.velY);
-  if (pose.posZ <= 0.05 && horizontalSpeed > 0.2) {
+  // Vertical speed is zero on the ground and on roofs alike.
+  if (Math.abs(pose.velZ) < 0.05 && horizontalSpeed > 0.2) {
     if (lastFootstepPos) {
       const dx = pose.posX - lastFootstepPos.x;
       const dy = pose.posY - lastFootstepPos.y;
@@ -1504,12 +1505,15 @@ let adsBlend = 0;
 let recoilPitch = 0;
 let recoilYaw = 0;
 let recoilRecovery = 0;
-let sendLoadoutBits: ((bits: number) => void) | null = null;
+let loadoutSync: LoadoutSync | null = null;
 let footstepDistance = 0;
 let lastFootstepAt = 0;
 let lastFootstepPos: { x: number; y: number } | null = null;
 let reconnecting = false;
 let reconnectTimer: number | null = null;
+// Set from the first failure until a session is up, so the player always sees why nothing happens.
+let connectionProblem = false;
+const retryPolicy = createRetryPolicy();
 let activeSession: WebRtcSession | null = null;
 let activeCleanup: (() => void) | null = null;
 let activeProfile: LocalPlayerProfile | null = null;
@@ -1519,6 +1523,11 @@ const settings = createSettingsOverlay(document, {
   initialAudioSettings: savedAudioSettings,
   initialFxSettings: fxSettings,
   initialLoadoutBits: localLoadoutBits,
+  initialKillCamEnabled: killCamEnabled,
+  onKillCamEnabledChange: (next) => {
+    saveKillCamEnabled(next, localStorageRef);
+    killCam.setEnabled(next, window.performance.now());
+  },
   onSensitivityChange: (value) => {
     app.setLookSensitivity(value);
     hudStore.dispatch({ type: 'sensitivity', value });
@@ -1546,7 +1555,7 @@ const settings = createSettingsOverlay(document, {
   onLoadoutBitsChange: (nextBits) => {
     localLoadoutBits = nextBits;
     saveLoadoutBits(nextBits, localStorageRef);
-    sendLoadoutBits?.(nextBits);
+    loadoutSync?.request(nextBits, window.performance.now());
   }
 });
 settings.setAudioSettings(savedAudioSettings);
@@ -1554,6 +1563,10 @@ let settingsVisible = false;
 const setSettingsVisible = (visible: boolean) => {
   settingsVisible = visible;
   settings.setVisible(visible);
+  if (visible) {
+    // Keys held while the menu opens must not keep moving the player.
+    sampler?.reset?.();
+  }
   if (visible && typeof document.exitPointerLock === 'function') {
     document.exitPointerLock();
   }
@@ -1674,7 +1687,8 @@ const logPlayerCoords = () => {
   });
 };
 const refreshStatusVisibility = () => {
-  status.setVisible(debugOverlaysVisible || reconnecting);
+  status.setVisible(debugOverlaysVisible || reconnecting || connectionProblem);
+  status.element.dataset.problem = connectionProblem ? 'true' : 'false';
   status.setMetricsVisible(debugOverlaysVisible || metricsVisible);
   status.element.dataset.reconnect = reconnecting ? 'true' : 'false';
   status.element.dataset.debug = debugOverlaysVisible ? 'true' : 'false';
@@ -1717,10 +1731,17 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
+  if (event.code === 'KeyX') {
+    if (!event.repeat) {
+      killCam.skip(window.performance.now());
+    }
+    return;
+  }
   if (event.code === 'KeyN') {
     if (!event.repeat) {
       nameplatesVisible = !nameplatesVisible;
       remoteAvatars.setNameplatesVisible(nameplatesVisible);
+      killCam.setNameplatesVisible(nameplatesVisible);
     }
     return;
   }
@@ -1755,15 +1776,47 @@ window.addEventListener('blur', () => {
 
 if (!signalingUrl) {
   status.setState('disabled', 'Set VITE_SIGNALING_URL');
+  connectionProblem = true;
+  refreshStatusVisibility();
 } else if (!signalingAuthToken) {
   status.setState('disabled', 'Set VITE_SIGNALING_AUTH_TOKEN');
+  connectionProblem = true;
+  refreshStatusVisibility();
 } else {
   status.setState('idle', 'Awaiting pre-join');
   const storedProfile = loadProfile(localStorageRef);
-  const queueReconnectAttempt = () => {
+  const connectionActions = createConnectionActions(document, status.element, {
+    onRetry: () => {
+      retryPolicy.reset();
+      connectionActions.setMode('retrying');
+      if (activeProfile) {
+        void bootstrapNetwork(activeProfile);
+      }
+    },
+    // The pre-join screen is built once per page load and restores the saved name and character.
+    onLeave: () => window.location.reload()
+  });
+  window.addEventListener('beforeunload', () => {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  });
+  const queueReconnectAttempt = (reason: string) => {
     if (reconnectTimer !== null) {
       return;
     }
+    connectionProblem = true;
+    const retry = retryPolicy.next();
+    connectionActions.setMode(retry ? 'retrying' : 'failed');
+    if (!retry) {
+      status.setState('error', `Could not reach the server: ${reason}`);
+      document.exitPointerLock?.();
+      return;
+    }
+    status.setDetail(
+      `${reason}. Next try in ${retry.delayMs / 1000} s (${retry.attempt} of ${MAX_RETRY_ATTEMPTS})`
+    );
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null;
       if (!activeProfile) {
@@ -1773,7 +1826,7 @@ if (!signalingUrl) {
         return;
       }
       void bootstrapNetwork(activeProfile);
-    }, RECONNECT_DELAY_MS);
+    }, retry.delayMs);
   };
   const scheduleReconnect = (reason: string) => {
     if (!activeProfile) {
@@ -1797,14 +1850,15 @@ if (!signalingUrl) {
       }
     }
     status.setState('connecting', `Reconnecting: ${reason}`);
+    queueReconnectAttempt(`Reconnecting: ${reason}`);
     refreshStatusVisibility();
     refreshHudLockState();
-    queueReconnectAttempt();
   };
   const handlePlayerProfile = (profile: NetPlayerProfile) => {
     playerProfiles.set(profile.clientId, profile);
     playerLastSeenAt.set(profile.clientId, window.performance.now());
     remoteAvatars.setProfile(profile);
+    killCam.setProfile(profile);
     refreshScoreboard();
   };
 
@@ -1816,6 +1870,7 @@ if (!signalingUrl) {
     playerLastSeenAt.clear();
     localPlayerAlive = true;
     localConnectionId = null;
+    killCam.reset(window.performance.now());
     remoteAvatars.setLocalClientId(null);
     remoteTimeline.clear();
     refreshScoreboard();
@@ -1972,13 +2027,19 @@ if (!signalingUrl) {
       if (snapshot.clientId) {
         lastSnapshots.set(snapshot.clientId, snapshot);
         playerLastSeenAt.set(snapshot.clientId, now);
-        refreshScoreboard();
+        if (!previous || previous.kills !== snapshot.kills) {
+          refreshScoreboard();
+        }
+      }
+      if (isLocalSnapshot) {
+        loadoutSync?.observe(snapshot.loadoutBits, now);
       }
       if (snapshot.clientId && !isLocalSnapshot) {
         remoteTimeline.push(snapshot, now);
       } else {
         remoteTimeline.observe(snapshot.serverTick, now);
       }
+      killCam.recordSnapshot(snapshot, now);
       if (localConnectionId && snapshot.clientId && snapshot.clientId !== localConnectionId) {
         return;
       }
@@ -2363,15 +2424,20 @@ const debugFxLog = (...args: unknown[]) => {
       for (const event of batch.events) {
         switch (event.type) {
           case 'HitConfirmedFx': {
+            if (killCam.isActive()) {
+              // A late hit by a grenade of ours; on screen it would look like the killer's.
+              break;
+            }
             hudStore.dispatch({ type: 'hitmarker', killed: event.killed });
             app.triggerOutlineFlash({ killed: event.killed });
-            audio.play('impact', { group: 'sfx', volume: 0.8 });
+            liveAudio.play('impact', { group: 'sfx', volume: 0.8 });
             break;
           }
           case 'KillFeedFx': {
             const killer = resolvePlayerDisplayName(event.killerId);
             const victim = resolvePlayerDisplayName(event.victimId);
-            killFeedOverlay.push(`${killer} eliminated ${victim}`);
+            const weapon = describeKillWeapon(event.cause, event.weaponSlot);
+            killFeedOverlay.push(`${killer} eliminated ${victim}${weapon ? ` (${weapon})` : ''}`);
             break;
           }
           case 'ProjectileSpawnFx': {
@@ -2436,7 +2502,7 @@ const debugFxLog = (...args: unknown[]) => {
             // Spawn FX can be dropped on the unreliable stream, leaving projectileWeapon unknown.
             // In that case treat near impacts as likely grenade impacts (current projectile weapon set is grenade-only).
             const likelyGrenadeImpact = isGrenadeExplosion || projectileWeaponSlot === undefined;
-            audio.playPositional('impact', impactPos, { group: 'sfx', volume: 0.5 });
+            liveAudio.playPositional('impact', impactPos, { group: 'sfx', volume: 0.5 });
             app.spawnImpactVfx({
               position: impactPos,
               normal,
@@ -2456,7 +2522,7 @@ const debugFxLog = (...args: unknown[]) => {
                 seed: event.projectileId >>> 0
               });
             }
-            if (hitLocalPlayer || (likelyGrenadeImpact && localNearExplosion)) {
+            if (!killCam.isActive() && (hitLocalPlayer || (likelyGrenadeImpact && localNearExplosion))) {
               grenadeHitExplosionOverlay.trigger();
             }
             projectileWeaponSlotById.delete(event.projectileId);
@@ -2475,16 +2541,16 @@ const debugFxLog = (...args: unknown[]) => {
             }
             const position = resolveSnapshotPosition(event.shooterId);
             if (position) {
-              audio.playPositional(weapon.sounds.reload, position, { group: 'sfx', volume: 0.65 });
+              liveAudio.playPositional(weapon.sounds.reload, position, { group: 'sfx', volume: 0.65 });
             } else {
-              audio.play(weapon.sounds.reload, { group: 'sfx', volume: 0.65 });
+              liveAudio.play(weapon.sounds.reload, { group: 'sfx', volume: 0.65 });
             }
             break;
           }
           case 'NearMissFx': {
             const strength = Number.isFinite(event.strength) ? Math.max(0, Math.min(255, Math.floor(event.strength))) : 0;
             const volume = 0.15 + 0.25 * (strength / 255);
-            audio.play(event.shotSeq % 2 === 0 ? 'fx:whiz:1' : 'fx:whiz:2', { group: 'sfx', volume });
+            liveAudio.play(event.shotSeq % 2 === 0 ? 'fx:whiz:1' : 'fx:whiz:2', { group: 'sfx', volume });
             break;
           }
           case 'OverheatFx': {
@@ -2495,7 +2561,7 @@ const debugFxLog = (...args: unknown[]) => {
             const muzzlePos = aim?.muzzle ?? resolveSnapshotPosition(event.shooterId);
             const dir = aim?.dir ?? { x: 0, y: 0, z: -1 };
             if (muzzlePos) {
-              audio.playPositional('fx:overheat', muzzlePos, { group: 'sfx', volume: 0.65 });
+              liveAudio.playPositional('fx:overheat', muzzlePos, { group: 'sfx', volume: 0.65 });
               if (fxSettings.muzzleFlash) {
                 app.spawnImpactVfx({
                   position: muzzlePos,
@@ -2507,7 +2573,7 @@ const debugFxLog = (...args: unknown[]) => {
                 });
               }
             } else {
-              audio.play('fx:overheat', { group: 'sfx', volume: 0.65 });
+              liveAudio.play('fx:overheat', { group: 'sfx', volume: 0.65 });
             }
             break;
           }
@@ -2519,7 +2585,7 @@ const debugFxLog = (...args: unknown[]) => {
             const muzzlePos = aim?.muzzle ?? resolveSnapshotPosition(event.shooterId);
             const dir = aim?.dir ?? { x: 0, y: 0, z: -1 };
             if (muzzlePos) {
-              audio.playPositional('fx:vent', muzzlePos, { group: 'sfx', volume: 0.6 });
+              liveAudio.playPositional('fx:vent', muzzlePos, { group: 'sfx', volume: 0.6 });
               app.spawnImpactVfx({
                 position: muzzlePos,
                 normal: dir,
@@ -2529,7 +2595,7 @@ const debugFxLog = (...args: unknown[]) => {
                 ttl: 0.2
               });
             } else {
-              audio.play('fx:vent', { group: 'sfx', volume: 0.6 });
+              liveAudio.play('fx:vent', { group: 'sfx', volume: 0.6 });
             }
             break;
           }
@@ -2567,24 +2633,29 @@ const debugFxLog = (...args: unknown[]) => {
             }
             if (event.dryFire) {
               if (muzzlePos) {
-                audio.playPositional(weapon.sounds.dryFire, muzzlePos, { group: 'sfx', volume: 0.55 });
+                liveAudio.playPositional(weapon.sounds.dryFire, muzzlePos, { group: 'sfx', volume: 0.55 });
               } else {
-                audio.play(weapon.sounds.dryFire, { group: 'sfx', volume: 0.55 });
+                liveAudio.play(weapon.sounds.dryFire, { group: 'sfx', volume: 0.55 });
               }
             } else {
               const fireKey = resolveFireSound(weapon, event.shotSeq);
               const baseVolume = hasSuppressor ? 0.6 : hasCompensator ? 0.95 : 0.85;
               const playbackRate = isEnergy ? 0.95 + heatAmount * 0.25 : 1;
               if (muzzlePos) {
-                audio.playPositional(fireKey, muzzlePos, {
+                liveAudio.playPositional(fireKey, muzzlePos, {
                   group: 'sfx',
                   volume: baseVolume,
                   playbackRate
                 });
               } else {
-                audio.play(fireKey, { group: 'sfx', volume: baseVolume, playbackRate });
+                liveAudio.play(fireKey, { group: 'sfx', volume: baseVolume, playbackRate });
               }
-              if (fxSettings.muzzleFlash && muzzlePos && dir) {
+              // The traced muzzle is just in front of the eye; the shooter's own effects start at the
+              // gun on screen instead.
+              const isLocalShot = Boolean(localConnectionId) && event.shooterId === localConnectionId;
+              const viewmodelMuzzle = isLocalShot ? app.getViewmodelMuzzle() : null;
+              const flashPos = isLocalShot ? viewmodelMuzzle : muzzlePos;
+              if (fxSettings.muzzleFlash && flashPos && dir) {
                 const seed = (hashString(event.shooterId) ^ (event.shotSeq >>> 0)) >>> 0;
                 let size = weapon.kind === 'projectile' ? 0.42 : 0.34;
                 if (hasSuppressor) {
@@ -2596,7 +2667,7 @@ const debugFxLog = (...args: unknown[]) => {
                 if (hasOptic) {
                   size *= 0.95;
                 }
-                app.spawnMuzzleFlashVfx({ position: muzzlePos, dir, seed, size });
+                app.spawnMuzzleFlashVfx({ position: flashPos, dir, seed, size, followViewmodel: isLocalShot });
               }
               if (weapon.kind === 'hitscan' && trace && trace.showTracer && muzzlePos && fxSettings.tracers) {
                 let hitDistance = trace.hitDistance > 0 ? trace.hitDistance : weapon.range;
@@ -2630,13 +2701,18 @@ const debugFxLog = (...args: unknown[]) => {
                 } else if (hasCompensator) {
                   length *= 1.1;
                 }
-                app.spawnTracerVfx({
-                  origin: muzzlePos,
-                  dir: tracerDir,
-                  length
-                });
+                const fromGun = viewmodelMuzzle
+                  ? resolveViewmodelTracer(viewmodelMuzzle, advance(muzzlePos, trace.dir, length), trace.dir)
+                  : null;
+                if (fromGun || !viewmodelMuzzle) {
+                  app.spawnTracerVfx({
+                    origin: viewmodelMuzzle ?? muzzlePos,
+                    dir: fromGun?.dir ?? tracerDir,
+                    length: fromGun?.length ?? length
+                  });
+                }
               }
-              if (dir && muzzlePos) {
+              if (dir && muzzlePos && !killCam.isActive()) {
                 spawnCasingFromShot(weapon, muzzlePos, dir, event.shooterId, event.shotSeq);
               }
               remoteAvatars.pulseWeaponRecoil(event.shooterId, event.shotSeq, shooterLoadout);
@@ -2803,7 +2879,7 @@ const debugFxLog = (...args: unknown[]) => {
           case 'PickupTakenFx': {
             pickupManager.applyFx(event);
             if (localConnectionId && event.takerId === localConnectionId) {
-              audio.play('uiClick', { group: 'ui', volume: 0.6 });
+              liveAudio.play('uiClick', { group: 'ui', volume: 0.6 });
             }
             break;
           }
@@ -2829,6 +2905,7 @@ const debugFxLog = (...args: unknown[]) => {
         }
         debugFxLog('batch', { serverTick: batch.serverTick, counts: Object.fromEntries(counts.entries()) });
       }
+      killCam.recordEvents(batch);
       const immediate = queue.push(batch, now, remoteTimeline.getRenderTick() ?? app.getRenderTick());
       for (const dueBatch of immediate) {
         processGameEventBatch(dueBatch);
@@ -2871,6 +2948,8 @@ const debugFxLog = (...args: unknown[]) => {
         }
         localConnectionId = session.connectionId;
         remoteAvatars.setLocalClientId(localConnectionId);
+        killCam.setLocalClientId(localConnectionId);
+        killCam.setTickRate(session.serverHello.serverTickRate);
         refreshScoreboard();
         app.setOutlineTeam(resolveTeamIndex(localConnectionId));
         handlePlayerProfile({
@@ -2888,6 +2967,9 @@ const debugFxLog = (...args: unknown[]) => {
             : '';
         status.setState('connected', `conn ${session.connectionId}${keyframeDetail}`);
         reconnecting = false;
+        connectionProblem = false;
+        retryPolicy.reset();
+        connectionActions.setMode('hidden');
         if (reconnectTimer !== null) {
           window.clearTimeout(reconnectTimer);
           reconnectTimer = null;
@@ -2900,24 +2982,27 @@ const debugFxLog = (...args: unknown[]) => {
         app.setTickRate(session.serverHello.serverTickRate);
         app.setMapSeed(session.serverHello.mapSeed ?? 0);
         queue.setTickRate(session.serverHello.serverTickRate);
+        queue.setLocalClientId(localConnectionId);
         snapshotKeyframeInterval = session.serverHello.snapshotKeyframeInterval ?? null;
         updateMetrics();
         hudStore.dispatch({ type: 'weaponCooldown', value: app.getWeaponCooldown(currentWeaponSlot) });
         hudStore.dispatch({ type: 'abilityCooldowns', value: app.getAbilityCooldowns() });
 
-        sendLoadoutBits = (bits: number) => {
+        loadoutSync = createLoadoutSync((bits: number) => {
           const channel = session.unreliableChannel;
           if (!channel || channel.readyState !== 'open') {
             return;
           }
           channel.send(encodeSetLoadoutRequest(bits, session.nextClientMessageSeq(), session.getServerSeqAck()));
-        };
-        sendLoadoutBits(localLoadoutBits);
+        });
+        loadoutSync.request(localLoadoutBits, window.performance.now());
 
         sampler = createInputSampler({
           target: window,
           weaponSlots: WEAPON_DEFS.length,
-          isMouseActive: () => !settingsVisible && shouldApplyLook()
+          isMouseActive: () => !settingsVisible && shouldApplyLook(),
+          isKeyboardActive: () => !settingsVisible,
+          initialWeaponSlot: currentWeaponSlot
         });
         const lastFireTimes = new Map<number, number>();
         let clientShotSeq = 0;
@@ -2968,6 +3053,11 @@ const debugFxLog = (...args: unknown[]) => {
               cmd.grapple = false;
               cmd.shield = false;
               cmd.shockwave = false;
+            }
+            if (killCam.isActive()) {
+              // The player cannot see where they are turning, so keep the view they died with.
+              cmd.lookDeltaX = 0;
+              cmd.lookDeltaY = 0;
             }
             const lookX = cmd.lookDeltaX;
             const lookY = cmd.lookDeltaY;
@@ -3041,10 +3131,15 @@ const debugFxLog = (...args: unknown[]) => {
                     renderTick: remoteTimeline.getRenderTick() ?? -1,
                     inputSeq: cmd.inputSeq - 1
                   });
-                  const kick = resolveRecoilKick(weapon, localLoadoutBits, adsBlend, clientShotSeq);
-                  // Look pitch is positive downward, so an upward kick is negative.
-                  recoilPitch = Math.max(recoilPitch - kick.pitch, -0.6);
-                  recoilYaw = Math.max(-0.6, Math.min(0.6, recoilYaw + kick.yaw));
+                  // The server keeps the magazine at zero until a reload finishes, so this covers both.
+                  const own = localConnectionId ? lastSnapshots.get(localConnectionId) : undefined;
+                  const magazineEmpty = own?.weaponSlot === currentWeaponSlot && own.ammoInMag <= 0;
+                  if (!magazineEmpty) {
+                    const kick = resolveRecoilKick(weapon, localLoadoutBits, adsBlend, clientShotSeq);
+                    // Look pitch is positive downward, so an upward kick is negative.
+                    recoilPitch = Math.max(recoilPitch - kick.pitch, -0.6);
+                    recoilYaw = Math.max(-0.6, Math.min(0.6, recoilYaw + kick.yaw));
+                  }
                 }
               }
             }
@@ -3111,8 +3206,9 @@ const debugFxLog = (...args: unknown[]) => {
             window.clearInterval(remotePruneInterval);
             remotePruneInterval = null;
           }
-          sendLoadoutBits = null;
+          loadoutSync = null;
           remoteAvatars.dispose();
+          killCam.reset(window.performance.now());
           casingPool.dispose();
           // The next join only announces pickups that are active at that time.
           pickupManager.dispose();
@@ -3138,8 +3234,8 @@ const debugFxLog = (...args: unknown[]) => {
           scheduleReconnect(`network error (${detail})`);
         } else {
           status.setState('error', detail);
+          queueReconnectAttempt(detail);
           refreshStatusVisibility();
-          reconnecting = false;
           refreshHudLockState();
         }
         console.error('network bootstrap failed', error);
@@ -3149,6 +3245,7 @@ const debugFxLog = (...args: unknown[]) => {
   void (async () => {
     const catalog = await loadCharacterCatalog();
     remoteAvatars.setCatalog(catalog);
+    killCam.setCatalog(catalog);
     const prejoin = createPrejoinOverlay(document, {
       catalog,
       initialProfile: storedProfile ?? undefined,
@@ -3162,6 +3259,9 @@ const debugFxLog = (...args: unknown[]) => {
   })().catch((error: unknown) => {
     const detail = error instanceof Error ? error.message : String(error);
     status.setState('error', detail);
+    connectionProblem = true;
+    connectionActions.setMode('retrying');
+    refreshStatusVisibility();
     console.error('pre-join bootstrap failed', error);
   });
 }

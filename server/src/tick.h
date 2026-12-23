@@ -13,6 +13,9 @@ public:
   Clock::duration tick_duration() const;
   Clock::time_point next_tick_time() const;
   bool initialized() const;
+  // Most ticks one Advance returns. After a longer stall the rest are dropped, because running them
+  // all would only delay the server further.
+  int max_catch_up_ticks() const;
 
 private:
   int tick_rate_ = 1;
@@ -24,6 +27,7 @@ private:
 #ifdef AFPS_ENABLE_WEBRTC
 #include <atomic>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -58,9 +62,20 @@ private:
     double overheat_timer = 0.0;
   };
 
+  // A shot fired right after a weapon switch, held until the switch lockout ends.
+  struct DelayedShot {
+    FireWeaponRequest request;
+    double waited = 0.0;
+    double rewind_tick = 0.0;
+    double shooter_tick = 0.0;
+  };
+
   struct PlayerWeaponState {
     std::vector<WeaponSlotState> slots;
     int shot_seq = 0;
+    bool fired_since_spawn = false;
+    afps::combat::WeaponSwitchLockout switch_lockout;
+    std::optional<DelayedShot> delayed_shot;
   };
 
   struct PickupState {
@@ -73,6 +88,7 @@ private:
     std::string connection_id;
     FireWeaponRequest request;
     int received_tick = 0;
+    double rewind_tick = 0.0; // where the client was drawing its targets
   };
 
   void Run();

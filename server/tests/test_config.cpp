@@ -28,12 +28,18 @@ TEST_CASE("ParseArgs parses required flags") {
       "--map-seed",
       "42",
       "--map-mode",
-      "legacy"};
+      "legacy",
+      "--max-pending-connections",
+      "2",
+      "--handshake-timeout",
+      "12"};
   const int argc = static_cast<int>(sizeof(argv) / sizeof(argv[0]));
 
   const auto result = ParseArgs(argc, argv);
 
   CHECK(result.errors.empty());
+  CHECK(result.config.max_pending_connections == 2);
+  CHECK(result.config.handshake_timeout_seconds == 12);
   CHECK(result.config.host == "127.0.0.1");
   CHECK(result.config.port == 9000);
   CHECK(result.config.cert_path == "cert.pem");
@@ -181,4 +187,15 @@ TEST_CASE("ValidateConfig skips auth and TLS requirements for map signature dump
   const auto errors = ValidateConfig(config);
 
   CHECK(errors.empty());
+}
+
+TEST_CASE("ValidateConfig requires positive connection limits") {
+  ServerConfig config;
+  config.use_https = false;
+  config.auth_token = "secret";
+  CHECK(ValidateConfig(config).empty());
+
+  config.max_pending_connections = 0;
+  config.handshake_timeout_seconds = 0;
+  CHECK(ValidateConfig(config).size() == 2);
 }

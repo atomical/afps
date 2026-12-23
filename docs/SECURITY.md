@@ -32,7 +32,10 @@ HTTP layer (pre-routing):
 - Max request payload: `32 KiB`.
 
 Signaling layer:
-- Rate limit per session token and per connection ID.
+- Rate limit per session token and per connection ID. Unknown tokens and IDs are rejected without being counted.
+- A session may hold `--max-pending-connections` (default `4`) connections that have not finished the handshake; more are refused with `429 too_many_connections`.
+- Connections that have not finished the handshake after `--handshake-timeout` (default `30`) seconds are closed.
+- Neither limit caps the number of players or sessions.
 
 DataChannel layer:
 - Max message size: `4096` bytes.
@@ -42,8 +45,11 @@ DataChannel layer:
 - Pending input queue cap: `128` inputs.
 
 Abuse handling:
-- Invalid inputs increment a counter; connection closes after `max_invalid_inputs = 5`.
-- Rate-limit drops increment a counter; connection closes after `max_rate_limit_drops = 20`.
+- Counts are per message, and fade over time, so occasional faults and one-off bursts do not add up.
+- Invalid messages: the connection closes at `max_invalid_inputs = 5`, fading by `0.1`/sec. Reliable messages after the handshake count as invalid.
+- Rate-limit drops: the connection closes at `max_rate_limit_drops = 600`, fading by `10`/sec. A client that stalls for several seconds and sends its backlog at once stays connected.
+
+Session tokens and connection IDs come from OpenSSL's random generator, or the operating system's when OpenSSL is disabled.
 
 ---
 

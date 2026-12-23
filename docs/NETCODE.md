@@ -44,7 +44,7 @@ The server rejects non-monotonic sequences and logs abuse events.
 
 ## Tick model
 
-- Server tick: `60 Hz`.
+- Server tick: `60 Hz`. After a stall the server runs at most half a second of missed ticks and drops the rest.
 - Snapshot rate: `20 Hz`.
 - Client prediction uses the server tick rate after `ServerHello`.
 - Clients can read `snapshotKeyframeInterval` from `ServerHello` for diagnostics.
@@ -57,6 +57,7 @@ The server rejects non-monotonic sequences and logs abuse events.
 - Rewind is capped at 250 ms in total. If the ack is 0 or older than the recorded snapshots, targets are not rewound.
 - Only targets are rewound. Projectiles, explosions, and shockwaves use current positions.
 - A shot waits until the server has simulated the input it was fired after (`inputSeq`), for at most 10 ticks. It leaves from the point on the shooter's own last three ticks of movement closest to the camera position in the request, so it never starts anywhere the shooter was not.
+- Waiting does not change what a shot hits. The target tick, 250 ms limit included, is settled when the request arrives. A hitscan shot held for a weapon switch also keeps the shooter position it had when the hold began. Projectiles always start from the shooter's current position.
 - Shield state and facing are checked at the current tick.
 - Dead players have no pose history, so they do not block shots, and a rewind never reaches back past a respawn.
 
@@ -107,6 +108,7 @@ The server rejects non-monotonic sequences and logs abuse events.
 
 - Other players are played back from a buffer on one shared clock (`client/src/net/remote_timeline.ts`). The delay is one snapshot interval plus the measured arrival jitter, at most 150 ms.
 - Positions follow the snapshot velocities between snapshots, except across impacts and dashes, where they move in a straight line. Yaw turns the short way round. Weapon, flags and health change when playback reaches their snapshot.
+- Effects are shown at the tick they belong to. One that is over 150 ms late is dropped, except that the player's own shots, hit confirmations and kill feed entries are still shown up to 1 s late (`client/src/net/event_queue.ts`). A single long frame is enough to make them that late.
 - When snapshots are missing, players are extrapolated for up to 100 ms and then held. They glide back to the real path when data returns. Deaths, respawns and teleports snap.
 - `GameEvent` effects are played on the same clock, so they line up with the players on screen.
 - The camera glides between predicted ticks and eases server corrections in over about 0.2 s (`client/src/net/view_smoother.ts`). Corrections over 1.5 m, such as respawns, are applied at once. Mouse look turns the camera on every frame.

@@ -31,9 +31,17 @@ int TickAccumulator::Advance(Clock::time_point now) {
     return 0;
   }
   const auto elapsed = now - next_tick_time_;
-  const auto ticks = 1 + static_cast<int>(elapsed / tick_duration_);
-  next_tick_time_ += tick_duration_ * ticks;
-  return ticks;
+  const auto ticks_due = 1 + elapsed / tick_duration_;
+  if (ticks_due > max_catch_up_ticks()) {
+    next_tick_time_ = now + tick_duration_;
+    return max_catch_up_ticks();
+  }
+  next_tick_time_ += tick_duration_ * ticks_due;
+  return static_cast<int>(ticks_due);
+}
+
+int TickAccumulator::max_catch_up_ticks() const {
+  return std::max(1, tick_rate_ / 2);
 }
 
 int TickAccumulator::tick_rate() const {
@@ -308,8 +316,7 @@ bool EnvFlagEnabled(const char *raw) {
 }
 
 bool ShouldLogShotDebug() {
-  static const bool enabled = EnvFlagEnabled(std::getenv("AFPS_LOG_SHOTS"));
-  return enabled;
+  return EnvFlagEnabled(std::getenv("AFPS_LOG_SHOTS"));
 }
 
 std::string ShotDebugLogPath() {
@@ -323,10 +330,13 @@ std::string ShotDebugLogPath() {
 void WriteShotDebugLine(const std::string &line) {
   std::cout << line << "\n";
 
-  static const std::string path = ShotDebugLogPath();
+  static std::string path;
   static bool warned = false;
   static std::ofstream stream;
-  if (!stream.is_open()) {
+  if (std::string wanted = ShotDebugLogPath(); !stream.is_open() || wanted != path) {
+    path = std::move(wanted);
+    stream.close();
+    stream.clear();
     std::error_code ec;
     const std::filesystem::path fs_path(path);
     if (fs_path.has_parent_path()) {
@@ -422,9 +432,8 @@ void LogHitscanShotDebug(int server_tick, const std::string &shooter_id,
                          const std::string &final_hit_target, double final_hit_distance,
                          const afps::combat::Vec3 &final_hit_position,
                          const afps::combat::Vec3 &final_hit_normal, SurfaceType final_surface) {
-  const bool log_for_debug_shot = request.debug_enabled;
-  const bool log_for_env = ShouldLogShotDebug();
-  if (!log_for_debug_shot && !log_for_env) {
+  // Clients can only label a line, not turn logging on: it writes to disk on every shot.
+  if (!ShouldLogShotDebug()) {
     return;
   }
 
@@ -435,7 +444,7 @@ void LogHitscanShotDebug(int server_tick, const std::string &shooter_id,
       << ",\"shot_seq\":" << shot_seq << ",\"client_shot_seq\":" << request.client_shot_seq
       << ",\"estimated_tick\":" << estimated_tick << ",\"weapon_slot\":" << weapon_slot
       << ",\"weapon_id\":\"" << EscapeJsonText(weapon_id) << "\""
-      << ",\"log_mode\":\"" << (log_for_debug_shot ? "client_debug" : "env") << "\""
+      << ",\"log_mode\":\"" << (request.debug_enabled ? "client_debug" : "env") << "\""
       << ",\"max_range\":" << (std::isfinite(max_range) ? max_range : -1.0)
       << ",\"intended_distance\":" << (std::isfinite(intended_distance) ? intended_distance : -1.0)
       << ",\"client_debug\":{\"enabled\":" << (request.debug_enabled ? "true" : "false")
@@ -487,7 +496,7 @@ void LogHitscanShotDebug(int server_tick, const std::string &shooter_id,
 
 void LogClientDecalDebug(int server_tick, const std::string &connection_id, const InputCmd &cmd,
                          const afps::sim::PlayerState *player_state) {
-  if (!cmd.debug_decal_report_present) {
+  if (!cmd.debug_decal_report_present || !ShouldLogShotDebug()) {
     return;
   }
 
@@ -944,6 +953,9 @@ void TickLoop::Step() {
   struct FireEvent {
     std::string connection_id;
     FireWeaponRequest request;
+    double rewind_tick = 0.0;
+    double waited = 0.0; // seconds held back by the weapon switch lockout
+    std::optional<double> shooter_tick; // set once the shot has been held back
   };
   std::vector<FireEvent> fire_events;
   struct ShockwaveEvent {
@@ -971,6 +983,17 @@ void TickLoop::Step() {
       iter->second.push_back(event);
     }
   };
+  auto emit_hit_confirmed = [&](const std::string &attacker_id, const std::string &target_id,
+                                const afps::combat::DamageResult &dealt) {
+    if (attacker_id == target_id) {
+      return; // splash damage to yourself is not a hit
+    }
+    HitConfirmedFx hit;
+    hit.target_id = target_id;
+    hit.damage = dealt.applied;
+    hit.killed = dealt.killed;
+    emit_fx_to(attacker_id, hit);
+  };
   auto emit_reliable_decal_to = [&](const std::string &connection_id, const FxEventData &event) {
     auto iter = reliable_decal_events.find(connection_id);
     if (iter != reliable_decal_events.end()) {
@@ -982,13 +1005,16 @@ void TickLoop::Step() {
       entry.second.push_back(event);
     }
   };
-  auto emit_kill_feed_all = [&](const std::string &killer_id, const std::string &victim_id) {
+  auto emit_kill_feed_all = [&](const std::string &killer_id, const std::string &victim_id, KillCause cause,
+                                int weapon_slot) {
     if (killer_id.empty() || victim_id.empty()) {
       return;
     }
     KillFeedFx kill_event;
     kill_event.killer_id = killer_id;
     kill_event.victim_id = victim_id;
+    kill_event.cause = cause;
+    kill_event.weapon_slot = static_cast<uint8_t>(std::max(0, weapon_slot));
     emit_reliable_decal_all(kill_event);
   };
   auto to_spawn_fx = [](const TickLoop::PickupState &pickup) {
@@ -1151,6 +1177,9 @@ void TickLoop::Step() {
       state.slots[i].heat = 0.0;
       state.slots[i].overheat_timer = 0.0;
     }
+    state.fired_since_spawn = false;
+    state.switch_lockout = {};
+    state.delayed_shot.reset();
     // shot_seq keeps counting across respawns: clients drop repeated shooter/shot_seq pairs.
   };
 
@@ -1194,8 +1223,23 @@ void TickLoop::Step() {
   }
 
   for (auto &batch : store_.DrainAllFireRequests()) {
+    const auto ack_iter = snapshot_acks_.find(batch.connection_id);
     for (auto &request : batch.requests) {
-      pending_fires_.push_back({batch.connection_id, std::move(request), server_tick_});
+      // Targets are rewound to the tick the client was drawing, as far as the snapshot it acked
+      // bears that out. Settled on arrival, so a shot that has to wait still hits what was aimed at.
+      const double rewind_tick = afps::combat::ResolveRewindTick(
+          ack_iter == snapshot_acks_.end() ? nullptr : &ack_iter->second, request.server_seq_ack,
+          server_tick_, accumulator_.tick_rate(), request.render_tick);
+      pending_fires_.push_back(
+          {batch.connection_id, std::move(request), server_tick_, rewind_tick});
+    }
+  }
+  for (auto &entry : weapon_states_) {
+    if (entry.second.delayed_shot) {
+      const auto &delayed = *entry.second.delayed_shot;
+      fire_events.push_back({entry.first, delayed.request, delayed.rewind_tick, delayed.waited,
+                             delayed.shooter_tick});
+      entry.second.delayed_shot.reset();
     }
   }
   // Inputs wait in the queue, so a shot waits too: it is fired once the shooter stands where they
@@ -1208,7 +1252,7 @@ void TickLoop::Step() {
       ++iter;
       continue;
     }
-    fire_events.push_back({iter->connection_id, std::move(iter->request)});
+    fire_events.push_back({iter->connection_id, std::move(iter->request), iter->rewind_tick});
     iter = pending_fires_.erase(iter);
   }
 
@@ -1235,17 +1279,9 @@ void TickLoop::Step() {
         slot_state.ammo_in_mag = 0;
         continue;
       }
-      const int base_max = std::max(0, weapon->max_ammo_in_mag);
-      const int next_max = resolve_max_ammo(weapon, next_bits);
-      if (next_max <= 0) {
-        slot_state.ammo_in_mag = 0;
-        continue;
-      }
-      if (next_max > base_max && slot_state.ammo_in_mag >= base_max) {
-        slot_state.ammo_in_mag = next_max;
-      } else {
-        slot_state.ammo_in_mag = std::min(slot_state.ammo_in_mag, next_max);
-      }
+      slot_state.ammo_in_mag = afps::combat::MagazineAfterLoadoutChange(
+          slot_state.ammo_in_mag, resolve_max_ammo(weapon, next_bits),
+          weapon_state.fired_since_spawn);
     }
   }
 
@@ -1393,6 +1429,7 @@ void TickLoop::Step() {
   for (auto &entry : weapon_states_) {
     const uint32_t loadout_bits = resolve_loadout_bits(entry.first);
     auto &state = entry.second;
+    afps::combat::UpdateSwitchLockout(state.switch_lockout, dt);
     for (size_t i = 0; i < state.slots.size(); ++i) {
       auto &slot_state = state.slots[i];
       if (slot_state.cooldown > 0.0) {
@@ -1468,22 +1505,18 @@ void TickLoop::Step() {
         if (std::isfinite(hit.impulse.z)) {
           target_state_iter->second.vel_z += hit.impulse.z;
         }
-        bool killed = false;
+        afps::combat::DamageResult dealt;
         if (hit.damage > 0.0) {
           const bool shield_active = target_state_iter->second.shield_active;
           const bool shield_facing =
               shield_active ? resolve_shield_facing(hit.target_id, event.origin) : true;
-          killed = afps::combat::ApplyDamageWithShield(target_combat_iter->second, attacker,
-                                                       hit.damage, shield_active && shield_facing,
-                                                       sim_config_.shield_damage_multiplier);
-          HitConfirmedFx hit_event;
-          hit_event.target_id = hit.target_id;
-          hit_event.damage = hit.damage;
-          hit_event.killed = killed;
-          emit_fx_to(event.connection_id, hit_event);
+          dealt = afps::combat::DealDamage(target_combat_iter->second, attacker, hit.damage,
+                                           shield_active && shield_facing,
+                                           sim_config_.shield_damage_multiplier);
+          emit_hit_confirmed(event.connection_id, hit.target_id, dealt);
         }
-        if (killed) {
-          emit_kill_feed_all(event.connection_id, hit.target_id);
+        if (dealt.killed) {
+          emit_kill_feed_all(event.connection_id, hit.target_id, KillCause::Shockwave, 0);
           target_state_iter->second.vel_x = 0.0;
           target_state_iter->second.vel_y = 0.0;
           target_state_iter->second.vel_z = 0.0;
@@ -1531,6 +1564,14 @@ void TickLoop::Step() {
     return static_cast<uint16_t>(std::llround(clamped * 65535.0));
   };
 
+  // The shooter fires from their own path, at the point their camera was.
+  auto resolve_shooter_tick = [&](const FireEvent &event) {
+    return event.shooter_tick.value_or(afps::combat::ResolveShooterTick(
+        pose_histories_[event.connection_id],
+        {event.request.origin_x, event.request.origin_y, event.request.origin_z}, server_tick_,
+        sim_config_));
+  };
+
   for (const auto &event : fire_events) {
     auto shooter_iter = combat_states_.find(event.connection_id);
     if (shooter_iter == combat_states_.end() || !shooter_iter->second.alive) {
@@ -1563,6 +1604,20 @@ void TickLoop::Step() {
     if (slot_state.overheat_timer > 0.0) {
       continue;
     }
+    auto &weapon_state = weapon_state_iter->second;
+    if (!afps::combat::CanFireFromSlot(weapon_state.switch_lockout, active_slot)) {
+      // Hold the shot instead of dropping it: the client has already counted it as fired. Only one
+      // is held, for the weapon selected last.
+      auto &delayed = weapon_state.delayed_shot;
+      if (!delayed || delayed->request.weapon_slot != event.request.weapon_slot) {
+        delayed = DelayedShot{event.request, event.waited + dt, event.rewind_tick,
+                              resolve_shooter_tick(event)};
+      }
+      continue;
+    }
+    afps::combat::StartSwitchLockout(weapon_state.switch_lockout, active_slot);
+    weapon_state.delayed_shot.reset();
+    weapon_state.fired_since_spawn = true;
 
     weapon_state_iter->second.shot_seq += 1;
     const int shot_seq = weapon_state_iter->second.shot_seq;
@@ -1582,7 +1637,9 @@ void TickLoop::Step() {
     const auto shot_dir = ApplySpread(dir, spread_deg, spread_seed);
     const auto shot_view = ViewFromDirection(shot_dir);
     OctEncoded16 dir_oct = EncodeOct16(shot_dir.x, shot_dir.y, shot_dir.z);
-    const double weapon_cooldown = weapon->cooldown_seconds;
+    // The cooldown runs from when the shot was requested, so a delayed shot does not also delay the
+    // next one.
+    const double weapon_cooldown = std::max(0.0, weapon->cooldown_seconds - event.waited);
 
     if (slot_state.ammo_in_mag <= 0) {
       afps::combat::StartFireCooldown(slot_state.cooldown, weapon_cooldown);
@@ -1632,20 +1689,10 @@ void TickLoop::Step() {
       }
     }
 
-    // Targets are rewound to the tick the client was drawing, as far as the snapshot it acked bears
-    // that out. The shooter fires from their own path, at the point their camera was.
-    const auto ack_iter = snapshot_acks_.find(event.connection_id);
-    const double estimated_tick = afps::combat::ResolveRewindTick(
-        ack_iter == snapshot_acks_.end() ? nullptr : &ack_iter->second,
-        event.request.server_seq_ack, server_tick_, accumulator_.tick_rate(),
-        event.request.render_tick);
-
+    const double estimated_tick = event.rewind_tick;
     if (weapon->kind == afps::weapons::WeaponKind::kHitscan) {
       const auto &shooter_history = pose_histories_[event.connection_id];
-      const double shooter_tick = afps::combat::ResolveShooterTick(
-          shooter_history,
-          {event.request.origin_x, event.request.origin_y, event.request.origin_z}, server_tick_,
-          sim_config_);
+      const double shooter_tick = resolve_shooter_tick(event);
       afps::sim::PlayerState shooter_pose = state_iter->second;
       shooter_history.SampleAt(shooter_tick, shooter_pose);
       const double shooter_eye_height =
@@ -1773,7 +1820,7 @@ void TickLoop::Step() {
                                                   : Add(origin, Mul(shot_dir, hit_distance));
       ShadowDetailedWorldHit shadow_world_hit;
       bool shadow_world_checked = false;
-      if (event.request.debug_enabled || ShouldLogShotDebug()) {
+      if (ShouldLogShotDebug()) {
         shadow_world_checked = collision_mesh_enabled;
         if (shadow_world_checked) {
           shadow_world_hit = ResolveShadowDetailedWorldHitscan(
@@ -1791,7 +1838,7 @@ void TickLoop::Step() {
 
       if (hit_kind == HitKind::Player) {
         auto target_iter = combat_states_.find(hit_target);
-        bool killed = false;
+        afps::combat::DamageResult dealt;
         bool shield_active = false;
         bool shield_facing = true;
         if (target_iter != combat_states_.end()) {
@@ -1802,11 +1849,11 @@ void TickLoop::Step() {
           if (shield_active) {
             shield_facing = resolve_shield_facing(hit_target, muzzle);
           }
-          killed = afps::combat::ApplyDamageWithShield(
+          dealt = afps::combat::DealDamage(
               target_iter->second, &shooter_iter->second, weapon->damage,
               shield_active && shield_facing, sim_config_.shield_damage_multiplier);
-          if (killed) {
-            emit_kill_feed_all(event.connection_id, hit_target);
+          if (dealt.killed) {
+            emit_kill_feed_all(event.connection_id, hit_target, KillCause::Hitscan, active_slot);
             auto &target_state = players_[hit_target];
             target_state.vel_x = 0.0;
             target_state.vel_y = 0.0;
@@ -1818,11 +1865,7 @@ void TickLoop::Step() {
         if (shield_active && shield_facing) {
           surface_type = SurfaceType::Energy;
         }
-        HitConfirmedFx confirmed;
-        confirmed.target_id = hit_target;
-        confirmed.damage = weapon->damage;
-        confirmed.killed = killed;
-        emit_fx_to(event.connection_id, confirmed);
+        emit_hit_confirmed(event.connection_id, hit_target, dealt);
       }
 
       if (max_range > 0.0) {
@@ -1917,6 +1960,7 @@ void TickLoop::Step() {
         afps::combat::ProjectileState projectile;
         projectile.id = next_projectile_id_++;
         projectile.owner_id = event.connection_id;
+        projectile.weapon_slot = active_slot;
         projectile.position = muzzle;
         projectile.velocity = {shot_dir.x * weapon->projectile_speed,
                                shot_dir.y * weapon->projectile_speed,
@@ -2058,16 +2102,13 @@ void TickLoop::Step() {
           if (shield_active) {
             shield_facing = resolve_shield_facing(hit.target_id, impact.position);
           }
-          const bool killed = afps::combat::ApplyDamageWithShield(
+          const auto dealt = afps::combat::DealDamage(
               target_iter->second, attacker, hit.damage, shield_active && shield_facing,
               sim_config_.shield_damage_multiplier);
-          HitConfirmedFx hit_event;
-          hit_event.target_id = hit.target_id;
-          hit_event.damage = hit.damage;
-          hit_event.killed = killed;
-          emit_fx_to(projectile.owner_id, hit_event);
-          if (killed) {
-            emit_kill_feed_all(projectile.owner_id, hit.target_id);
+          emit_hit_confirmed(projectile.owner_id, hit.target_id, dealt);
+          if (dealt.killed) {
+            emit_kill_feed_all(projectile.owner_id, hit.target_id, KillCause::Explosion,
+                               projectile.weapon_slot);
             auto &target_state = players_[hit.target_id];
             target_state.vel_x = 0.0;
             target_state.vel_y = 0.0;

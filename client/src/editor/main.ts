@@ -936,25 +936,15 @@ const main = async () => {
     await loadWeapon();
   });
 
+  // Browsing weapons or scopes only shows the resolved offset; editing it creates the override.
   weaponSelect.addEventListener('change', async () => {
-    if (getEditScope() === 'weapon') {
-      runUndoableMutation(() => {
-        ensureOffsetRef(getCurrentMountEntry(), getCurrentWeaponId(), 'weapon');
-      });
-    }
     refreshFromState();
     await loadWeapon();
   });
 
   scopeSelect.addEventListener('change', () => {
-    runUndoableMutation(() => {
-      const scope = getEditScope();
-      if (scope === 'weapon') {
-        ensureOffsetRef(getCurrentMountEntry(), getCurrentWeaponId(), scope);
-      }
-      applyOffsetNode(getCurrentResolvedOffset());
-      syncOffsetFromNode();
-    });
+    applyOffsetNode(getCurrentResolvedOffset());
+    refreshFromState();
   });
 
   handBoneInput.addEventListener('change', () => {

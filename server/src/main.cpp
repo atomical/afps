@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -516,6 +517,9 @@ int main(int argc, char **argv) {
   signaling_config.turn_ttl_seconds = parse.config.turn_ttl_seconds;
   signaling_config.snapshot_keyframe_interval = parse.config.snapshot_keyframe_interval;
   signaling_config.map_seed = parse.config.map_seed;
+  signaling_config.max_pending_connections = parse.config.max_pending_connections;
+  signaling_config.handshake_timeout =
+      std::chrono::seconds(parse.config.handshake_timeout_seconds);
   std::filesystem::path manifest_path;
   if (!parse.config.character_manifest_path.empty()) {
     manifest_path = parse.config.character_manifest_path;
@@ -540,6 +544,16 @@ int main(int argc, char **argv) {
   TickLoop tick_loop(signaling_store, kServerTickRate,
                      parse.config.snapshot_keyframe_interval, parse.config.map_seed, map_options);
   tick_loop.Start();
+
+  // Unknown tokens and ids are not counted, because the store rejects them cheaply and a bucket for
+  // each would let clients grow the limiters with made-up strings.
+  auto allow_session = [&](const std::string &session_token) {
+    return !signaling_store.HasSession(session_token) || session_limiter.AllowNow(session_token);
+  };
+  auto allow_connection = [&](const std::string &session_token, const std::string &connection_id) {
+    return allow_session(session_token) && (!signaling_store.HasConnection(connection_id) ||
+                                            connection_limiter.AllowNow(connection_id));
+  };
 #endif
 
   auto configure_server = [&](auto &server) {
@@ -630,7 +644,7 @@ int main(int argc, char **argv) {
         RespondError(res, 400, "invalid_request", parsed.error);
         return;
       }
-      if (!session_limiter.AllowNow(parsed.request.session_token)) {
+      if (!allow_session(parsed.request.session_token)) {
         res.status = 429;
         res.set_content(kRateLimitedJson, "application/json");
         return;
@@ -639,7 +653,8 @@ int main(int argc, char **argv) {
       auto result = signaling_store.CreateConnection(parsed.request.session_token,
                                                       std::chrono::milliseconds(2000));
       if (!result.ok || !result.value.has_value()) {
-        RespondError(res, 401, SignalingStore::ErrorCode(result.error),
+        const int status = result.error == SignalingError::TooManyConnections ? 429 : 401;
+        RespondError(res, status, SignalingStore::ErrorCode(result.error),
                      "failed to create connection");
         return;
       }
@@ -655,8 +670,7 @@ int main(int argc, char **argv) {
         RespondError(res, 400, "invalid_request", parsed.error);
         return;
       }
-      if (!session_limiter.AllowNow(parsed.request.session_token) ||
-          !connection_limiter.AllowNow(parsed.request.connection_id)) {
+      if (!allow_connection(parsed.request.session_token, parsed.request.connection_id)) {
         res.status = 429;
         res.set_content(kRateLimitedJson, "application/json");
         return;
@@ -681,8 +695,7 @@ int main(int argc, char **argv) {
         RespondError(res, 400, "invalid_request", parsed.error);
         return;
       }
-      if (!session_limiter.AllowNow(parsed.request.session_token) ||
-          !connection_limiter.AllowNow(parsed.request.connection_id)) {
+      if (!allow_connection(parsed.request.session_token, parsed.request.connection_id)) {
         res.status = 429;
         res.set_content(kRateLimitedJson, "application/json");
         return;
@@ -705,7 +718,7 @@ int main(int argc, char **argv) {
       }
       const auto session_token = req.get_param_value("sessionToken");
       const auto connection_id = req.get_param_value("connectionId");
-      if (!session_limiter.AllowNow(session_token) || !connection_limiter.AllowNow(connection_id)) {
+      if (!allow_connection(session_token, connection_id)) {
         res.status = 429;
         res.set_content(kRateLimitedJson, "application/json");
         return;

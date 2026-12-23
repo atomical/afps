@@ -4,6 +4,7 @@
 
 import * as flatbuffers from 'flatbuffers';
 
+import { KillCause } from '../../afps/protocol/kill-cause.js';
 
 
 export class KillFeedFx implements flatbuffers.IUnpackableObject<KillFeedFxT> {
@@ -38,8 +39,18 @@ victimId(optionalEncoding?:any):string|Uint8Array|null {
   return offset ? this.bb!.__string(this.bb_pos + offset, optionalEncoding) : null;
 }
 
+cause():KillCause {
+  const offset = this.bb!.__offset(this.bb_pos, 8);
+  return offset ? this.bb!.readUint8(this.bb_pos + offset) : KillCause.Unknown;
+}
+
+weaponSlot():number {
+  const offset = this.bb!.__offset(this.bb_pos, 10);
+  return offset ? this.bb!.readUint8(this.bb_pos + offset) : 0;
+}
+
 static startKillFeedFx(builder:flatbuffers.Builder) {
-  builder.startObject(2);
+  builder.startObject(4);
 }
 
 static addKillerId(builder:flatbuffers.Builder, killerIdOffset:flatbuffers.Offset) {
@@ -50,22 +61,34 @@ static addVictimId(builder:flatbuffers.Builder, victimIdOffset:flatbuffers.Offse
   builder.addFieldOffset(1, victimIdOffset, 0);
 }
 
+static addCause(builder:flatbuffers.Builder, cause:KillCause) {
+  builder.addFieldInt8(2, cause, KillCause.Unknown);
+}
+
+static addWeaponSlot(builder:flatbuffers.Builder, weaponSlot:number) {
+  builder.addFieldInt8(3, weaponSlot, 0);
+}
+
 static endKillFeedFx(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createKillFeedFx(builder:flatbuffers.Builder, killerIdOffset:flatbuffers.Offset, victimIdOffset:flatbuffers.Offset):flatbuffers.Offset {
+static createKillFeedFx(builder:flatbuffers.Builder, killerIdOffset:flatbuffers.Offset, victimIdOffset:flatbuffers.Offset, cause:KillCause, weaponSlot:number):flatbuffers.Offset {
   KillFeedFx.startKillFeedFx(builder);
   KillFeedFx.addKillerId(builder, killerIdOffset);
   KillFeedFx.addVictimId(builder, victimIdOffset);
+  KillFeedFx.addCause(builder, cause);
+  KillFeedFx.addWeaponSlot(builder, weaponSlot);
   return KillFeedFx.endKillFeedFx(builder);
 }
 
 unpack(): KillFeedFxT {
   return new KillFeedFxT(
     this.killerId(),
-    this.victimId()
+    this.victimId(),
+    this.cause(),
+    this.weaponSlot()
   );
 }
 
@@ -73,13 +96,17 @@ unpack(): KillFeedFxT {
 unpackTo(_o: KillFeedFxT): void {
   _o.killerId = this.killerId();
   _o.victimId = this.victimId();
+  _o.cause = this.cause();
+  _o.weaponSlot = this.weaponSlot();
 }
 }
 
 export class KillFeedFxT implements flatbuffers.IGeneratedObject {
 constructor(
   public killerId: string|Uint8Array|null = null,
-  public victimId: string|Uint8Array|null = null
+  public victimId: string|Uint8Array|null = null,
+  public cause: KillCause = KillCause.Unknown,
+  public weaponSlot: number = 0
 ){}
 
 
@@ -89,7 +116,9 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
 
   return KillFeedFx.createKillFeedFx(builder,
     killerId,
-    victimId
+    victimId,
+    this.cause,
+    this.weaponSlot
   );
 }
 }

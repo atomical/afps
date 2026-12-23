@@ -537,7 +537,9 @@ std::vector<uint8_t> BuildGameEventBatch(const GameEventBatch &event, uint32_t m
             const auto offset = afps::protocol::CreateKillFeedFx(
                 builder,
                 killer_id,
-                victim_id);
+                victim_id,
+                static_cast<afps::protocol::KillCause>(typed.cause),
+                typed.weapon_slot);
             types.push_back(afps::protocol::FxEvent::KillFeedFx);
             payloads.push_back(offset.Union());
             return;

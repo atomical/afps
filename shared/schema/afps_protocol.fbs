@@ -41,6 +41,13 @@ enum PickupKind:ubyte {
   Weapon = 2
 }
 
+enum KillCause:ubyte {
+  Unknown = 0,
+  Hitscan = 1,
+  Explosion = 2,
+  Shockwave = 3
+}
+
 table ShotFiredFx {
   shooter_id:string;
   weapon_slot:ubyte;
@@ -96,6 +103,8 @@ table HitConfirmedFx {
 table KillFeedFx {
   killer_id:string;
   victim_id:string;
+  cause:KillCause;
+  weapon_slot:ubyte;
 }
 
 table ProjectileSpawnFx {

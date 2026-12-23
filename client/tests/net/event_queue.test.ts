@@ -220,4 +220,46 @@ describe('GameEventQueue', () => {
     queue.drain(5);
     expect(queue.drain(5)).toEqual([]);
   });
+
+  const shots = (serverTick: number): GameEventBatch => ({
+    type: 'GameEventBatch',
+    serverTick,
+    events: ['me', 'them'].map((shooterId) => ({
+      type: 'ShotFiredFx' as const,
+      shooterId,
+      weaponSlot: 0,
+      shotSeq: serverTick,
+      dryFire: false
+    }))
+  });
+  const shooters = (batches: GameEventBatch[]) =>
+    batches.flatMap((batch) => batch.events.map((event) => ('shooterId' in event ? event.shooterId : event.type)));
+
+  it("still shows the player's own shots after a long frame", () => {
+    const queue = new GameEventQueue({ tickRate: 60 });
+    queue.setLocalClientId('me');
+    queue.drain(100);
+    queue.push(shots(102), 0, 100);
+    // 250 ms without a frame: other players' effects are stale by now.
+    expect(shooters(queue.drain(115))).toEqual(['me']);
+    expect(shooters(queue.push(shots(103), 0, 115))).toEqual(['me']);
+    // Not after a whole second, when they would look like new shots.
+    queue.push(shots(120), 0, 115);
+    expect(queue.drain(181)).toEqual([]);
+  });
+
+  it('keeps hit and kill confirmations that would otherwise be too late', () => {
+    const queue = new GameEventQueue({ tickRate: 60 });
+    queue.drain(100);
+    const late: GameEventBatch = {
+      type: 'GameEventBatch',
+      serverTick: 80,
+      events: [
+        { type: 'HitConfirmedFx', targetId: 'them', damage: 10, killed: true },
+        { type: 'KillFeedFx', killerId: 'me', victimId: 'them', cause: 1, weaponSlot: 0 },
+        { type: 'NearMissFx', shooterId: 'them', shotSeq: 1, strength: 1 }
+      ]
+    };
+    expect(queue.push(late, 0, 100)[0]?.events.map((event) => event.type)).toEqual(['HitConfirmedFx', 'KillFeedFx']);
+  });
 });

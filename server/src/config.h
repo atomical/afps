@@ -22,6 +22,8 @@ struct ServerConfig {
   std::string map_manifest_path;
   bool dump_map_signature = false;
   std::string character_manifest_path;
+  int max_pending_connections = 4;
+  int handshake_timeout_seconds = 30;
   bool use_https = true;
   bool show_help = false;
 };

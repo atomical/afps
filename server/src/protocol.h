@@ -159,6 +159,13 @@ enum class SurfaceType : uint8_t {
   Energy = 3,
 };
 
+enum class KillCause : uint8_t {
+  Unknown = 0,
+  Hitscan = 1,
+  Explosion = 2,
+  Shockwave = 3
+};
+
 enum class PickupKind : uint8_t {
   Health = 1,
   Weapon = 2,
@@ -219,6 +226,9 @@ struct HitConfirmedFx {
 struct KillFeedFx {
   std::string killer_id;
   std::string victim_id;
+  KillCause cause = KillCause::Unknown;
+  // Slot the lethal shot was fired from. Only meaningful for hitscan and explosion kills.
+  uint8_t weapon_slot = 0;
 };
 
 struct ProjectileSpawnFx {

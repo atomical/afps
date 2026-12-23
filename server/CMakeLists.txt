@@ -128,6 +128,7 @@ if (AFPS_ENABLE_WEBRTC)
     tests/test_rtc_echo.cpp
     tests/test_signaling.cpp
     tests/test_signaling_json.cpp
+    tests/test_tick_loop.cpp
   )
 endif()
 

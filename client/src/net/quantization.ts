@@ -65,13 +65,13 @@ export const decodeOct16 = (octX: number, octY: number): Vec3 => {
   }
   let x = clamp(Math.round(octX), -INT16_MAX, INT16_MAX) / INT16_MAX;
   let y = clamp(Math.round(octY), -INT16_MAX, INT16_MAX) / INT16_MAX;
-  let z = 1 - Math.abs(x) - Math.abs(y);
+  // Negative for the lower hemisphere; it must not be recomputed from the unfolded x and y.
+  const z = 1 - Math.abs(x) - Math.abs(y);
   if (z < 0) {
     const ox = x;
     const oy = y;
     x = (1 - Math.abs(oy)) * signNotZero(ox);
     y = (1 - Math.abs(ox)) * signNotZero(oy);
-    z = 1 - Math.abs(x) - Math.abs(y);
   }
   return normalize({ x, y, z });
 };

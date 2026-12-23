@@ -7,6 +7,10 @@ import sys
 from pathlib import Path
 
 
+# Placement units to metres; MAP_SCALE in client/src/environment/procedural_map.ts.
+MAP_SCALE = 2.5
+
+
 def load_json(path: Path):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -81,7 +85,7 @@ def main() -> int:
         if scale is not None:
             if not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
                 errors.append(f"placement[{idx}] invalid scale {scale}")
-        if abs(x) > half_size or abs(z) > half_size:
+        if abs(x) * MAP_SCALE > half_size or abs(z) * MAP_SCALE > half_size:
             errors.append(f"placement[{idx}] {file_name} outside arenaHalfSize ({x}, {z})")
         if file_name.startswith("roads/road-"):
             if not is_on_grid(x, 4.0) or not is_on_grid(z, 4.0) or abs(y) > 1e-6:

@@ -130,6 +130,40 @@ canvas {
   font-size: 12px;
 }
 
+.status-overlay[data-problem='true'] {
+  top: 30%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 60;
+  width: min(520px, 90vw);
+  text-align: center;
+  /* Clicks outside the buttons still reach the canvas. */
+  pointer-events: none;
+}
+
+.status-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.status-actions[hidden],
+.status-actions button[hidden] {
+  display: none;
+}
+
+.status-actions button {
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
 .hud-overlay {
   position: absolute;
   inset: 0;
@@ -853,4 +887,62 @@ canvas {
     max-height: none;
     padding-right: 0;
   }
+}
+
+.killcam-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: center;
+  color: #e9eef6;
+}
+
+.killcam-overlay[data-visible='false'] {
+  display: none;
+}
+
+.killcam-title,
+.killcam-caption {
+  padding: 14px 16px;
+  background: rgba(8, 11, 16, 0.82);
+}
+
+.killcam-title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: #ff8f8f;
+}
+
+.killcam-killer {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.killcam-weapon {
+  margin-top: 2px;
+  font-size: 13px;
+  color: #c9d6e1;
+}
+
+.killcam-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8ca2bc;
+}
+
+[data-killcam='true'] .hud-healthbar,
+[data-killcam='true'] .hud-info {
+  visibility: hidden;
+}
+
+[data-killcam='true'] .kill-feed-overlay {
+  bottom: 110px;
 }

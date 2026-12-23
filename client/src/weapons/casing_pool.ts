@@ -84,12 +84,15 @@ export const createCasingPool = ({
   three,
   scene,
   audio,
-  impactSounds
+  impactSounds,
+  getSurfaceHeight = () => 0
 }: {
   three: ThreeLike;
   scene: SceneLike;
-  audio: AudioManager;
+  audio: Pick<AudioManager, 'playPositional'>;
   impactSounds: string[];
+  /** Height of the walkable surface under a point, so casings land on roofs. */
+  getSurfaceHeight?: (position: Vec3) => number;
 }): CasingPool => {
   const pool: CasingInstance[] = [];
   const active: CasingInstance[] = [];
@@ -178,6 +181,7 @@ export const createCasingPool = ({
         continue;
       }
 
+      const groundY = getSurfaceHeight(casing.mesh.position) + GROUND_Y;
       casing.velocity.y += GRAVITY * deltaSeconds;
       casing.mesh.position.x += casing.velocity.x * deltaSeconds;
       casing.mesh.position.y += casing.velocity.y * deltaSeconds;
@@ -190,8 +194,8 @@ export const createCasingPool = ({
       casing.velocity.x *= 1 - 0.25 * deltaSeconds;
       casing.velocity.z *= 1 - 0.25 * deltaSeconds;
 
-      if (casing.mesh.position.y <= GROUND_Y) {
-        casing.mesh.position.y = GROUND_Y;
+      if (casing.mesh.position.y <= groundY) {
+        casing.mesh.position.y = groundY;
         if (casing.velocity.y < 0) {
           casing.velocity.y *= -0.35;
           casing.velocity.x *= 0.6;

@@ -39,6 +39,15 @@ Optional: provide ICE servers (repeatable):
 ./build/afps_server --cert certs/cert.pem --key certs/key.pem --ice stun:stun.example.com:3478
 ```
 
+Limits on connections that have not joined yet (defaults shown):
+
+```bash
+./build/afps_server ... --max-pending-connections 4 --handshake-timeout 30
+```
+
+- `--max-pending-connections`: unfinished connections one session may hold.
+- `--handshake-timeout`: seconds before an unfinished connection is closed.
+
 ## Tests
 
 ```bash

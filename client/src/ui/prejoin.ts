@@ -1,5 +1,5 @@
 import type { CharacterCatalog, CharacterEntry } from '../characters/catalog';
-import { resolveCharacterEntry } from '../characters/catalog';
+import { isFallbackCharacterCatalog, resolveCharacterEntry } from '../characters/catalog';
 import type { LocalPlayerProfile } from '../profile/types';
 import { validateNickname } from '../profile/validation';
 
@@ -102,6 +102,10 @@ export const createPrejoinOverlay = (
 
   let selectedId = initialProfile?.characterId ?? catalog.defaultId;
   let resolvedSelection: CharacterEntry = resolveCharacterEntry(catalog, selectedId);
+  // Placeholders stand in for a manifest that failed to load, so they say nothing about a stored id.
+  if (!isFallbackCharacterCatalog(catalog)) {
+    selectedId = resolvedSelection.id;
+  }
 
   const canRenderPreview =
     typeof window !== 'undefined' && typeof window.WebGLRenderingContext !== 'undefined';

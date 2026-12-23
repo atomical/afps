@@ -41,6 +41,7 @@ See `docs/PROTOCOL.md` for request/response examples.
 
 - **Payload cap:** 32 KiB at the HTTP layer.
 - **Rate limiting:** Token buckets keyed by remote address (pre-routing) and by session/connection.
+- **Unfinished connections:** Limited per session (`--max-pending-connections`, default 4) and closed after `--handshake-timeout` seconds (default 30) without a completed handshake.
 - **CORS:** `Access-Control-*` headers are injected and preflight `OPTIONS` requests are handled.
 - **Observability:** Every request includes an `X-Request-Id` header and JSON logs.
 
@@ -155,7 +156,7 @@ Schema: `shared/schema/afps_protocol.fbs`.
   - Input token bucket per connection (`input_max_tokens = 120`, `input_refill_per_second = 120`).
   - Pending input queue cap: 128.
   - Reordered messages use rate-limit tokens but are not counted as invalid.
-  - Invalid input and rate-limit drops close the connection after configured thresholds.
+  - Invalid messages and rate-limit drops close the connection at configured thresholds. Both counts fade over time, so a stalled client's backlog does not disconnect it.
 
 ---
 

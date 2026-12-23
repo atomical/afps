@@ -1,4 +1,4 @@
-import type { App, AppDimensions, AppState, NetworkSnapshot, Object3DLike, ThreeLike } from './types';
+import type { App, AppDimensions, AppState, NetworkSnapshot, Object3DLike, ThreeLike, ViewOverride } from './types';
 import type { InputCmd } from './net/input_cmd';
 import { ClientPrediction, type PredictionSim } from './net/prediction';
 import { ViewSmoother } from './net/view_smoother';
@@ -6,10 +6,11 @@ import { SnapshotBuffer } from './net/snapshot_buffer';
 import { createProceduralCloudLayer, type ProceduralCloudLayer } from './environment/procedural_clouds';
 import { loadRetroUrbanMap, type LoadedRetroUrbanMap } from './environment/retro_urban_map';
 import { attachWeaponViewmodel, loadWeaponViewmodel } from './environment/weapon_viewmodel';
+import { findMuzzleLocal, viewmodelPointToWorld } from './environment/viewmodel_muzzle';
 import { SIM_CONFIG, resolveEyeHeight } from './sim/config';
 import { WEAPON_DEFS } from './weapons/config';
 import { generateDecalTexture, generateImpactTexture, generateMuzzleFlashTexture, hashString } from './rendering/procedural_textures';
-import type { AabbCollider } from './world/collision';
+import { resolveSurfaceHeight, type AabbCollider } from './world/collision';
 
 export interface CreateAppOptions {
   three: ThreeLike;
@@ -129,6 +130,9 @@ type TimedMeshVfx = {
   mesh: AppState['cube'];
   ttl: number;
   seed: number;
+  /** Placed while another view was showing, so it is left out of that view. */
+  hiddenFromOverride?: boolean;
+  followOffset?: { x: number; y: number; z: number } | null;
 };
 
 export const createApp = ({
@@ -481,6 +485,12 @@ export const createApp = ({
   let weaponViewmodelRoot: Object3DLike | null = null;
   let weaponViewmodelParent: Object3DLike | null = null;
   let weaponViewmodelToken = 0;
+  let weaponMuzzleLocal: { x: number; y: number; z: number } | null = null;
+  const muzzleScratch = three.Vector3 ? new three.Vector3() : null;
+  const getViewmodelMuzzle = () =>
+    weaponViewmodelRoot && weaponMuzzleLocal && muzzleScratch
+      ? viewmodelPointToWorld(camera, weaponViewmodelRoot, weaponMuzzleLocal, muzzleScratch)
+      : null;
   const createFallbackViewmodel = () => {
     const geometry = new three.BoxGeometry(0.32, 0.18, 0.8);
     const material = new three.MeshToonMaterial({ color: 0x2f2f2f, gradientMap: toonRamp });
@@ -523,6 +533,7 @@ export const createApp = ({
       disposeViewmodel(weaponViewmodelRoot);
       weaponViewmodelParent = attachWeaponViewmodel(scene, camera, nextRoot);
       weaponViewmodelRoot = nextRoot;
+      weaponMuzzleLocal = root && muzzleScratch ? findMuzzleLocal(root, muzzleScratch) : null;
       refreshViewmodelOutline();
     });
   };
@@ -550,6 +561,79 @@ export const createApp = ({
   };
   const setBeforeRender = (hook: ((deltaSeconds: number, nowMs: number) => void) | null) => {
     beforeRenderHook = hook;
+  };
+
+  let viewOverride: ViewOverride | null = null;
+  const setViewOverride = (view: ViewOverride | null) => {
+    viewOverride = view;
+    if (!view) {
+      for (const decal of decals) {
+        decal.hiddenFromOverride = false;
+      }
+    }
+  };
+
+  const setLiveFxVisible = (visible: boolean) => {
+    for (const pool of [projectiles, tracers, muzzleFlashes, impacts]) {
+      for (const vfx of pool) {
+        vfx.mesh.visible = visible;
+      }
+    }
+    for (const decal of decals) {
+      if (decal.hiddenFromOverride) {
+        decal.mesh.visible = visible;
+      }
+    }
+  };
+
+  const drawScene = () => {
+    if (composer) {
+      composer.render();
+    } else {
+      renderer.render(scene, camera);
+    }
+  };
+
+  const drawOverrideView = (view: ViewOverride) => {
+    const { x, y, z } = camera.position;
+    const { x: rotX, y: rotY, z: rotZ } = camera.rotation;
+    const fov = camera.fov;
+    const viewmodelVisible = weaponViewmodelRoot?.visible;
+    const hiddenVisible = view.hidden.map((object) => object.visible);
+    camera.position.set(view.position.x, view.position.y, view.position.z);
+    camera.rotation.x = -view.pitch;
+    camera.rotation.y = -view.yaw;
+    camera.rotation.z = 0;
+    camera.fov = view.fov;
+    camera.updateProjectionMatrix();
+    if (weaponViewmodelRoot) {
+      weaponViewmodelRoot.visible = false;
+    }
+    for (const object of view.hidden) {
+      object.visible = false;
+    }
+    setLiveFxVisible(false);
+    if (viewmodelOutlinePass) {
+      viewmodelOutlinePass.selectedObjects = view.viewmodel ? [view.viewmodel] : [];
+    }
+    try {
+      drawScene();
+    } finally {
+      camera.position.set(x, y, z);
+      camera.rotation.x = rotX;
+      camera.rotation.y = rotY;
+      camera.rotation.z = rotZ;
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+      if (weaponViewmodelRoot) {
+        weaponViewmodelRoot.visible = viewmodelVisible;
+      }
+      view.hidden.forEach((object, index) => {
+        object.visible = hiddenVisible[index];
+      });
+      setLiveFxVisible(true);
+      refreshViewmodelOutline();
+    }
   };
 
   const snapshotBuffer = new SnapshotBuffer(DEFAULTS.snapshotRate);
@@ -594,14 +678,19 @@ export const createApp = ({
       seed,
       procedural,
       arenaHalfSize: SIM_CONFIG.arenaHalfSize,
-      tickRate: DEFAULTS.tickRate
+      tickRate: DEFAULTS.tickRate,
+      onColliders: (colliders) => {
+        if (token === mapLoadToken) {
+          setWorldColliders(colliders);
+        }
+      }
     });
-    if (!next) {
-      setWorldColliders([]);
+    if (token !== mapLoadToken) {
+      next?.dispose();
       return;
     }
-    if (token !== mapLoadToken) {
-      next.dispose();
+    if (!next) {
+      setWorldColliders([]);
       return;
     }
     mapHandle?.dispose();
@@ -612,7 +701,8 @@ export const createApp = ({
 
   const setMapSeed = (seed: number) => {
     const safeSeed = Number.isFinite(seed) ? Math.floor(seed) >>> 0 : 0;
-    if (mapHandle && safeSeed === activeMapSeed) {
+    // A map with missing models is loaded again when the next session starts.
+    if (mapHandle && safeSeed === activeMapSeed && !(mapHandle.failed > 0)) {
       return;
     }
     activeMapSeed = safeSeed;
@@ -836,6 +926,8 @@ export const createApp = ({
     seed: number;
     size?: number;
     ttl?: number;
+    /** Keeps the flash on the first-person gun while the player moves and turns. */
+    followViewmodel?: boolean;
   }) => {
     const position = payload.position;
     if (!Number.isFinite(position.x) || !Number.isFinite(position.y) || !Number.isFinite(position.z)) {
@@ -867,6 +959,9 @@ export const createApp = ({
     }
     vfx.ttl = ttl;
     vfx.seed = seed;
+    vfx.followOffset = payload.followViewmodel
+      ? { x: safeDir.x * forwardOffset, y: safeDir.y * forwardOffset, z: safeDir.z * forwardOffset }
+      : null;
     muzzleFlashes.push(vfx);
   };
 
@@ -964,6 +1059,7 @@ export const createApp = ({
     }
     vfx.ttl = ttl;
     vfx.seed = seed;
+    vfx.hiddenFromOverride = viewOverride !== null;
     decals.push(vfx);
   };
 
@@ -1103,6 +1199,21 @@ export const createApp = ({
   });
 
   const getPlayerPose = () => ({ ...lastPlayerPose });
+
+  const getSurfaceHeight = (position: { x: number; y: number; z: number }) =>
+    resolveSurfaceHeight(worldColliders, position.x, position.z, position.y);
+
+  const updateFollowingMuzzleFlashes = () => {
+    if (!muzzleFlashes.some((vfx) => vfx.followOffset)) {
+      return;
+    }
+    const muzzle = getViewmodelMuzzle();
+    for (const { mesh, followOffset } of muzzle ? muzzleFlashes : []) {
+      if (followOffset) {
+        mesh.position.set(muzzle!.x + followOffset.x, muzzle!.y + followOffset.y, muzzle!.z + followOffset.z);
+      }
+    }
+  };
   const getRenderTick = () => lastRenderTick;
 
   const setLookSensitivity = (value: number) => {
@@ -1203,19 +1314,20 @@ export const createApp = ({
     const deadBlend = isDead ? 1 : 0;
     camera.position.set(pose.posX, cameraEyeHeight + height - DEAD_CAMERA_DROP_METERS * deadBlend, pose.posY);
     camera.rotation.y = -lookYaw;
-    camera.rotation.x = -lookPitch - DEAD_CAMERA_FALL_PITCH * deadBlend;
+    camera.rotation.x = Math.max(-DEFAULTS.maxPitch, -lookPitch - DEAD_CAMERA_FALL_PITCH * deadBlend);
     camera.rotation.z = -DEAD_CAMERA_FALL_ROLL * deadBlend;
     beforeRenderHook?.(safeDelta, now);
+    updateFollowingMuzzleFlashes();
     cloudLayer?.update(safeDelta, {
       x: camera.position.x,
       y: camera.position.y,
       z: camera.position.z
     });
     refreshOutlineFlash(now);
-    if (composer) {
-      composer.render();
+    if (viewOverride) {
+      drawOverrideView(viewOverride);
     } else {
-      renderer.render(scene, camera);
+      drawScene();
     }
   };
 
@@ -1225,9 +1337,9 @@ export const createApp = ({
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(nextDpr);
     renderer.setSize(nextWidth, nextHeight);
+    // The composer resizes its passes itself, in device pixels.
+    composer?.setPixelRatio?.(nextDpr);
     composer?.setSize?.(nextWidth, nextHeight);
-    outlinePasses.forEach((pass) => pass.setSize?.(nextWidth, nextHeight));
-    viewmodelOutlinePass?.setSize?.(nextWidth, nextHeight);
   };
 
   const dispose = () => {
@@ -1250,7 +1362,10 @@ export const createApp = ({
     resize,
     setBeforePose,
     setBeforeRender,
+    setViewOverride,
     getPlayerPose,
+    getSurfaceHeight,
+    getViewmodelMuzzle,
     ingestSnapshot,
     setSnapshotRate,
     recordInput,

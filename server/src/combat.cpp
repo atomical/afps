@@ -131,6 +131,11 @@ bool RaycastCylinder(const Vec3 &origin, const Vec3 &dir, const Vec3 &base, doub
   return true;
 }
 
+bool IsAheadHorizontally(const Vec3 &origin, const Vec3 &dir, const Vec3 &point) {
+  constexpr double kEpsilon = 1e-9;
+  return (point.x - origin.x) * dir.x + (point.y - origin.y) * dir.y >= -kEpsilon;
+}
+
 bool SegmentCylinder(const Vec3 &origin, const Vec3 &delta, const Vec3 &base, double height,
                      double radius, double &t) {
   return RaycastCylinder(origin, delta, base, height, radius, t) && t <= 1.0;
@@ -371,6 +376,16 @@ bool ApplyDamageWithShield(CombatState &target, CombatState *attacker, double da
   return ApplyDamage(target, attacker, adjusted);
 }
 
+DamageResult DealDamage(CombatState &target, CombatState *attacker, double damage,
+                        bool shield_active, double shield_multiplier) {
+  const double health_before = target.health;
+  DamageResult result;
+  result.killed =
+      ApplyDamageWithShield(target, attacker, damage, shield_active, shield_multiplier);
+  result.applied = health_before - target.health;
+  return result;
+}
+
 bool UpdateRespawn(CombatState &state, double dt) {
   if (state.alive) {
     return false;
@@ -403,6 +418,25 @@ bool IsFireCooldownReady(double cooldown, double dt) {
 
 void StartFireCooldown(double &cooldown, double weapon_cooldown) {
   cooldown = std::max(0.0, cooldown) + weapon_cooldown;
+}
+
+bool CanFireFromSlot(const WeaponSwitchLockout &lockout, int slot) {
+  constexpr double kEpsilon = 1e-6;
+  return lockout.slot < 0 || lockout.slot == slot || lockout.remaining <= kEpsilon;
+}
+
+void StartSwitchLockout(WeaponSwitchLockout &lockout, int slot) {
+  lockout.slot = slot;
+  lockout.remaining = kWeaponSwitchLockoutSeconds;
+}
+
+void UpdateSwitchLockout(WeaponSwitchLockout &lockout, double dt) {
+  lockout.remaining = std::max(0.0, lockout.remaining - dt);
+}
+
+int MagazineAfterLoadoutChange(int ammo_in_mag, int next_max, bool fired_since_spawn) {
+  const int capacity = std::max(0, next_max);
+  return fired_since_spawn ? std::min(ammo_in_mag, capacity) : capacity;
 }
 
 void ApplyAmmoPickup(int &ammo_in_mag, double &reload_timer, int amount, int max_ammo) {
@@ -510,6 +544,10 @@ HitResult ResolveHitscan(const std::string &shooter_id,
       continue;
     }
     if (t < 0.0 || t > max_range) {
+      continue;
+    }
+    // Players can overlap. When the eye is inside the target, only a target in front counts.
+    if (t <= 0.0 && !IsAheadHorizontally(origin, dir, base)) {
       continue;
     }
     if (t < best_t) {

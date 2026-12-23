@@ -1470,3 +1470,56 @@ TEST_CASE("ResolveShooterTick fires from the shooter's own recent path") {
   still.Push(10, {});
   CHECK(ResolveShooterTick(still, {0.0, 0.0, eye}, 10, config) == doctest::Approx(10.0));
 }
+
+TEST_CASE("ResolveHitscan ignores an overlapping target behind the shooter") {
+  const auto config = afps::sim::kDefaultSimConfig;
+  std::unordered_map<std::string, afps::combat::PoseHistory> histories;
+  histories["shooter"] = afps::combat::PoseHistory(4);
+  histories["target"] = afps::combat::PoseHistory(4);
+  afps::sim::PlayerState shooter;
+  histories["shooter"].Push(1, shooter);
+  afps::sim::PlayerState target;
+  target.y = 0.45;
+  histories["target"].Push(1, target);
+
+  constexpr double kPi = 3.14159265358979323846;
+  // Yaw 0 faces -y, away from the target.
+  CHECK_FALSE(ResolveHitscan("shooter", histories, 1, {0.0, 0.0}, config, 50.0).hit);
+  CHECK_FALSE(ResolveHitscan("shooter", histories, 1, {0.0, 1.0}, config, 50.0).hit);
+  CHECK(ResolveHitscan("shooter", histories, 1, {kPi, 0.0}, config, 50.0).target_id == "target");
+  CHECK(ResolveHitscan("shooter", histories, 1, {kPi, 1.0}, config, 50.0).target_id == "target");
+}
+
+TEST_CASE("Weapon switch lockout separates shots from different slots only") {
+  afps::combat::WeaponSwitchLockout lockout;
+  CHECK(afps::combat::CanFireFromSlot(lockout, 5));
+  afps::combat::StartSwitchLockout(lockout, 5);
+  CHECK(afps::combat::CanFireFromSlot(lockout, 5));
+  CHECK_FALSE(afps::combat::CanFireFromSlot(lockout, 2));
+
+  const double dt = 1.0 / 60.0;
+  for (int tick = 1; tick <= 6; ++tick) {
+    CHECK_FALSE(afps::combat::CanFireFromSlot(lockout, 2));
+    afps::combat::UpdateSwitchLockout(lockout, dt);
+  }
+  CHECK(afps::combat::CanFireFromSlot(lockout, 2));
+}
+
+TEST_CASE("Loadout changes fill the magazine only before the first shot") {
+  using afps::combat::MagazineAfterLoadoutChange;
+  CHECK(MagazineAfterLoadoutChange(30, 38, false) == 38);
+  CHECK(MagazineAfterLoadoutChange(38, 30, false) == 30);
+  CHECK(MagazineAfterLoadoutChange(30, 38, true) == 30);
+  CHECK(MagazineAfterLoadoutChange(35, 30, true) == 30);
+  CHECK(MagazineAfterLoadoutChange(4, 38, true) == 4);
+}
+
+TEST_CASE("DealDamage reports the health removed") {
+  auto target = afps::combat::CreateCombatState();
+  auto dealt = afps::combat::DealDamage(target, nullptr, 40.0, true, 0.25);
+  CHECK(dealt.applied == doctest::Approx(10.0));
+  CHECK_FALSE(dealt.killed);
+  dealt = afps::combat::DealDamage(target, nullptr, 120.0, false, 0.25);
+  CHECK(dealt.applied == doctest::Approx(90.0));
+  CHECK(dealt.killed);
+}
