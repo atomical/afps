@@ -32,6 +32,15 @@ describe('ViewSmoother', () => {
     }
   });
 
+  it('keeps its tick rate when given an unusable one', () => {
+    const smoother = new ViewSmoother();
+    smoother.setTickRate(30);
+    smoother.setTickRate(0);
+    smoother.step({ x: 0, y: 0, z: 0 }, 0);
+    smoother.step({ x: 1, y: 0, z: 0 }, 1000 / 30);
+    expect(smoother.sample(1000 / 20)!.x).toBeCloseTo(0.5);
+  });
+
   it('eases a correction in instead of jumping', () => {
     const smoother = new ViewSmoother();
     const before = run(smoother, 0, 1000).at(-1)!;

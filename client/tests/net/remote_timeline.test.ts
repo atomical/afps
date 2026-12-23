@@ -167,6 +167,34 @@ describe('RemoteTimeline', () => {
     expect(timeline.getDrawn('a')).toBeNull();
   });
 
+  it('replaces repeated snapshots, bounds its memory and ignores anonymous ones', () => {
+    const timeline = createTimeline();
+    timeline.setRates(0, Number.NaN);
+    timeline.push(snap(3, { clientId: undefined }), 10);
+    expect(timeline.sample(10)).toHaveLength(0);
+    for (let tick = 3; tick < 900; tick += 3) {
+      timeline.push(snap(tick), 60);
+    }
+    timeline.push(snap(897, { posX: 0, velX: 0 }), 60);
+    timeline.sample(60);
+    // Playback starts before the oldest snapshot still held.
+    expect(timeline.getDrawn('a')?.posX).toBeGreaterThan(snap(600).posX);
+    timeline.sample(1500);
+    expect(timeline.getDrawn('a')?.posX).toBe(0);
+  });
+
+  it('snaps rather than glides when a player turns out to be far from the guess', () => {
+    const arrivals = stream(3, 600)
+      .filter(({ snapshot }) => snapshot.serverTick < 150 || snapshot.serverTick > 170)
+      .map(({ at, snapshot }) => ({
+        at,
+        snapshot: snapshot.serverTick < 150 ? snapshot : { ...snapshot, posX: snapshot.posX - 4 }
+      }));
+    const frames = play(createTimeline(), arrivals, 5000);
+    const resumed = frames.find((frame) => frame.tick > 174)!;
+    expect(resumed.drawn.posX).toBeCloseTo((resumed.tick * TICK_MS * SPEED) / 1000 - 4, 1);
+  });
+
   it('runs its clock from the local player alone', () => {
     const timeline = createTimeline();
     expect(timeline.getRenderTick()).toBeNull();
