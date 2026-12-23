@@ -7,6 +7,10 @@ test.beforeAll(async () => {
   match = await startMatch(['--max-players', '2']);
 });
 
+test.afterEach(async ({ browser }) => {
+  await Promise.all(browser.contexts().map((context) => context.close()));
+});
+
 test.afterAll(async () => {
   await match?.stop();
 });

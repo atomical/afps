@@ -34,6 +34,19 @@ describe('join tokens', () => {
     expect(fetcher).toHaveBeenCalledWith('https://game.test/join-token', { method: 'POST' });
   });
 
+  it('uses the page address and the browser by default', async () => {
+    window.location.hash = '';
+    const fetchMock = respond(200, { joinToken: 'fresh' });
+    vi.stubGlobal('fetch', fetchMock);
+    const source = createTokenSource({ signalingUrl: 'https://game.test' });
+    await expect(source()).resolves.toBe('fresh');
+    window.location.hash = '#join=invite';
+    await expect(source()).resolves.toBe('invite');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    window.location.hash = '';
+    vi.unstubAllGlobals();
+  });
+
   it('can use another issuer', async () => {
     const fetcher = respond(200, { joinToken: 'fresh' });
     await createTokenSource({

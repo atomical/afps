@@ -237,6 +237,11 @@ describe('signaling client', () => {
       message: refusal.message
     });
     await expect(client.createConnection('token')).rejects.toThrow('Request failed: 502 <html>');
+    const bare = createSignalingClient({
+      baseUrl: 'https://example.test',
+      fetcher: createFetch([new FakeResponse(false, 401, { error: 'invalid_token' })])
+    });
+    await expect(bare.createSession()).rejects.toMatchObject({ code: 'invalid_token', message: 'invalid_token' });
   });
 
   it('fails requestOk on non-200', async () => {

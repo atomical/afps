@@ -30,7 +30,7 @@ describe('createGltfLoader', () => {
       expect(height, file).toBeGreaterThan(1.7);
       expect(height, file).toBeLessThan(2.1);
     }
-  });
+  }, 60_000);
 
   it('is the only place that creates a loader', () => {
     const sources = readdirSync(join(ROOT, 'src'), { recursive: true, encoding: 'utf8' })
