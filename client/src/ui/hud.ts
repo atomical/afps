@@ -3,11 +3,19 @@ const KILL_MARKER_MS = 450;
 
 export type HudLockState = 'locked' | 'unlocked' | 'unsupported' | 'reconnecting';
 
+/** The magazine of the weapon in hand. Without `ammo` the count is not known yet, as just after a switch. */
+export interface HudMagazine {
+  ammo?: number;
+  low?: boolean;
+  reloading?: boolean;
+}
+
 export interface HudOverlay {
   element: HTMLDivElement;
   setLockState: (state: HudLockState) => void;
   setSensitivity: (value?: number) => void;
   setVitals: (vitals?: { health?: number; ammo?: number }) => void;
+  setMagazine: (magazine?: HudMagazine) => void;
   setScore: (score?: { kills?: number; deaths?: number }) => void;
   setWeapon: (slot?: number, name?: string) => void;
   setWeaponCooldown: (value?: number) => void;
@@ -86,6 +94,14 @@ export const createHudOverlay = (doc: Document, containerId = 'app'): HudOverlay
   healthBarTrack.append(healthBarFill);
   healthBar.append(healthBarLabel, healthBarTrack);
 
+  const magazine = doc.createElement('div');
+  magazine.className = 'hud-magazine';
+  const magazineCount = doc.createElement('div');
+  magazineCount.className = 'hud-magazine-count';
+  const magazineLabel = doc.createElement('div');
+  magazineLabel.className = 'hud-magazine-label';
+  magazine.append(magazineCount, magazineLabel);
+
   const info = doc.createElement('div');
   info.className = 'hud-info';
 
@@ -121,7 +137,7 @@ export const createHudOverlay = (doc: Document, containerId = 'app'): HudOverlay
   abilities.append(dashCooldown, shieldCooldown, shockwaveCooldown);
 
   info.append(lock, sensitivity, vitals, score, weapon, weaponCooldown, abilities);
-  overlay.append(crosshair, hitmarker, healthBar, info);
+  overlay.append(crosshair, hitmarker, healthBar, magazine, info);
   host.appendChild(overlay);
 
   const setLockState = (state: HudLockState) => {
@@ -144,6 +160,19 @@ export const createHudOverlay = (doc: Document, containerId = 'app'): HudOverlay
     healthBarFill.style.width = `${healthValue === null ? 0 : healthValue}%`;
   };
 
+  let weaponName = '--';
+  let reloading = false;
+  const renderMagazineLabel = () => {
+    magazineLabel.textContent = reloading ? 'Reloading' : weaponName;
+  };
+  const setMagazine = (value?: HudMagazine) => {
+    reloading = Boolean(value?.reloading);
+    magazineCount.textContent = formatStat(value?.ammo);
+    magazine.dataset.low = String(Boolean(value?.low) && !reloading);
+    magazine.dataset.reloading = String(reloading);
+    renderMagazineLabel();
+  };
+
   const setScore = (scoreValue?: { kills?: number; deaths?: number }) => {
     const kills = formatStat(scoreValue?.kills, '--');
     const deaths = formatStat(scoreValue?.deaths, '--');
@@ -154,6 +183,8 @@ export const createHudOverlay = (doc: Document, containerId = 'app'): HudOverlay
     const safeSlot = Number.isFinite(slot) && (slot ?? 0) >= 0 ? Math.floor(slot ?? 0) : 0;
     const label = name && name.length > 0 ? name : '--';
     weapon.textContent = `Weapon ${safeSlot + 1}: ${label}`;
+    weaponName = label;
+    renderMagazineLabel();
   };
 
   const setWeaponCooldown = (value?: number) => {
@@ -236,11 +267,14 @@ export const createHudOverlay = (doc: Document, containerId = 'app'): HudOverlay
   setWeaponCooldown();
   setAbilityCooldowns();
 
+  setMagazine();
+
   return {
     element: overlay,
     setLockState,
     setSensitivity,
     setVitals,
+    setMagazine,
     setScore,
     setWeapon,
     setWeaponCooldown,

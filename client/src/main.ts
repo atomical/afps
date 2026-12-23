@@ -1501,6 +1501,7 @@ const buildScoreboardRows = () => {
 const refreshScoreboard = () => {
   scoreboard.setRows(buildScoreboardRows());
 };
+const LOW_AMMO_SHARE = 0.25;
 let shotPrediction = new ShotPrediction();
 const match = createMatchClient({
   overlay: createMatchOverlay(document),
@@ -2222,6 +2223,18 @@ if (!signalingUrl) {
       hudStore.dispatch({ type: 'vitals', value: { health: snapshot.health, ammo: snapshot.ammoInMag } });
       damageFeedback.setHealth(snapshot.health);
       shotPrediction.observe(snapshot);
+      // The server may still be on the weapon held before a switch.
+      const inHand = snapshot.weaponSlot === currentWeaponSlot;
+      hudStore.dispatch({
+        type: 'magazine',
+        value: inHand
+          ? {
+              ammo: snapshot.ammoInMag,
+              low: snapshot.ammoInMag <= (WEAPON_DEFS[currentWeaponSlot]?.maxAmmoInMag ?? 0) * LOW_AMMO_SHARE,
+              reloading: (snapshot.playerFlags & PLAYER_FLAG_RELOADING) !== 0
+            }
+          : undefined
+      });
       hudStore.dispatch({ type: 'score', value: { kills: snapshot.kills, deaths: snapshot.deaths } });
     };
 

@@ -68,6 +68,19 @@ describe('hud overlay', () => {
     expect(weapon?.textContent).toContain('Weapon 2');
     expect(weapon?.textContent).toContain('Launcher');
 
+    const magazine = document.querySelector<HTMLElement>('.hud-magazine');
+    expect(magazine?.textContent).toBe('--Launcher');
+    hud.setMagazine({ ammo: 6, low: true });
+    expect(magazine?.textContent).toBe('6Launcher');
+    expect(magazine?.dataset.low).toBe('true');
+    hud.setMagazine({ ammo: 6, low: true, reloading: true });
+    expect(magazine?.textContent).toBe('6Reloading');
+    expect(magazine?.dataset).toMatchObject({ low: 'false', reloading: 'true' });
+    hud.setWeapon(2, 'Rifle');
+    expect(magazine?.textContent).toBe('6Reloading');
+    hud.setMagazine({ ammo: 30 });
+    expect(magazine?.textContent).toBe('30Rifle');
+
     hud.setWeaponCooldown(0.5);
     expect(cooldown?.textContent).toContain('0.50');
 

@@ -105,6 +105,7 @@ const hudMock = {
   setLockState: vi.fn(),
   setSensitivity: vi.fn(),
   setVitals: vi.fn(),
+  setMagazine: vi.fn(),
   setScore: vi.fn(),
   setWeapon: vi.fn(),
   setWeaponCooldown: vi.fn(),
@@ -369,6 +370,7 @@ describe('main entry', () => {
     hudMock.setLockState.mockReset();
     hudMock.setSensitivity.mockReset();
     hudMock.setVitals.mockReset();
+    hudMock.setMagazine.mockReset();
     hudMock.setScore.mockReset();
     hudMock.setWeapon.mockReset();
     hudMock.setWeaponCooldown.mockReset();
@@ -2458,6 +2460,21 @@ describe('main entry', () => {
     };
 
     const scoreboardText = () => Array.from(document.querySelectorAll('.scoreboard-overlay')).at(-1)?.textContent ?? '';
+
+    it('shows the magazine of the weapon in hand, and none while the server is on another one', async () => {
+      const { config } = await connectSession();
+      const own = (extra: Record<string, unknown>) =>
+        config.onSnapshot({
+          type: 'StateSnapshot', serverTick: 1, clientId: 'conn', health: 100, posX: 0, posY: 0, posZ: 0, kills: 0,
+          weaponSlot: 0, playerFlags: 0, ...extra
+        });
+      own({ ammoInMag: 30 });
+      expect(hudMock.setMagazine).toHaveBeenLastCalledWith({ ammo: 30, low: false, reloading: false });
+      own({ ammoInMag: 5, playerFlags: 1 << 2 });
+      expect(hudMock.setMagazine).toHaveBeenLastCalledWith({ ammo: 5, low: true, reloading: true });
+      own({ ammoInMag: 8, weaponSlot: 3 });
+      expect(hudMock.setMagazine).toHaveBeenLastCalledWith(undefined);
+    });
 
     it('draws remote players between snapshots and fires at the tick they were drawn at', async () => {
       const { channel, config, sendCmd } = await connectSession();

@@ -335,6 +335,40 @@ canvas {
   transition: width 120ms ease;
 }
 
+.hud-magazine {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  min-width: 96px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(10, 12, 18, 0.7);
+  text-align: right;
+  color: #e9eef6;
+}
+
+.hud-magazine-count {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-magazine-label {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #d7e7f6;
+}
+
+.hud-magazine[data-low='true'] .hud-magazine-count {
+  color: #ff8b7a;
+}
+
+.hud-magazine[data-reloading='true'] .hud-magazine-count {
+  opacity: 0.45;
+}
+
 .hud-info {
   position: absolute;
   left: 12px;
@@ -1069,6 +1103,7 @@ canvas {
 }
 
 [data-killcam='true'] .hud-healthbar,
+[data-killcam='true'] .hud-magazine,
 [data-killcam='true'] .hud-info {
   visibility: hidden;
 }
@@ -1225,6 +1260,7 @@ canvas {
 /* The results already hold the ranking, and the settings menu goes in the same place. */
 [data-match-results='true'] .scoreboard-overlay,
 [data-match-results='true'] .hud-crosshair,
+[data-match-results='true'] .hud-magazine,
 #app:has(.settings-overlay[data-visible='true']) .match-results {
   visibility: hidden;
 }
