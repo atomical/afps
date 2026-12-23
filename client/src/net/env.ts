@@ -1,6 +1,8 @@
 export const getSignalingUrl = () => import.meta.env.VITE_SIGNALING_URL as string | undefined;
 export const getSignalingAuthToken = () =>
   import.meta.env.VITE_SIGNALING_AUTH_TOKEN as string | undefined;
+/** Where to get join tokens if not from the game server, for example a site with its own logins. */
+export const getJoinTokenUrl = () => import.meta.env.VITE_JOIN_TOKEN_URL as string | undefined;
 export const getWasmSimUrl = () => import.meta.env.VITE_WASM_SIM_URL as string | undefined;
 export const getWasmSimParity = () => {
   const value = import.meta.env.VITE_WASM_SIM_PARITY;

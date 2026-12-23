@@ -1,87 +1,75 @@
-# Rendering Plan (M0/M1)
+# Rendering
 
-This document describes the current rendering setup and the planned toon + outline pipeline.
-
----
-
-## Current state (M0)
-
-- Single Three.js scene with a cube and basic lighting.
-- Camera is first-person-ish and follows the predicted position.
-- No post-processing yet.
-- Base toon material in place using `MeshToonMaterial` + a small gradient ramp texture.
-- Renderer output color space is set to sRGB and tone mapping is disabled for consistent bands.
-- OutlinePass is wired for the cube as a baseline silhouette.
-- OutlinePass starts with reduced edge strength/thickness and a 2x downsample ratio to reduce noise.
-- Outline colors are assigned per team (one OutlinePass per team), with a short hit-flash on confirm.
-- Background is a sand tone with warm ambient + key light for a sunny-day feel.
+How a frame is drawn today. Three.js r164, WebGL 2. Settings live in `DEFAULTS` at the top of `client/src/app.ts`.
 
 ---
 
-## Goals
+## Scene
 
-- Stylized, readable visuals that reinforce hit feedback and player silhouettes.
-- Consistent tonemapping/gamma across devices.
-- Minimal GPU overhead in the baseline scene.
+- One scene and one first-person `PerspectiveCamera`: 70 degree vertical field of view, near 0.1, far 100, rotation order `YXZ`.
+- The simulation is z-up, the scene is y-up: sim `(x, y, z)` is drawn at `(x, z, y)`. Yaw 0 faces sim `-y`. Positive view pitch looks down, on the wire too.
+- A warm ambient light and one directional key light. There are no shadow maps.
+- A 220 m ground plane, a light blue background, and procedural clouds on procedural maps (`VITE_PROCEDURAL_CLOUDS`).
+- The map comes from `client/src/environment/retro_urban_map.ts`: Kenney GLB prefabs placed by the procedural generator or by a static manifest. Its colliders must match the server's.
+- A spinning cube stands in for the local player until the match is joined, then it is hidden.
 
----
+## Colour and materials
 
-## Toon shading plan
+- Tone mapping is off. The renderer is set to sRGB output, but that only applies when it draws straight to the canvas (see Known gaps).
+- The ground, projectiles and other generated meshes use `MeshToonMaterial` with a 4-step ramp (a 4x1 `DataTexture`, nearest filtering, no mipmaps).
+- GLB models keep the materials they were authored with. Building interiors use `MeshStandardMaterial`.
+- Textures for muzzle flashes, impacts, decals and clouds are generated at startup (`client/src/rendering/procedural_textures.ts`).
 
-### Approach
+## Passes
 
-- Use `MeshToonMaterial` with a custom 1D gradient map:
-  - Quantize N·L into 4 bands via a `DataTexture` ramp.
-  - Keep it small (4x1), disable mipmaps, and use nearest filtering for crisp steps.
-- Defer rim lighting until outline pass is settled.
+`main.ts` passes in `EffectComposer`, `RenderPass` and `OutlinePass`. The composer then runs:
 
-### Pipeline steps
+1. `RenderPass`: the scene.
+2. One `OutlinePass` per team colour (two). They only ever select the local debug cube, so with the cube hidden they have nothing to outline. The hit-confirm flash changes these passes too, and is therefore only visible with the cube.
+3. One `OutlinePass` for the first-person weapon: near-black, thicker.
 
-1. Choose toon material strategy (built-in vs. custom shader).
-2. Lock tonemapping + gamma settings in renderer.
-3. Add material presets for:
-   - player mesh
-   - weapon/arms
-   - environment props
+Outline passes work at half resolution. Other players are not outlined. Without the composer classes (as in unit tests) the renderer draws the scene directly. `docs/OUTLINES.md` compares outline techniques.
 
----
+There is no `OutputPass`, bloom or anti-aliasing pass. The canvas asks for MSAA, but the composer draws into its own targets.
 
-## Outlines plan
+## Frame order
 
-### Approach (recommended)
+`renderFrame` in `app.ts`:
 
-- Use `EffectComposer` + `OutlinePass` as a first pass.
-- If performance is insufficient, migrate to a single-pass screen-space edge shader.
-- See `docs/OUTLINES.md` for a full tradeoff comparison.
+1. Take the predicted local pose, or the interpolated one before prediction starts.
+2. Age projectiles, tracers, muzzle flashes, impacts and decals. Each kind is pooled and capped.
+3. Place the camera: smoothed eye height, view smoothing after corrections, and the drop and roll on death.
+4. Run the hooks from `main.ts`, which pose remote players at the shared playback time and place the first-person weapon.
+5. Draw.
 
-### Tuning
+Remote players are drawn slightly in the past. See `docs/NETCODE.md`.
 
-- Start with depth-based outlines only to avoid noisy normal edges.
-- Calibrate thickness against target resolution and device pixel ratio.
-- Reserve color accents for hit flash or team identification.
+## Players and weapons
 
----
+- Characters: 11 GLBs in `client/public/assets/characters/ultimate_modular_men`, each with 62 joints and 24 clips. `client/src/players/remote_avatars.ts` loads, clones and animates them. `avatar_rig.ts` layers aim and movement poses, and `hand_grip.ts` attaches weapons using `weapon_mounts.json`.
+- The first-person weapon is a separate model attached to the camera (`client/src/environment/weapon_viewmodel.ts`).
 
-## Lighting & tone
+### Compressed models
 
-- One strong key light + low ambient fill.
-- Clamp exposure to avoid blown highlights.
-- Ensure physically-correct lights + sRGB output are consistent with material choices.
+The character GLBs use `EXT_meshopt_compression`. Create every loader with `createGltfLoader()` (`client/src/assets/gltf_loader.ts`), which registers the decoder. A plain `GLTFLoader` cannot open them, and a unit test fails if one is created anywhere else.
 
----
+`tools/compress_models.mjs` compresses new or changed models, and its header explains how. Positions, joints, clips and names stay exact. Normals, texture coordinates and skin weights are rounded, which moves skinned vertices by less than 2 mm. Uncompressed originals are in git history.
 
-## Testing & validation
+Files in `client/public` are all shipped. Keep source files (FBX and the like) in `assets_source`.
 
-- Shader compile sanity checks in CI (headless WebGL if possible).
-- Snapshot tests for material configuration.
-- Performance smoke test with baseline scene and budgeted frame time.
-- Client perf budgets live in `client/perf/budgets.json` and are enforced via `npm run perf:check`.
-- Use `PERF_BUDGET_SCALE=1.5` to relax budgets on slower machines.
+## Kill cam
 
----
+`client/src/killcam/stage.ts` replays the last seconds from the killer's eyes with its own avatars, effects and weapon in the same scene. While it runs, `app.setViewOverride` draws that camera and hides the live players, effects and weapon. New live effects must be hidden there too.
+
+## Tests and budgets
+
+- `client/perf/budgets.json` holds the budgets for frame time, startup, memory, snapshot bandwidth and bundle size.
+- `tools/perf_check.sh` runs `npm run perf:check`, builds, and checks the size of `client/dist`. `PERF_BUDGET_SCALE=1.5` relaxes budgets on slow machines.
+- `npm run test:ui` checks in a browser that the scene draws, decals land and memory stays level.
 
 ## Known gaps
 
-- No additional post-processing beyond outlines.
-- No asset pipeline (models/textures) defined yet.
-- GPU budget targets should be refined once we have a representative scene.
+- Colours reach the screen without sRGB conversion, so everything is darker and more saturated than its configured value: the `0x86bff0` sky shows as `rgb(61, 133, 222)`. The composer renders in linear colour and has no `OutputPass` to convert it. Adding one is easy but changes the look of the whole game, so lights and colours would need another pass.
+- No shadows, and no level of detail or instancing for map prefabs.
+- Remote players have no outline or team colour in the scene.
+- The three outline passes run even when nothing is selected for two of them. `OutlinePass` returns early in that case, so the cost is small.

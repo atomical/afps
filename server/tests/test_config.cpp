@@ -240,3 +240,63 @@ TEST_CASE("ValidateConfig rejects matches that could never end") {
   config.match_time_limit_seconds = 100000000;
   CHECK(ValidateConfig(config).size() == 1);
 }
+
+TEST_CASE("ParseArgs accepts hosting options") {
+  const char *argv[] = {"afps_server",     "--max-players", "24",   "--public-join",
+                        "--join-secret",   "sixteen chars ok", "--join-token-ttl", "300",
+                        "--metrics-token", "scrape",        "--udp-ports", "40000-40050"};
+  const int argc = static_cast<int>(sizeof(argv) / sizeof(argv[0]));
+
+  auto result = ParseArgs(argc, argv);
+
+  CHECK(result.errors.empty());
+  CHECK(result.config.max_players == 24);
+  CHECK(result.config.public_join);
+  CHECK(result.config.join_secret == "sixteen chars ok");
+  CHECK(result.config.join_token_ttl_seconds == 300);
+  CHECK(result.config.metrics_token == "scrape");
+  CHECK(result.config.udp_port_begin == 40000);
+  CHECK(result.config.udp_port_end == 40050);
+
+  const char *single[] = {"afps_server", "--udp-ports", "40000"};
+  CHECK(ParseArgs(3, single).config.udp_port_end == 40000);
+  const char *bad[] = {"afps_server", "--udp-ports", "40000-", "--max-players", "-1",
+                       "--join-token-ttl", "x"};
+  CHECK(ParseArgs(7, bad).errors.size() == 3);
+}
+
+TEST_CASE("ValidateConfig checks hosting options") {
+  ServerConfig config;
+  config.use_https = false;
+  config.auth_token = "secret";
+  CHECK(config.max_players == 16);
+  CHECK_FALSE(config.public_join);
+
+  config.join_secret = "too short";
+  config.join_token_ttl_seconds = 0;
+  config.udp_port_begin = 40010;
+  config.udp_port_end = 40000;
+  CHECK(ValidateConfig(config).size() == 3);
+
+  config.join_secret.clear();
+  config.join_token_ttl_seconds = 60;
+  config.udp_port_end = 40024;
+  REQUIRE(ValidateConfig(config).size() == 1);
+  CHECK(ValidateConfig(config)[0].find("one port per player") != std::string::npos);
+  config.udp_port_end = 40025;
+  CHECK(ValidateConfig(config).empty());
+}
+
+TEST_CASE("Secrets come from the environment unless given as arguments") {
+  ServerConfig config;
+  config.metrics_token = "argument";
+  ApplySecretsFromEnvironment(config, [](const char *name) -> const char * {
+    const std::string key = name;
+    if (key == "AFPS_AUTH_TOKEN") return "from env";
+    if (key == "AFPS_METRICS_TOKEN") return "ignored";
+    return nullptr;
+  });
+  CHECK(config.auth_token == "from env");
+  CHECK(config.metrics_token == "argument");
+  CHECK(config.join_secret.empty());
+}

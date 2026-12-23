@@ -538,14 +538,15 @@ describe('main entry', () => {
     expect(hudMock.setLockState).toHaveBeenCalledWith('locked');
   });
 
-  it('requires auth token before connecting', async () => {
+  it('connects without a built-in auth token, using join tokens', async () => {
     envMock.getSignalingUrl.mockReturnValue('https://example.test');
     envMock.getSignalingAuthToken.mockReturnValue(undefined);
+    connectMock.mockResolvedValue(null);
 
     await import('../src/main');
+    await flushPromises();
 
-    expect(statusMock.setState).toHaveBeenCalledWith('disabled', 'Set VITE_SIGNALING_AUTH_TOKEN');
-    expect(connectMock).not.toHaveBeenCalled();
+    expect(connectMock).toHaveBeenCalledWith(expect.objectContaining({ signalingAuthToken: undefined }));
   });
 
   it('routes logger messages to status detail', async () => {
@@ -577,6 +578,21 @@ describe('main entry', () => {
 
     expect(errorSpy).toHaveBeenCalled();
     expect(statusMock.setState).toHaveBeenCalledWith('error', 'boom');
+    errorSpy.mockRestore();
+  });
+
+  it('says the server is full', async () => {
+    envMock.getSignalingUrl.mockReturnValue('https://example.test');
+    envMock.getSignalingAuthToken.mockReturnValue('token');
+    connectMock.mockRejectedValue(
+      Object.assign(new Error('all 16 player slots are taken'), { code: 'server_full' })
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await import('../src/main');
+    await flushPromises();
+
+    expect(statusMock.setState).toHaveBeenCalledWith('error', 'Server full: all 16 player slots are taken');
     errorSpy.mockRestore();
   });
 

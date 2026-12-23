@@ -26,7 +26,7 @@ See also:
 
 4. **Gameplay**
    - Client sends `InputCmd`, `FireWeaponRequest`, `SetLoadoutRequest`, and `Ping` on **unreliable**.
-   - Server sends `StateSnapshot` keyframes, `StateSnapshotDelta` updates, `GameEvent` FX, and `Pong` on **unreliable**.
+   - Server sends `SnapshotBatch` (`StateSnapshot` keyframes and `StateSnapshotDelta` updates), `GameEvent` FX, and `Pong` on **unreliable**.
    - Server sends pickup spawn/taken, kill feed, and world-impact `GameEvent`s on **reliable**.
 
 ---
@@ -74,6 +74,8 @@ The server rejects non-monotonic sequences and logs abuse events.
 ---
 
 ## Snapshots
+
+- All players' snapshots of one tick travel together in a `SnapshotBatch`, split only where it would outgrow a packet (`docs/PROTOCOL.md`). The rules below apply to each player in it separately.
 
 - The server sends a full `StateSnapshot` every 5 snapshots by default (keyframe interval, configurable on the server).
 - Between keyframes, the server sends `StateSnapshotDelta` with a bitmask of changed fields.

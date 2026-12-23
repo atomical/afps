@@ -29,7 +29,15 @@ std::string UsageText(const char *argv0) {
   out << "  --match-time-limit <seconds> Length of a match (default 300, 0=no limit)\n";
   out << "  --match-warmup <seconds> Countdown before a match (default 10)\n";
   out << "  --match-results <seconds> How long the results are shown (default 12)\n";
+  out << "  --max-players <n> Players allowed at once (default 16, 0=no limit)\n";
+  out << "  --udp-ports <first>-<last> UDP ports for game traffic (default: any)\n";
+  out << "  --public-join   Let anyone join: POST /join-token needs no authorization\n";
+  out << "  --join-secret <secret> Signs join tokens (default: random for each run)\n";
+  out << "  --join-token-ttl <seconds> How long issued join tokens stay valid (default 120)\n";
+  out << "  --metrics-token <token> Bearer token for GET /metrics (default: the auth token)\n";
   out << "  --http          Disable TLS (local development only)\n";
   out << "  -h, --help      Show this help text\n";
+  out << "\nSecrets can also come from the environment: AFPS_AUTH_TOKEN, AFPS_JOIN_SECRET,\n"
+         "AFPS_METRICS_TOKEN, AFPS_TURN_SECRET.\n";
   return out.str();
 }

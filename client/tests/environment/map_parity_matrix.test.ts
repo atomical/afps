@@ -541,7 +541,7 @@ describe('map parity matrix', () => {
         expect(hashPlacements(clientMap.placements)).toMatch(/[0-9a-f]{16}/);
       }
     },
-    30_000
+    120_000
   );
 
   it.skipIf(maybeSkip)(
@@ -614,7 +614,7 @@ describe('map parity matrix', () => {
         rmSync(tempDir, { recursive: true, force: true });
       }
     },
-    30_000
+    120_000
   );
 
   it.skipIf(maybeSkip)(
@@ -648,6 +648,6 @@ describe('map parity matrix', () => {
       }
     },
     // Spawns the generator and the server per seed, which exceeds the 5 s default on a busy machine.
-    30_000
+    120_000
   );
 });

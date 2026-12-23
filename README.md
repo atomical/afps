@@ -8,6 +8,8 @@ Living spec: `docs/LIVING_SPEC.md`.
 - Network stack overview: `docs/NETWORK_STACK.md`
 - Protocol reference: `docs/PROTOCOL.md`
 - Netcode flow: `docs/NETCODE.md`
+- Rendering: `docs/RENDERING.md`
+- Hosting a public server: `docs/DEPLOYMENT.md`
 - Weapon mount editor: `docs/WEAPON_MOUNT_EDITOR.md`
 - Advanced suburban map generation: `docs/ADVANCED_SUBURBAN_GENERATOR.md`
 - World collision meshes + shot-debug triage: `docs/WORLD_COLLISION_MESHES.md`
@@ -40,6 +42,8 @@ To auto-connect to the signaling server, set:
 ```bash
 VITE_SIGNALING_URL=http://localhost:7001 VITE_SIGNALING_AUTH_TOKEN=devtoken npm run dev
 ```
+
+The auth token is for local use only: anything built into the page is public. `docs/DEPLOYMENT.md` explains join tokens.
 
 Optional map/debug flags:
 
@@ -115,6 +119,14 @@ node tools/check_map_parity.mjs
 
 CI also runs this as a dedicated required job (`map-parity`) in `.github/workflows/ci.yml`.
 
+Two real clients in a real match, one killing the other (needs a built server; same CI job):
+
+```bash
+cd client
+npm run test:match                    # AFPS_SERVER_BIN picks another server
+AFPS_MATCH_DRAW=1 npm run test:match  # also draw, and save screenshots
+```
+
 Full test suite:
 
 ```bash
@@ -174,7 +186,7 @@ Set a deterministic procedural map seed:
 
 The server plays free-for-all matches: first to 20 kills or 5 minutes, with a 10 s warm-up and 12 s of results, once two players are there. Change that with `--match-kill-limit`, `--match-time-limit`, `--match-warmup` and `--match-results` (`0` removes a limit), or use `--match-mode endless` to play without matches.
 
-`--snapshot-keyframe-interval` controls how often full `StateSnapshot` keyframes are sent (0 = always full).
+`--snapshot-keyframe-interval` controls how often each player's full `StateSnapshot` keyframe is sent (0 = always full).
 
 To run HTTPS locally (optional):
 
@@ -193,8 +205,8 @@ TURN (coturn) setup and TURN REST credentials:
 
 See `docs/TURN.md` for the full coturn recipe.
 
-Load test harness:
+Load test with real WebRTC clients against a running server:
 
 ```bash
-./server/build/afps_server_loadtest --clients 64 --ticks 600
+./server/build/afps_server_loadtest --clients 8 --seconds 20 --delay 40 --jitter 15 --loss 1
 ```

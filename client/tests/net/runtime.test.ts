@@ -193,6 +193,15 @@ describe('connectIfConfigured', () => {
     expect(deps.connectorCalled).toBe(true);
   });
 
+  it('gets join tokens when no auth token is built in', async () => {
+    const deps = createDeps();
+    const fetcher = vi.fn(async () => new FakeResponse(true, 200, { joinToken: 'fresh' }));
+    await connectIfConfigured({ signalingUrl: 'https://example.test' }, { ...deps, fetcher });
+    const source = (deps.lastOptions as { authToken?: unknown } | null)?.authToken as () => Promise<string>;
+    await expect(source()).resolves.toBe('fresh');
+    expect(fetcher).toHaveBeenCalledWith('https://example.test/join-token', { method: 'POST' });
+  });
+
   it('passes snapshot handler to connector', async () => {
     const deps = createDeps();
     const onSnapshot = vi.fn();
@@ -263,7 +272,7 @@ describe('connectIfConfigured', () => {
     };
 
     const connectPromise = connectIfConfigured(
-      { signalingUrl: 'https://example.test', logger: { info: () => {}, warn: () => {}, error: () => {} } },
+      { signalingUrl: 'https://example.test', signalingAuthToken: 'secret', logger: { info: () => {}, warn: () => {}, error: () => {} } },
       { fetcher, rtcFactory, timers }
     );
 
@@ -331,7 +340,7 @@ describe('connectIfConfigured', () => {
     };
 
     const connectPromise = connectIfConfigured(
-      { signalingUrl: 'https://example.test', logger: { info: () => {}, warn: () => {}, error: () => {} } },
+      { signalingUrl: 'https://example.test', signalingAuthToken: 'secret', logger: { info: () => {}, warn: () => {}, error: () => {} } },
       { fetcher, timers }
     );
 

@@ -1,12 +1,14 @@
 import {
   buildClientHello as buildClientHelloMessage,
   decodeEnvelope,
+  parseErrorPayload,
   parseGameEventPayload,
   parseMatchStatePayload,
   parsePlayerLeftPayload,
   parsePlayerProfilePayload,
   parsePongPayload,
   parseServerHelloPayload,
+  parseSnapshotBatchPayload,
   parseStateSnapshotDeltaPayload,
   parseStateSnapshotPayload,
   MessageType,
@@ -17,6 +19,7 @@ import {
   type PongMessage,
   type StateSnapshot
 } from './protocol';
+import { ConnectRefusedError } from './connect_refused';
 import { SnapshotDecoder } from './snapshot_decoder';
 import type { ServerHello } from './protocol';
 import type {
@@ -147,7 +150,10 @@ const waitForServerHello = (
         timers.clearTimeout(timeoutId);
         resolve(hello);
       })
-      .catch(reject);
+      .catch((error: unknown) => {
+        timers.clearTimeout(timeoutId);
+        reject(error);
+      });
   });
 
 export const createWebRtcConnector = ({
@@ -184,9 +190,13 @@ export const createWebRtcConnector = ({
       resolveUnreliable = resolve;
     });
     let resolveServerHello: ((hello: ServerHello) => void) | null = null;
-    const serverHelloPromise = new Promise<ServerHello>((resolve) => {
+    let rejectServerHello: ((error: Error) => void) | null = null;
+    const serverHelloPromise = new Promise<ServerHello>((resolve, reject) => {
       resolveServerHello = resolve;
+      rejectServerHello = reject;
     });
+    // A refusal can arrive before anything waits for the hello.
+    serverHelloPromise.catch(() => {});
     const snapshotDecoder = new SnapshotDecoder();
     let clientMsgSeq = 0;
     let serverSeqAck = 0;
@@ -222,6 +232,13 @@ export const createWebRtcConnector = ({
         onMatchState?.(parseMatchStatePayload(envelope.payload));
         return;
       }
+      if (envelope.header.msgType === MessageType.Error) {
+        const refusal = parseErrorPayload(envelope.payload);
+        if (refusal) {
+          rejectServerHello?.(new ConnectRefusedError(refusal.code, refusal.message));
+        }
+        return;
+      }
       if (envelope.header.msgType === MessageType.PlayerProfile) {
         const profile = parsePlayerProfilePayload(envelope.payload);
         if (profile) {
@@ -253,6 +270,15 @@ export const createWebRtcConnector = ({
         return;
       }
       noteServerSeq(envelope.header.msgSeq);
+      if (envelope.header.msgType === MessageType.SnapshotBatch) {
+        for (const snapshotMessage of parseSnapshotBatchPayload(envelope.payload)) {
+          const snapshot = snapshotDecoder.apply(snapshotMessage);
+          if (snapshot) {
+            onSnapshot?.(snapshot);
+          }
+        }
+        return;
+      }
       if (envelope.header.msgType === MessageType.StateSnapshot) {
         const snapshotMessage = parseStateSnapshotPayload(envelope.payload);
         if (snapshotMessage) {

@@ -1,3 +1,4 @@
+import { createGltfLoader } from '../assets/gltf_loader';
 import type { CharacterCatalog, CharacterEntry } from '../characters/catalog';
 import { isFallbackCharacterCatalog, resolveCharacterEntry } from '../characters/catalog';
 import type { LocalPlayerProfile } from '../profile/types';
@@ -125,7 +126,7 @@ export const createPrejoinOverlay = (
     previewInit = (async () => {
       try {
         const three = await import('three');
-        const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+        const loader = await createGltfLoader();
         if (disposed) {
           return;
         }
@@ -150,7 +151,6 @@ export const createPrejoinOverlay = (
         fill.position.set(-2.2, 1.3, -1.6);
         scene.add(fill);
 
-        const loader = new GLTFLoader();
         const textureLoader = new three.TextureLoader();
         const modelCache = new Map<string, Promise<{ scene: unknown; animations: unknown[] } | null>>();
         const animationCache = new Map<string, Promise<unknown[]>>();

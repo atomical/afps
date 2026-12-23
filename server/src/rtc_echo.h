@@ -8,6 +8,8 @@
 
 #include <rtc/rtc.hpp>
 
+#include "metrics.h"
+
 struct RtcEchoCallbacks {
   std::function<void(const rtc::Description &)> on_local_description;
   std::function<void(const rtc::Candidate &)> on_local_candidate;
@@ -23,11 +25,14 @@ struct RtcEchoPeerState {
   std::string primary_label;
   bool echo_incoming = true;
   RtcEchoCallbacks callbacks;
+  std::shared_ptr<TransportCounters> counters;
 };
 
 class RtcEchoPeer {
 public:
-  RtcEchoPeer(const rtc::Configuration &config, bool echo_incoming);
+  // counters, when given, receive everything sent as binary.
+  RtcEchoPeer(const rtc::Configuration &config, bool echo_incoming,
+              std::shared_ptr<TransportCounters> counters = nullptr);
 
   void SetCallbacks(RtcEchoCallbacks callbacks);
   void CreateDataChannel(const std::string &label);
@@ -44,6 +49,7 @@ public:
 
 private:
   std::string PrimaryLabel();
+  void CountSend(const std::string &label, size_t bytes, bool sent);
 
   rtc::PeerConnection peer_;
   // Keep the callback state in a shared object so libdatachannel callbacks never capture `this`.

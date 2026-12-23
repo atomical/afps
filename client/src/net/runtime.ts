@@ -6,11 +6,14 @@ import type {
   StateSnapshot
 } from './protocol';
 import type { Logger, PeerConnectionFactory, SignalingClient, TimerLike, WebRtcSession } from './types';
+import { getJoinTokenUrl } from './env';
+import { createTokenSource, type TokenSource } from './join_token';
 import { createSignalingClient } from './signaling';
 import { createWebRtcConnector, defaultPeerConnectionFactory } from './webrtc';
 
 export interface NetworkRuntimeConfig {
   signalingUrl?: string;
+  /** The server's own token, for local development. Published pages leave it out and use join tokens. */
   signalingAuthToken?: string;
   pollIntervalMs?: number;
   connectTimeoutMs?: number;
@@ -35,7 +38,7 @@ interface RuntimeDependencies {
   createSignalingClient?: (options: {
     baseUrl: string;
     fetcher?: typeof fetch;
-    authToken?: string;
+    authToken?: string | TokenSource;
   }) => SignalingClient;
   createWebRtcConnector?: (options: {
     signaling: SignalingClient;
@@ -77,7 +80,13 @@ export const connectIfConfigured = async (
   const signaling = createSignaling({
     baseUrl: config.signalingUrl,
     fetcher: deps.fetcher,
-    authToken: config.signalingAuthToken
+    authToken:
+      config.signalingAuthToken ||
+      createTokenSource({
+        signalingUrl: config.signalingUrl,
+        joinTokenUrl: getJoinTokenUrl(),
+        fetcher: deps.fetcher
+      })
   });
   const rtcFactory = deps.rtcFactory ?? defaultPeerConnectionFactory;
   const connector = createConnector({

@@ -36,7 +36,7 @@ export class SnapshotDecoder {
   }
 
   apply(message: StateSnapshot): StateSnapshot;
-  apply(message: StateSnapshotDelta): StateSnapshot | null;
+  apply(message: SnapshotMessage): StateSnapshot | null;
   apply(message: SnapshotMessage): StateSnapshot | null {
     if (message.type === 'StateSnapshot') {
       const key = message.clientId ?? this.defaultKey;

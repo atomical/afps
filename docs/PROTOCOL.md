@@ -53,7 +53,9 @@ Base URL = `VITE_SIGNALING_URL` (HTTPS by default). All requests and responses a
 Creates a short-lived session token. The token authorizes signaling only: a player who has completed the handshake stays connected after it expires.
 
 Headers:
-- `Authorization: Bearer <token>` (required when server auth token is configured)
+- `Authorization: Bearer <token>`: the server's auth token, or a join token
+
+An expired join token gets `401 join_token_expired`, an unknown token `401 invalid_token`.
 
 Response:
 ```json
@@ -68,7 +70,29 @@ Errors are JSON:
 { "error": "<code>", "message": "<detail>" }
 ```
 
+### POST /join-token
+
+Issues a short-lived join token, which `/session` accepts in place of the auth token.
+
+Needs `Authorization: Bearer <auth token>`, unless the server runs with `--public-join`.
+
+```json
+{ "joinToken": "v1.<expiry>.<random>.<signature>", "expiresAt": "2026-01-31T12:34:56Z" }
+```
+
+The signature is HMAC-SHA256, in hex, of everything before the last dot, keyed with `--join-secret`. The expiry is in unix seconds. Anyone with the secret can issue tokens (`tools/issue_join_token.py`).
+
+### GET /metrics
+
+Prometheus text. Needs `Authorization: Bearer <metrics token>`, or the auth token when no metrics token is set.
+
+### GET /health
+
+Public: `{ "status": "ok", "build": "<version>", "utc": "...", "https": true }`. The version comes from `git describe` at build time, or from `AFPS_BUILD_VERSION`.
+
 ### POST /webrtc/connect
+
+Returns `503 server_full` when all `--max-players` slots are taken.
 
 Request:
 ```json
@@ -187,6 +211,8 @@ Fields:
 - `code`
 - `message`
 
+During the handshake this means the player was refused: `server_full` when the last slot was taken in the meantime, or `protocol_mismatch`. The client ends the attempt and shows the reason.
+
 ---
 
 ## Gameplay messages (FlatBuffers payloads)
@@ -211,7 +237,16 @@ Fields include:
   - The client sends each shot three times: at once, and with the next two inputs.
 - `SetLoadoutRequest`: `loadoutBits`
 
-### StateSnapshot / StateSnapshotDelta (server → client, unreliable)
+### SnapshotBatch (server → client, unreliable, v9)
+
+- `keyframes`: `StateSnapshot`s
+- `deltas`: `StateSnapshotDelta`s
+
+Each client gets one batch per snapshot tick with every player in it, including itself. A batch is split into more messages, by whole players, before it would exceed 1100 bytes, so that each fits one packet. Every message stands on its own: losing one costs only the players in it. All messages of one tick describe the same `serverTick`.
+
+Since v9 the server no longer sends the two types below as messages of their own. The client still accepts them.
+
+### StateSnapshot / StateSnapshotDelta (server → client, inside SnapshotBatch)
 
 Snapshots include:
 - `serverTick`, `lastProcessedInputSeq`

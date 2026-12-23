@@ -1,7 +1,9 @@
+#include "async_log.h"
 #include "auth.h"
 #include "character_manifest.h"
 #include "config.h"
 #include "health.h"
+#include "join_token.h"
 #include "map_world.h"
 #include "rate_limiter.h"
 #include "security_headers.h"
@@ -509,6 +511,7 @@ void RespondError(httplib::Response &res, int status, const std::string &code,
 
 int main(int argc, char **argv) {
   auto parse = ParseArgs(argc, argv);
+  ApplySecretsFromEnvironment(parse.config, [](const char *name) { return std::getenv(name); });
   auto config_errors = ValidateConfig(parse.config);
   parse.errors.insert(parse.errors.end(), config_errors.begin(), config_errors.end());
 
@@ -537,13 +540,26 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  AsyncLog async_log(std::cout, stdout);
+  const auto started_at = std::chrono::steady_clock::now();
   RateLimiter limiter(40.0, 20.0);
   RateLimiter session_limiter(30.0, 15.0);
   RateLimiter connection_limiter(60.0, 30.0);
 #ifdef AFPS_ENABLE_WEBRTC
   rtc::InitLogger(rtc::LogLevel::Warning);
 
+  if (parse.config.join_secret.empty()) {
+    parse.config.join_secret = RandomJoinSecret();
+  }
+  if (parse.config.public_join && !JoinTokensAvailable()) {
+    std::cerr << "--public-join needs a build with OpenSSL\n";
+    return 1;
+  }
+
   SignalingConfig signaling_config;
+  signaling_config.max_players = parse.config.max_players;
+  signaling_config.udp_port_begin = parse.config.udp_port_begin;
+  signaling_config.udp_port_end = parse.config.udp_port_end;
   signaling_config.ice_servers = parse.config.ice_servers;
   signaling_config.turn_secret = parse.config.turn_secret;
   signaling_config.turn_user = parse.config.turn_user;
@@ -646,19 +662,61 @@ int main(int argc, char **argv) {
     server.Get("/health", [&](const httplib::Request &, httplib::Response &res) {
       HealthStatus status;
       status.status = "ok";
-      status.build = "dev";
+      status.build = BuildVersion();
       status.utc_timestamp = NowUtcTimestamp();
       status.https = parse.config.use_https;
       res.set_content(BuildHealthJson(status), "application/json");
     });
 
 #ifdef AFPS_ENABLE_WEBRTC
+    server.Get("/metrics", [&](const httplib::Request &req, httplib::Response &res) {
+      const auto &expected = parse.config.metrics_token.empty() ? parse.config.auth_token
+                                                                : parse.config.metrics_token;
+      const auto auth = ValidateBearerAuth(req.get_header_value("Authorization"), expected);
+      if (!auth.ok) {
+        LogAuditEvent(req, res, "auth_failed", auth.code);
+        RespondError(res, 401, auth.code, auth.message);
+        return;
+      }
+      MetricsGauges gauges;
+      gauges.version = BuildVersion();
+      gauges.uptime_seconds =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - started_at).count();
+      gauges.connections = signaling_store.ConnectionCount();
+      gauges.sessions = signaling_store.SessionCount();
+      gauges.max_players = parse.config.max_players;
+      res.set_content(BuildMetricsText(signaling_store.tick_metrics(), signaling_store.counters(),
+                                       gauges),
+                      "text/plain; version=0.0.4; charset=utf-8");
+    });
+
+    server.Post("/join-token", [&](const httplib::Request &req, httplib::Response &res) {
+      if (!parse.config.public_join) {
+        const auto auth = ValidateBearerAuth(req.get_header_value("Authorization"),
+                                             parse.config.auth_token);
+        if (!auth.ok) {
+          LogAuditEvent(req, res, "auth_failed", auth.code);
+          RespondError(res, 401, auth.code, auth.message);
+          return;
+        }
+      }
+      const auto issued = IssueJoinToken(parse.config.join_secret,
+                                         std::chrono::seconds(parse.config.join_token_ttl_seconds),
+                                         std::chrono::system_clock::now());
+      if (issued.token.empty()) {
+        RespondError(res, 501, "join_tokens_unavailable", "this build cannot sign join tokens");
+        return;
+      }
+      RespondJson(res, BuildJoinTokenResponse(issued.token, FormatUtcTimestamp(issued.expires_at)));
+    });
+
     server.Post("/session", [&](const httplib::Request &req, httplib::Response &res) {
       if (!EnsureBodySize(req, res)) {
         return;
       }
-      const auto auth = ValidateBearerAuth(req.get_header_value("Authorization"),
-                                           parse.config.auth_token);
+      const auto auth =
+          ValidateJoinAuth(req.get_header_value("Authorization"), parse.config.auth_token,
+                           parse.config.join_secret, std::chrono::system_clock::now());
       if (!auth.ok) {
         LogAuditEvent(req, res, "auth_failed", auth.code);
         RespondError(res, 401, auth.code, auth.message);
@@ -687,6 +745,11 @@ int main(int argc, char **argv) {
       auto result = signaling_store.CreateConnection(parsed.request.session_token,
                                                       std::chrono::milliseconds(2000));
       if (!result.ok || !result.value.has_value()) {
+        if (result.error == SignalingError::ServerFull) {
+          RespondError(res, 503, SignalingStore::ErrorCode(result.error),
+                       "all " + std::to_string(parse.config.max_players) + " player slots are taken");
+          return;
+        }
         const int status = result.error == SignalingError::TooManyConnections ? 429 : 401;
         RespondError(res, status, SignalingStore::ErrorCode(result.error),
                      "failed to create connection");

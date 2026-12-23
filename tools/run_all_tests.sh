@@ -81,6 +81,12 @@ echo "==> Running server tests"
 echo "==> Running map parity checks"
 node "${ROOT_DIR}/tools/check_map_parity.mjs" || FAILED=1
 
+echo "==> Running two players in a real match"
+(
+  cd "${CLIENT_DIR}"
+  AFPS_SERVER_BIN="${SERVER_DIR}/build/afps_server" npm run test:match
+) || FAILED=1
+
 echo "==> Running client unit tests"
 run_client_unit_tests || FAILED=1
 

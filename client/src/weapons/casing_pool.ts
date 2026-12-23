@@ -1,3 +1,4 @@
+import { createGltfLoader } from '../assets/gltf_loader';
 import type { AudioManager } from '../audio/manager';
 import type { Object3DLike, SceneLike, ThreeLike } from '../types';
 
@@ -55,8 +56,7 @@ const cloneObject = (base: Object3DLike) => {
 
 const loadCasingModel = async (three: ThreeLike): Promise<Object3DLike | null> => {
   try {
-    const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
-    const loader = new GLTFLoader();
+    const loader = await createGltfLoader();
     return await new Promise<Object3DLike | null>((resolve) => {
       const onLoad = (gltf: { scene?: Object3DLike }) => {
         const root = (gltf.scene ?? null) as Object3DLike | null;

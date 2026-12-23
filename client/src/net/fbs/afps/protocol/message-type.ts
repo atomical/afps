@@ -19,5 +19,6 @@ export enum MessageType {
   FireWeaponRequest = 14,
   SetLoadoutRequest = 15,
   MatchState = 16,
-  PlayerLeft = 17
+  PlayerLeft = 17,
+  SnapshotBatch = 18
 }

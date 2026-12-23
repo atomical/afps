@@ -24,7 +24,11 @@ This document describes AFPS networking from signaling to gameplay transport. It
 
 - `POST /session`
   - Issues a short-lived `sessionToken`.
-  - Requires `Authorization: Bearer <token>` if `--auth-token` is configured.
+  - Requires `Authorization: Bearer <token>`: the auth token or a join token.
+- `POST /join-token`
+  - Issues a short-lived join token, so a public page needs no built-in secret (`docs/DEPLOYMENT.md`).
+- `GET /health`, `GET /metrics`
+  - Build version, and Prometheus metrics (needs a token).
 - `POST /webrtc/connect`
   - Accepts `sessionToken` and returns an SDP offer + ICE servers.
   - If TURN REST is enabled, returns `username` + `credential` for TURN entries.
@@ -118,8 +122,7 @@ Schema: `shared/schema/afps_protocol.fbs`.
 
 ### Server → Client (unreliable)
 
-- **StateSnapshot:** Full snapshot keyframes.
-- **StateSnapshotDelta:** Masked deltas between keyframes.
+- **SnapshotBatch:** One per snapshot tick with every player, as full keyframes (**StateSnapshot**) or masked deltas between them (**StateSnapshotDelta**). Split at 1100 bytes so each message fits one packet.
 - **GameEvent:** Hit confirmations, projectile events, pickup spawn/taken events, etc.
 - **Pong:** Echoes `clientTimeMs`.
 
@@ -163,6 +166,7 @@ Schema: `shared/schema/afps_protocol.fbs`.
 ## Observability
 
 - **HTTP logs:** JSON lines with timestamp, method, path, status, request id, and remote address.
+- **Metrics:** `GET /metrics`: tick timing, late and dropped ticks, players, traffic, input queues, rejected messages.
 - **Audit events:** Auth failures, session issuance, connection create/close, invalid data channel messages.
 - **Client metrics:** RTT, snapshot age, drift, and keyframe interval displayed in the HUD.
 
@@ -172,5 +176,6 @@ Schema: `shared/schema/afps_protocol.fbs`.
 
 - Protocol reference: `docs/PROTOCOL.md`
 - Netcode flow: `docs/NETCODE.md`
+- Hosting: `docs/DEPLOYMENT.md`
 - Security notes: `docs/SECURITY.md`
 - TURN setup: `docs/TURN.md`

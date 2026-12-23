@@ -41,6 +41,7 @@ export { ServerHello, ServerHelloT } from './protocol/server-hello.js';
 export { SetLoadoutRequest, SetLoadoutRequestT } from './protocol/set-loadout-request.js';
 export { ShotFiredFx, ShotFiredFxT } from './protocol/shot-fired-fx.js';
 export { ShotTraceFx, ShotTraceFxT } from './protocol/shot-trace-fx.js';
+export { SnapshotBatch, SnapshotBatchT } from './protocol/snapshot-batch.js';
 export { StateSnapshot, StateSnapshotT } from './protocol/state-snapshot.js';
 export { StateSnapshotDelta, StateSnapshotDeltaT } from './protocol/state-snapshot-delta.js';
 export { SurfaceType } from './protocol/surface-type.js';

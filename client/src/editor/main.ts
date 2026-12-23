@@ -1,6 +1,6 @@
 import './style.css';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { createGltfLoader } from '../assets/gltf_loader';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -387,7 +387,7 @@ const main = async () => {
   scene.add(rim);
   scene.add(new THREE.GridHelper(6, 24, 0x3457a5, 0x273550));
 
-  const loader = new GLTFLoader();
+  const loader = await createGltfLoader();
   const textureLoader = new THREE.TextureLoader();
   const modelCache = new Map<string, Promise<{ scene: THREE.Object3D; animations: THREE.AnimationClip[] } | null>>();
   const animationCache = new Map<string, Promise<THREE.AnimationClip[]>>();

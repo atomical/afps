@@ -148,6 +148,10 @@ struct Disconnect;
 struct DisconnectBuilder;
 struct DisconnectT;
 
+struct SnapshotBatch;
+struct SnapshotBatchBuilder;
+struct SnapshotBatchT;
+
 enum class SchemaVersion : uint16_t {
   V1 = 1,
   MIN = V1,
@@ -193,11 +197,12 @@ enum class MessageType : uint16_t {
   SetLoadoutRequest = 15,
   MatchState = 16,
   PlayerLeft = 17,
+  SnapshotBatch = 18,
   MIN = ClientHello,
-  MAX = PlayerLeft
+  MAX = SnapshotBatch
 };
 
-inline const MessageType (&EnumValuesMessageType())[17] {
+inline const MessageType (&EnumValuesMessageType())[18] {
   static const MessageType values[] = {
     MessageType::ClientHello,
     MessageType::ServerHello,
@@ -215,13 +220,14 @@ inline const MessageType (&EnumValuesMessageType())[17] {
     MessageType::FireWeaponRequest,
     MessageType::SetLoadoutRequest,
     MessageType::MatchState,
-    MessageType::PlayerLeft
+    MessageType::PlayerLeft,
+    MessageType::SnapshotBatch
   };
   return values;
 }
 
 inline const char * const *EnumNamesMessageType() {
-  static const char * const names[18] = {
+  static const char * const names[19] = {
     "ClientHello",
     "ServerHello",
     "JoinRequest",
@@ -239,13 +245,14 @@ inline const char * const *EnumNamesMessageType() {
     "SetLoadoutRequest",
     "MatchState",
     "PlayerLeft",
+    "SnapshotBatch",
     nullptr
   };
   return names;
 }
 
 inline const char *EnumNameMessageType(MessageType e) {
-  if (::flatbuffers::IsOutRange(e, MessageType::ClientHello, MessageType::PlayerLeft)) return "";
+  if (::flatbuffers::IsOutRange(e, MessageType::ClientHello, MessageType::SnapshotBatch)) return "";
   const size_t index = static_cast<size_t>(e) - static_cast<size_t>(MessageType::ClientHello);
   return EnumNamesMessageType()[index];
 }
@@ -5485,6 +5492,90 @@ inline ::flatbuffers::Offset<Disconnect> CreateDisconnectDirect(
 
 ::flatbuffers::Offset<Disconnect> CreateDisconnect(::flatbuffers::FlatBufferBuilder &_fbb, const DisconnectT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
 
+struct SnapshotBatchT : public ::flatbuffers::NativeTable {
+  typedef SnapshotBatch TableType;
+  std::vector<std::unique_ptr<afps::protocol::StateSnapshotT>> keyframes{};
+  std::vector<std::unique_ptr<afps::protocol::StateSnapshotDeltaT>> deltas{};
+  SnapshotBatchT() = default;
+  SnapshotBatchT(const SnapshotBatchT &o);
+  SnapshotBatchT(SnapshotBatchT&&) FLATBUFFERS_NOEXCEPT = default;
+  SnapshotBatchT &operator=(SnapshotBatchT o) FLATBUFFERS_NOEXCEPT;
+};
+
+struct SnapshotBatch FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
+  typedef SnapshotBatchT NativeTableType;
+  typedef SnapshotBatchBuilder Builder;
+  enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
+    VT_KEYFRAMES = 4,
+    VT_DELTAS = 6
+  };
+  const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::StateSnapshot>> *keyframes() const {
+    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::StateSnapshot>> *>(VT_KEYFRAMES);
+  }
+  const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::StateSnapshotDelta>> *deltas() const {
+    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::StateSnapshotDelta>> *>(VT_DELTAS);
+  }
+  template <bool B = false>
+  bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
+    return VerifyTableStart(verifier) &&
+           VerifyOffset(verifier, VT_KEYFRAMES) &&
+           verifier.VerifyVector(keyframes()) &&
+           verifier.VerifyVectorOfTables(keyframes()) &&
+           VerifyOffset(verifier, VT_DELTAS) &&
+           verifier.VerifyVector(deltas()) &&
+           verifier.VerifyVectorOfTables(deltas()) &&
+           verifier.EndTable();
+  }
+  SnapshotBatchT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  void UnPackTo(SnapshotBatchT *_o, const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
+  static ::flatbuffers::Offset<SnapshotBatch> Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SnapshotBatchT* _o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+};
+
+struct SnapshotBatchBuilder {
+  typedef SnapshotBatch Table;
+  ::flatbuffers::FlatBufferBuilder &fbb_;
+  ::flatbuffers::uoffset_t start_;
+  void add_keyframes(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::StateSnapshot>>> keyframes) {
+    fbb_.AddOffset(SnapshotBatch::VT_KEYFRAMES, keyframes);
+  }
+  void add_deltas(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::StateSnapshotDelta>>> deltas) {
+    fbb_.AddOffset(SnapshotBatch::VT_DELTAS, deltas);
+  }
+  explicit SnapshotBatchBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
+        : fbb_(_fbb) {
+    start_ = fbb_.StartTable();
+  }
+  ::flatbuffers::Offset<SnapshotBatch> Finish() {
+    const auto end = fbb_.EndTable(start_);
+    auto o = ::flatbuffers::Offset<SnapshotBatch>(end);
+    return o;
+  }
+};
+
+inline ::flatbuffers::Offset<SnapshotBatch> CreateSnapshotBatch(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::StateSnapshot>>> keyframes = 0,
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<afps::protocol::StateSnapshotDelta>>> deltas = 0) {
+  SnapshotBatchBuilder builder_(_fbb);
+  builder_.add_deltas(deltas);
+  builder_.add_keyframes(keyframes);
+  return builder_.Finish();
+}
+
+inline ::flatbuffers::Offset<SnapshotBatch> CreateSnapshotBatchDirect(
+    ::flatbuffers::FlatBufferBuilder &_fbb,
+    const std::vector<::flatbuffers::Offset<afps::protocol::StateSnapshot>> *keyframes = nullptr,
+    const std::vector<::flatbuffers::Offset<afps::protocol::StateSnapshotDelta>> *deltas = nullptr) {
+  auto keyframes__ = keyframes ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::StateSnapshot>>(*keyframes) : 0;
+  auto deltas__ = deltas ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::StateSnapshotDelta>>(*deltas) : 0;
+  return afps::protocol::CreateSnapshotBatch(
+      _fbb,
+      keyframes__,
+      deltas__);
+}
+
+::flatbuffers::Offset<SnapshotBatch> CreateSnapshotBatch(::flatbuffers::FlatBufferBuilder &_fbb, const SnapshotBatchT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
+
 inline ShotFiredFxT *ShotFiredFx::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
   auto _o = std::unique_ptr<ShotFiredFxT>(new ShotFiredFxT());
   UnPackTo(_o.get(), _resolver);
@@ -7056,6 +7147,48 @@ inline ::flatbuffers::Offset<Disconnect> Disconnect::Pack(::flatbuffers::FlatBuf
       _fbb,
       _code,
       _message);
+}
+
+inline SnapshotBatchT::SnapshotBatchT(const SnapshotBatchT &o) {
+  keyframes.reserve(o.keyframes.size());
+  for (const auto &keyframes_ : o.keyframes) { keyframes.emplace_back((keyframes_) ? new afps::protocol::StateSnapshotT(*keyframes_) : nullptr); }
+  deltas.reserve(o.deltas.size());
+  for (const auto &deltas_ : o.deltas) { deltas.emplace_back((deltas_) ? new afps::protocol::StateSnapshotDeltaT(*deltas_) : nullptr); }
+}
+
+inline SnapshotBatchT &SnapshotBatchT::operator=(SnapshotBatchT o) FLATBUFFERS_NOEXCEPT {
+  std::swap(keyframes, o.keyframes);
+  std::swap(deltas, o.deltas);
+  return *this;
+}
+
+inline SnapshotBatchT *SnapshotBatch::UnPack(const ::flatbuffers::resolver_function_t *_resolver) const {
+  auto _o = std::unique_ptr<SnapshotBatchT>(new SnapshotBatchT());
+  UnPackTo(_o.get(), _resolver);
+  return _o.release();
+}
+
+inline void SnapshotBatch::UnPackTo(SnapshotBatchT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
+  (void)_o;
+  (void)_resolver;
+  { auto _e = keyframes(); if (_e) { _o->keyframes.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->keyframes[_i]) { _e->Get(_i)->UnPackTo(_o->keyframes[_i].get(), _resolver); } else { _o->keyframes[_i] = std::unique_ptr<afps::protocol::StateSnapshotT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->keyframes.resize(0); } }
+  { auto _e = deltas(); if (_e) { _o->deltas.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->deltas[_i]) { _e->Get(_i)->UnPackTo(_o->deltas[_i].get(), _resolver); } else { _o->deltas[_i] = std::unique_ptr<afps::protocol::StateSnapshotDeltaT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->deltas.resize(0); } }
+}
+
+inline ::flatbuffers::Offset<SnapshotBatch> CreateSnapshotBatch(::flatbuffers::FlatBufferBuilder &_fbb, const SnapshotBatchT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  return SnapshotBatch::Pack(_fbb, _o, _rehasher);
+}
+
+inline ::flatbuffers::Offset<SnapshotBatch> SnapshotBatch::Pack(::flatbuffers::FlatBufferBuilder &_fbb, const SnapshotBatchT* _o, const ::flatbuffers::rehasher_function_t *_rehasher) {
+  (void)_rehasher;
+  (void)_o;
+  struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const SnapshotBatchT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
+  auto _keyframes = _o->keyframes.size() ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::StateSnapshot>> (_o->keyframes.size(), [](size_t i, _VectorArgs *__va) { return CreateStateSnapshot(*__va->__fbb, __va->__o->keyframes[i].get(), __va->__rehasher); }, &_va ) : 0;
+  auto _deltas = _o->deltas.size() ? _fbb.CreateVector<::flatbuffers::Offset<afps::protocol::StateSnapshotDelta>> (_o->deltas.size(), [](size_t i, _VectorArgs *__va) { return CreateStateSnapshotDelta(*__va->__fbb, __va->__o->deltas[i].get(), __va->__rehasher); }, &_va ) : 0;
+  return afps::protocol::CreateSnapshotBatch(
+      _fbb,
+      _keyframes,
+      _deltas);
 }
 
 template <bool B>

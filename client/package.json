@@ -18,6 +18,8 @@
     "test": "vitest run --coverage",
     "test:watch": "vitest",
     "test:ui": "playwright test -c playwright.config.ts",
+    "pretest:match": "bash ../tools/sync_weapon_assets.sh",
+    "test:match": "playwright test -c playwright.match.config.ts",
     "test:ui:prejoin": "playwright test -c playwright.config.ts tests/ui/prejoin_preview.spec.ts",
     "perf:check": "PERF_CHECK=1 vitest run --config vitest.perf.config.ts",
     "wasm:build": "bash ../tools/wasm_sync.sh",

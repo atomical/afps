@@ -204,6 +204,46 @@ describe('signaling client', () => {
     ).toThrow('Invalid field: iceServers[0].credential');
   });
 
+  it('gets a token for each new session', async () => {
+    const fetcher = createFetch([
+      new FakeResponse(true, 200, { sessionToken: 'one', expiresAt: 'soon' }),
+      new FakeResponse(true, 200, { sessionToken: 'two', expiresAt: 'soon' })
+    ]);
+    const tokens = ['first', 'second'];
+    const client = createSignalingClient({
+      baseUrl: 'https://example.test',
+      fetcher,
+      authToken: async () => tokens.shift()
+    });
+    await client.createSession();
+    await client.createSession();
+    for (const [call, token] of [[1, 'first'], [2, 'second']] as const) {
+      expect(fetcher).toHaveBeenNthCalledWith(
+        call,
+        'https://example.test/session',
+        expect.objectContaining({ headers: { Authorization: `Bearer ${token}` } })
+      );
+    }
+  });
+
+  it('keeps the reason of a refusal', async () => {
+    const refusal = { error: 'server_full', message: 'all 16 player slots are taken' };
+    const client = createSignalingClient({
+      baseUrl: 'https://example.test',
+      fetcher: createFetch([new FakeResponse(false, 503, refusal), new FakeResponse(false, 502, {}, '<html>')])
+    });
+    await expect(client.createConnection('token')).rejects.toMatchObject({
+      code: 'server_full',
+      message: refusal.message
+    });
+    await expect(client.createConnection('token')).rejects.toThrow('Request failed: 502 <html>');
+    const bare = createSignalingClient({
+      baseUrl: 'https://example.test',
+      fetcher: createFetch([new FakeResponse(false, 401, { error: 'invalid_token' })])
+    });
+    await expect(bare.createSession()).rejects.toMatchObject({ code: 'invalid_token', message: 'invalid_token' });
+  });
+
   it('fails requestOk on non-200', async () => {
     const fetcher = createFetch([
       new FakeResponse(true, 200, { sessionToken: 'token', expiresAt: 'soon' }),

@@ -17,5 +17,7 @@ TEST_CASE("UsageText includes required flags") {
   CHECK(usage.find("--match-mode") != std::string::npos);
   CHECK(usage.find("--match-kill-limit") != std::string::npos);
   CHECK(usage.find("--match-time-limit") != std::string::npos);
+  CHECK(usage.find("--max-players") != std::string::npos);
+  CHECK(usage.find("--public-join") != std::string::npos);
   CHECK(usage.find("--auth-token") != std::string::npos);
 }

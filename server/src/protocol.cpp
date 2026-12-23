@@ -47,7 +47,7 @@ void WriteU32(uint8_t *data, uint32_t value) {
 
 bool IsValidMessageType(uint16_t value) {
   return value >= static_cast<uint16_t>(MessageType::ClientHello) &&
-         value <= static_cast<uint16_t>(MessageType::PlayerLeft);
+         value <= static_cast<uint16_t>(MessageType::SnapshotBatch);
 }
 
 template <typename T>
@@ -664,9 +664,9 @@ std::vector<uint8_t> BuildGameEventBatch(const GameEventBatch &event, uint32_t m
   return EncodeEnvelope(MessageType::GameEvent, builder.GetBufferPointer(), builder.GetSize(), msg_seq, server_seq_ack);
 }
 
-std::vector<uint8_t> BuildStateSnapshot(const StateSnapshot &snapshot, uint32_t msg_seq,
-                                        uint32_t server_seq_ack) {
-  flatbuffers::FlatBufferBuilder builder(256);
+namespace {
+flatbuffers::Offset<afps::protocol::StateSnapshot>
+WriteStateSnapshot(flatbuffers::FlatBufferBuilder &builder, const StateSnapshot &snapshot) {
   const auto client_id = builder.CreateString(snapshot.client_id);
   const auto offset = afps::protocol::CreateStateSnapshot(
       builder,
@@ -693,14 +693,11 @@ std::vector<uint8_t> BuildStateSnapshot(const StateSnapshot &snapshot, uint32_t 
       snapshot.grapple_x_q,
       snapshot.grapple_y_q,
       snapshot.grapple_z_q);
-  builder.Finish(offset);
-  return EncodeEnvelope(MessageType::StateSnapshot, builder.GetBufferPointer(), builder.GetSize(), msg_seq,
-                        server_seq_ack);
+  return offset;
 }
 
-std::vector<uint8_t> BuildStateSnapshotDelta(const StateSnapshotDelta &delta, uint32_t msg_seq,
-                                             uint32_t server_seq_ack) {
-  flatbuffers::FlatBufferBuilder builder(256);
+flatbuffers::Offset<afps::protocol::StateSnapshotDelta>
+WriteStateSnapshotDelta(flatbuffers::FlatBufferBuilder &builder, const StateSnapshotDelta &delta) {
   const auto client_id = builder.CreateString(delta.client_id);
   const auto offset = afps::protocol::CreateStateSnapshotDelta(
       builder,
@@ -729,7 +726,67 @@ std::vector<uint8_t> BuildStateSnapshotDelta(const StateSnapshotDelta &delta, ui
       delta.grapple_x_q,
       delta.grapple_y_q,
       delta.grapple_z_q);
-  builder.Finish(offset);
+  return offset;
+}
+
+// Encodes count entries from first on, counting through the keyframes and then the deltas.
+std::vector<uint8_t> EncodeSnapshotBatch(const std::vector<StateSnapshot> &keyframes,
+                                         const std::vector<StateSnapshotDelta> &deltas,
+                                         size_t first, size_t count) {
+  flatbuffers::FlatBufferBuilder builder(2048);
+  std::vector<flatbuffers::Offset<afps::protocol::StateSnapshot>> keyframe_offsets;
+  std::vector<flatbuffers::Offset<afps::protocol::StateSnapshotDelta>> delta_offsets;
+  for (size_t i = first; i < first + count; ++i) {
+    if (i < keyframes.size()) {
+      keyframe_offsets.push_back(WriteStateSnapshot(builder, keyframes[i]));
+    } else {
+      delta_offsets.push_back(WriteStateSnapshotDelta(builder, deltas[i - keyframes.size()]));
+    }
+  }
+  const auto keyframes_vec = keyframe_offsets.empty() ? 0 : builder.CreateVector(keyframe_offsets);
+  const auto deltas_vec = delta_offsets.empty() ? 0 : builder.CreateVector(delta_offsets);
+  builder.Finish(afps::protocol::CreateSnapshotBatch(builder, keyframes_vec, deltas_vec));
+  return {builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize()};
+}
+} // namespace
+
+std::vector<std::vector<uint8_t>> BuildSnapshotBatchPayloads(
+    const std::vector<StateSnapshot> &keyframes, const std::vector<StateSnapshotDelta> &deltas,
+    size_t max_message_bytes) {
+  const size_t total = keyframes.size() + deltas.size();
+  const size_t max_payload =
+      max_message_bytes > kProtocolHeaderBytes ? max_message_bytes - kProtocolHeaderBytes : 0;
+  std::vector<std::vector<uint8_t>> payloads;
+  // Entries share their layout tables, so sizes do not add up; add entries until one is too many.
+  for (size_t first = 0; first < total;) {
+    size_t count = 1;
+    auto payload = EncodeSnapshotBatch(keyframes, deltas, first, count);
+    while (first + count < total) {
+      auto larger = EncodeSnapshotBatch(keyframes, deltas, first, count + 1);
+      if (larger.size() > max_payload) {
+        break;
+      }
+      payload = std::move(larger);
+      ++count;
+    }
+    payloads.push_back(std::move(payload));
+    first += count;
+  }
+  return payloads;
+}
+
+std::vector<uint8_t> BuildStateSnapshot(const StateSnapshot &snapshot, uint32_t msg_seq,
+                                        uint32_t server_seq_ack) {
+  flatbuffers::FlatBufferBuilder builder(256);
+  builder.Finish(WriteStateSnapshot(builder, snapshot));
+  return EncodeEnvelope(MessageType::StateSnapshot, builder.GetBufferPointer(), builder.GetSize(), msg_seq,
+                        server_seq_ack);
+}
+
+std::vector<uint8_t> BuildStateSnapshotDelta(const StateSnapshotDelta &delta, uint32_t msg_seq,
+                                             uint32_t server_seq_ack) {
+  flatbuffers::FlatBufferBuilder builder(256);
+  builder.Finish(WriteStateSnapshotDelta(builder, delta));
   return EncodeEnvelope(MessageType::StateSnapshotDelta, builder.GetBufferPointer(), builder.GetSize(), msg_seq,
                         server_seq_ack);
 }

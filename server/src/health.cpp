@@ -45,8 +45,11 @@ std::string BuildHealthJson(const HealthStatus &status) {
 }
 
 std::string NowUtcTimestamp() {
-  const auto now = std::chrono::system_clock::now();
-  const auto time = std::chrono::system_clock::to_time_t(now);
+  return FormatUtcTimestamp(std::chrono::system_clock::now());
+}
+
+std::string FormatUtcTimestamp(std::chrono::system_clock::time_point time_point) {
+  const auto time = std::chrono::system_clock::to_time_t(time_point);
   std::tm utc_tm{};
 #if defined(_WIN32)
   gmtime_s(&utc_tm, &time);
