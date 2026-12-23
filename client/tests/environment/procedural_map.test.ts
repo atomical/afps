@@ -70,7 +70,7 @@ describe('procedural retro urban map', () => {
     expect(JSON.stringify(a.placements)).not.toBe(JSON.stringify(b.placements));
   });
 
-  it('keeps all road placements on the 4m grid', () => {
+  it('keeps all road placements on the tile grid', () => {
     const map = generateProceduralRetroUrbanMap({ seed: 42, arenaHalfSize: 30 });
     const epsilon = 1e-6;
     for (const placement of map.placements) {
@@ -79,8 +79,10 @@ describe('procedural retro urban map', () => {
       }
       const [x, y, z] = placement.position;
       expect(Math.abs(y)).toBeLessThanOrEqual(epsilon);
-      expect(Math.abs(x / 4 - Math.round(x / 4))).toBeLessThanOrEqual(epsilon);
-      expect(Math.abs(z / 4 - Math.round(z / 4))).toBeLessThanOrEqual(epsilon);
+      const cellX = x / map.tileSize;
+      const cellZ = z / map.tileSize;
+      expect(Math.abs(cellX - Math.round(cellX))).toBeLessThanOrEqual(epsilon);
+      expect(Math.abs(cellZ - Math.round(cellZ))).toBeLessThanOrEqual(epsilon);
     }
   });
 
@@ -140,14 +142,13 @@ describe('procedural retro urban map', () => {
       const map = generateProceduralRetroUrbanMap({ seed, arenaHalfSize: 30 });
       const spots = map.pickupSpawns.map((entry) => entry.position.join());
       expect(new Set(spots).size).toBe(spots.length);
-      // Same positions as the server; see test_map_world.cpp.
-      expect(map.buildings).toHaveLength(4);
-      expect(
-        map.pickupSpawns.filter((entry) => entry.kind === 'weapon').map((entry) => entry.position)
-      ).toEqual([
-        [0, -8, 0.2],
-        [0, 8, 0.2]
-      ]);
+      expect(map.buildings.length).toBeGreaterThanOrEqual(8);
+      // One health pickup in every quarter of the map.
+      const quarters = map.pickupSpawns
+        .filter((entry) => entry.kind === 'health')
+        .map((entry) => `${entry.position[0] < 0}:${entry.position[1] < 0}`);
+      expect(new Set(quarters).size).toBeGreaterThanOrEqual(3);
+      expect(map.pickupSpawns.filter((entry) => entry.kind === 'weapon')).toHaveLength(2);
     }
   });
 
@@ -204,12 +205,75 @@ describe('procedural retro urban map', () => {
     expect(debug?.stats?.score ?? 0).toBeGreaterThan(0.45);
   });
 
+  it('keeps cover off the streets, away from pickups and inside its own cell', () => {
+    for (let seed = 0; seed < 40; seed += 1) {
+      const map = generateProceduralRetroUrbanMap({ seed, arenaHalfSize: 30 });
+      const cellSize = map.tileSize * map.mapScale;
+      const roads = new Set(map.roads.map((road) => `${road.cellX}:${road.cellY}`));
+      const houses = new Set(map.buildings.map((house) => `${house.cellX}:${house.cellY}`));
+      expect(map.colliders.length).toBeGreaterThan(80);
+      for (const { minX, maxX, minY, maxY } of map.colliders) {
+        const cellX = Math.round((minX + maxX) / 2 / cellSize);
+        const cellY = Math.round((minY + maxY) / 2 / cellSize);
+        expect(roads.has(`${cellX}:${cellY}`)).toBe(false);
+        const reach = Math.max(
+          cellX * cellSize - minX,
+          maxX - cellX * cellSize,
+          cellY * cellSize - minY,
+          maxY - cellY * cellSize
+        );
+        expect(reach).toBeLessThanOrEqual(cellSize / 2 + 1e-9);
+        if (!houses.has(`${cellX}:${cellY}`)) {
+          // Leaves a way past between two lots that both have cover.
+          expect(reach).toBeLessThan(cellSize / 2 - 0.6);
+        }
+        for (const pickup of map.pickupSpawns) {
+          const dx = Math.max(minX - pickup.position[0], pickup.position[0] - maxX, 0);
+          const dy = Math.max(minY - pickup.position[1], pickup.position[1] - maxY, 0);
+          expect(Math.hypot(dx, dy)).toBeGreaterThan(0.5);
+        }
+      }
+    }
+  });
+
+  it('keeps everything out from under the elevated highway', () => {
+    let bridges = 0;
+    for (let seed = 0; seed < 40; seed += 1) {
+      const map = generateProceduralRetroUrbanMap({ seed, arenaHalfSize: 30, generator: 'advanced' });
+      const under = map.placements.filter((entry) => entry.file === 'roads/road-bridge.glb');
+      bridges += under.length;
+      const cells = new Set(under.map((entry) => `${entry.cellX}:${entry.cellY}`));
+      for (const entry of map.placements) {
+        if (entry.kind !== 'road') {
+          const cell = `${Math.round(entry.position[0] / map.tileSize)}:${Math.round(entry.position[2] / map.tileSize)}`;
+          expect(cells.has(cell), `seed ${seed}: ${entry.file} at ${cell}`).toBe(false);
+        }
+      }
+    }
+    expect(bridges).toBeGreaterThan(0);
+  });
+
   it('matches generated colliders to each building profile', () => {
     const map = generateProceduralRetroUrbanMap({ seed: 42, arenaHalfSize: 30 });
 
+    const houseScale = map.placements.find((entry) => entry.kind === 'building')!.scale!;
+    const scaled = (part: {
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      maxZ: number;
+    }) => ({
+      minX: part.minX * houseScale,
+      maxX: part.maxX * houseScale,
+      minY: part.minY * houseScale,
+      maxY: part.maxY * houseScale,
+      maxZ: part.maxZ * houseScale
+    });
+
     for (const building of map.buildings.slice(0, 8)) {
       const profile = getBuildingColliderProfile(building.file);
-      const rotatedBounds = rotatePartByDoorSide(profile.bounds, building.doorSide);
+      const rotatedBounds = rotatePartByDoorSide(scaled(profile.bounds), building.doorSide);
       const cx = building.cellX * map.tileSize * map.mapScale;
       const cy = building.cellY * map.tileSize * map.mapScale;
       const neighborhood = map.colliders.filter(
@@ -222,7 +286,7 @@ describe('procedural retro urban map', () => {
 
       expect(neighborhood.length).toBeGreaterThan(0);
       for (const rawPart of profile.parts) {
-        const part = rotatePartByDoorSide(rawPart, building.doorSide);
+        const part = rotatePartByDoorSide(scaled(rawPart), building.doorSide);
         const expectedMinX = cx + part.minX;
         const expectedMaxX = cx + part.maxX;
         const expectedMinY = cy + part.minY;

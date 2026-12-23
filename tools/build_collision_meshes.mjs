@@ -10,6 +10,32 @@ const kObjDir = path.resolve(
   process.cwd(),
   'assets/environments/cc0/kenney_city_kit_suburban_20/Models/OBJ format'
 );
+const kRoadsObjDir = path.resolve(
+  process.cwd(),
+  'assets/environments/cc0/kenney_city_kit_roads/Models/OBJ format'
+);
+// Surface types: 0 stone, 1 metal, 2 dirt. The files are those of server/src/map_props.cpp.
+const kProps = [
+  ['tree-large', 2],
+  ['tree-small', 2],
+  ['planter', 2],
+  ['fence', 2],
+  ['fence-low', 2],
+  ['fence-1x2', 2],
+  ['fence-1x3', 2],
+  ['fence-1x4', 2],
+  ['fence-2x2', 2],
+  ['fence-2x3', 2],
+  ['fence-3x2', 2],
+  ['fence-3x3', 2],
+  ['roads/construction-barrier', 0],
+  ['roads/construction-cone', 2],
+  ['roads/construction-light', 1],
+  ['roads/light-square', 1],
+  ['roads/light-square-double', 1],
+  ['roads/light-curved', 1],
+  ['roads/road-bridge', 0],
+];
 const kDefaultOutputPath = path.resolve(process.cwd(), 'shared/data/collision_meshes_v1.json');
 
 function resolveOutputPath(argv) {
@@ -169,8 +195,15 @@ function prefabsList() {
     const suffix = String.fromCharCode(code);
     out.push({
       id: `building-type-${suffix}.glb`,
-      objFile: `building-type-${suffix}.obj`,
+      objPath: path.join(kObjDir, `building-type-${suffix}.obj`),
+      surfaceType: kSurfaceTypeBuilding,
     });
+  }
+  for (const [name, surfaceType] of kProps) {
+    const objPath = name.startsWith('roads/')
+      ? path.join(kRoadsObjDir, `${name.slice('roads/'.length)}.obj`)
+      : path.join(kObjDir, `${name}.obj`);
+    out.push({ id: `${name}.glb`, objPath, surfaceType });
   }
   return out;
 }
@@ -179,7 +212,7 @@ function main() {
   const outputPath = resolveOutputPath(process.argv.slice(2));
   const prefabs = [];
   for (const entry of prefabsList()) {
-    const objPath = path.join(kObjDir, entry.objFile);
+    const { objPath } = entry;
     if (!fs.existsSync(objPath)) {
       throw new Error(`missing OBJ: ${objPath}`);
     }
@@ -187,7 +220,7 @@ function main() {
     prefabs.push({
       id: entry.id,
       triangleCount: parsed.triangles.length,
-      surfaceType: kSurfaceTypeBuilding,
+      surfaceType: entry.surfaceType,
       bounds: parsed.bounds,
       triangles: parsed.triangles,
     });

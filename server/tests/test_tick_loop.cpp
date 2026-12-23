@@ -229,6 +229,10 @@ public:
     const auto iter = snapshot_seqs_.lower_bound(tick);
     return iter == snapshot_seqs_.begin() ? 0 : std::prev(iter)->second;
   }
+  afps::spawn::Point position() {
+    std::scoped_lock lock(mutex_);
+    return position_;
+  }
   uint32_t loadout() {
     std::scoped_lock lock(mutex_);
     return loadout_;
@@ -273,6 +277,7 @@ private:
         snapshot->UnPackTo(&own_snapshots_[snapshot->server_tick()]);
         loadout_ = snapshot->loadout_bits();
         speed_ = std::hypot(snapshot->vel_x(), snapshot->vel_y());
+        position_ = {snapshot->pos_x(), snapshot->pos_y()};
         snapshot_seqs_[snapshot->server_tick()] = envelope.header.msg_seq;
       }
     } else if (envelope.header.msg_type == MessageType::ServerHello) {
@@ -312,6 +317,7 @@ private:
   std::map<int, fbs::StateSnapshotT> own_snapshots_;
   int ammo_ = 0;
   double speed_ = 0.0;
+  afps::spawn::Point position_;
   std::map<int, uint32_t> snapshot_seqs_;
   uint32_t loadout_ = 0;
   uint32_t msg_seq_ = 0;
@@ -333,6 +339,28 @@ struct Game {
   TickLoop loop;
 };
 } // namespace
+
+TEST_CASE("TickLoop starts players out of sight of everyone already playing") {
+  Game game;
+  const auto &config = afps::sim::kDefaultSimConfig;
+  const auto world = afps::world::GenerateMapWorld(config, 0, kTickRate).collision_world;
+  std::vector<std::unique_ptr<Player>> players;
+  std::vector<afps::sim::PlayerState> earlier;
+  for (int i = 0; i < 5; ++i) {
+    players.push_back(std::make_unique<Player>(game.store));
+    REQUIRE(players.back()->joined());
+    const auto spot = players.back()->position();
+    CHECK(afps::spawn::IsWalkable(world, config, spot.x, spot.y));
+    for (const auto &other : earlier) {
+      CHECK_FALSE(afps::spawn::IsVisibleTo(world, config, other, spot));
+      CHECK(std::hypot(other.x - spot.x, other.y - spot.y) > 8.0);
+    }
+    afps::sim::PlayerState state;
+    state.x = spot.x;
+    state.y = spot.y;
+    earlier.push_back(state);
+  }
+}
 
 TEST_CASE("TickLoop does not fire several weapons at once") {
   Game game;

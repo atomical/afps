@@ -257,6 +257,9 @@ bool ValidateCollisionMeshRegistryForMap(const ServerConfig &config) {
   size_t missing_triangle_prefabs = 0;
   bool has_triangles = loaded && CollisionMeshRegistryHasTriangleData(registry, missing_triangle_prefabs);
   bool rebuilt_registry = false;
+  const auto generated =
+      afps::world::GenerateMapWorld(afps::sim::kDefaultSimConfig, config.map_seed,
+                                    kMapSignatureTickRate, BuildMapOptions(config));
 
   if (!loaded || !has_triangles) {
     const std::string reason = !loaded ? load_error
@@ -275,6 +278,24 @@ bool ValidateCollisionMeshRegistryForMap(const ServerConfig &config) {
     has_triangles = loaded && CollisionMeshRegistryHasTriangleData(registry, missing_triangle_prefabs);
   }
 
+  // A registry from before a prefab was added would let shots through it.
+  if (!rebuilt_registry && !afps::world::FindMissingCollisionMeshPrefabs(
+                                registry, generated.building_prefab_ids)
+                                .empty()) {
+    std::cerr << "[warn] collision mesh registry lacks prefabs of this map; rebuilding\n";
+    std::string build_error;
+    if (RunCollisionMeshBuildTool(path, build_error)) {
+      rebuilt_registry = true;
+      registry = {};
+      load_error.clear();
+      loaded = afps::world::LoadCollisionMeshRegistry(path, registry, load_error);
+      has_triangles =
+          loaded && CollisionMeshRegistryHasTriangleData(registry, missing_triangle_prefabs);
+    } else {
+      std::cerr << "[warn] " << build_error << "\n";
+    }
+  }
+
   if (!loaded) {
     std::cerr << "[error] " << load_error << "\n";
     return false;
@@ -285,9 +306,6 @@ bool ValidateCollisionMeshRegistryForMap(const ServerConfig &config) {
     return false;
   }
 
-  const auto options = BuildMapOptions(config);
-  const auto generated = afps::world::GenerateMapWorld(
-      afps::sim::kDefaultSimConfig, config.map_seed, kMapSignatureTickRate, options);
   const auto missing_prefabs = afps::world::FindMissingCollisionMeshPrefabs(
       registry, generated.building_prefab_ids);
 
@@ -356,6 +374,21 @@ int DumpMapSignature(const ServerConfig &config) {
     out << "[" << row.kind << "," << row.pos_x << "," << row.pos_y << "," << row.pos_z << ","
         << row.radius << "," << row.weapon_slot << "," << row.amount << "," << row.respawn_ticks
         << "]";
+  }
+  // The simulation visits colliders in this order, so it must match as well.
+  out << "],\"colliders\":[" << std::setprecision(17);
+  for (size_t i = 0; i < generated.collision_world.colliders.size(); ++i) {
+    const auto &collider = generated.collision_world.colliders[i];
+    out << (i > 0 ? "," : "") << "[" << collider.id << "," << collider.min_x << ","
+        << collider.max_x << "," << collider.min_y << "," << collider.max_y << ","
+        << collider.min_z << "," << collider.max_z << "]";
+  }
+  out << "],\"meshes\":[";
+  for (size_t i = 0; i < generated.static_mesh_instances.size(); ++i) {
+    const auto &mesh = generated.static_mesh_instances[i];
+    out << (i > 0 ? "," : "") << "[" << std::quoted(mesh.prefab_id) << "," << mesh.center_x << ","
+        << mesh.center_y << "," << mesh.base_z << ","
+        << static_cast<int>(mesh.yaw_quarter_turns) << "," << mesh.scale << "]";
   }
   out << "]}";
   std::cout << out.str() << "\n";

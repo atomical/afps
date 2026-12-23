@@ -102,6 +102,9 @@ const normalizePlacement = (placement) => {
   if (Number.isFinite(placement.scale) && placement.scale > 0 && placement.scale !== 1) {
     normalized.scale = placement.scale;
   }
+  if (Number.isFinite(placement.scaleY) && placement.scaleY > 0) {
+    normalized.scaleY = placement.scaleY;
+  }
   if (placement.kind === 'road' || placement.kind === 'building' || placement.kind === 'prop') {
     normalized.kind = placement.kind;
   }
@@ -158,6 +161,7 @@ try {
     seed: generated.seed >>> 0,
     width: generated.width,
     height: generated.height,
+    arenaHalfSize: simConfig.arenaHalfSize,
     attempt: generated.stats.attempt,
     score: generated.stats.score,
     placements: generated.placements.map(normalizePlacement)

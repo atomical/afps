@@ -7,6 +7,7 @@
     3.141592653589793,
     4.71238898038469
   ],
+  "arenaHalfSize": 30,
   "placements": [
     {
       "file": "roads/road-bend.glb",
@@ -19,7 +20,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -32,7 +35,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -45,7 +50,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-intersection.glb",
@@ -58,7 +65,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -71,7 +80,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -84,7 +95,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-bend.glb",
@@ -97,7 +110,9 @@
         0,
         3.141592653589793,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -105,7 +120,9 @@
         -8,
         0,
         -12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -113,7 +130,9 @@
         -8,
         0,
         12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -121,7 +140,9 @@
         -4,
         0,
         -12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -129,7 +150,9 @@
         -4,
         0,
         12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-intersection.glb",
@@ -137,7 +160,9 @@
         0,
         0,
         -12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-intersection.glb",
@@ -150,7 +175,9 @@
         0,
         3.141592653589793,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -158,7 +185,9 @@
         4,
         0,
         -12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -166,7 +195,9 @@
         4,
         0,
         12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -174,7 +205,9 @@
         8,
         0,
         -12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -182,7 +215,9 @@
         8,
         0,
         12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-bend.glb",
@@ -190,7 +225,9 @@
         12,
         0,
         -12
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -203,7 +240,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -216,7 +255,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-intersection.glb",
@@ -229,7 +270,9 @@
         0,
         -1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -242,7 +285,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -255,7 +300,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-bend.glb",
@@ -268,7 +315,9 @@
         0,
         -1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -276,7 +325,9 @@
         -8,
         0,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -284,7 +335,9 @@
         -4,
         0,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -292,7 +345,9 @@
         4,
         0,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -300,7 +355,9 @@
         8,
         0,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -313,7 +370,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -326,7 +385,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -339,7 +400,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-straight.glb",
@@ -352,7 +415,9 @@
         0,
         1.5707963267948966,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "roads/road-crossroad.glb",
@@ -360,7 +425,9 @@
         0,
         0,
         0
-      ]
+      ],
+      "scale": 4,
+      "scaleY": 1
     },
     {
       "file": "building-type-a.glb",
@@ -369,7 +436,8 @@
         0,
         -8
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-b.glb",
@@ -378,7 +446,8 @@
         0,
         -4
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-c.glb",
@@ -387,7 +456,8 @@
         0,
         4
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-d.glb",
@@ -396,7 +466,8 @@
         0,
         8
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-e.glb",
@@ -405,7 +476,8 @@
         0,
         -8
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-f.glb",
@@ -414,7 +486,8 @@
         0,
         -4
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-g.glb",
@@ -423,7 +496,8 @@
         0,
         4
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-h.glb",
@@ -432,7 +506,8 @@
         0,
         8
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-i.glb",
@@ -441,7 +516,8 @@
         0,
         -8
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-j.glb",
@@ -450,7 +526,8 @@
         0,
         -4
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-k.glb",
@@ -459,7 +536,8 @@
         0,
         4
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-l.glb",
@@ -468,7 +546,8 @@
         0,
         8
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-m.glb",
@@ -477,7 +556,8 @@
         0,
         -8
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-n.glb",
@@ -486,7 +566,8 @@
         0,
         -4
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-o.glb",
@@ -495,7 +576,8 @@
         0,
         4
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "building-type-p.glb",
@@ -504,7 +586,8 @@
         0,
         8
       ],
-      "randomYaw": true
+      "randomYaw": true,
+      "scale": 1.3
     },
     {
       "file": "tree-large.glb",
@@ -512,7 +595,8 @@
         -9.6,
         0,
         9.6
-      ]
+      ],
+      "scale": 2.3
     },
     {
       "file": "tree-small.glb",
@@ -520,7 +604,8 @@
         9.6,
         0,
         -9.6
-      ]
+      ],
+      "scale": 2.3
     },
     {
       "file": "tree-large.glb",
@@ -528,7 +613,8 @@
         -9.6,
         0,
         -9.6
-      ]
+      ],
+      "scale": 2.3
     },
     {
       "file": "tree-small.glb",
@@ -536,7 +622,8 @@
         9.6,
         0,
         9.6
-      ]
+      ],
+      "scale": 2.3
     },
     {
       "file": "planter.glb",
@@ -544,7 +631,8 @@
         -4.8,
         0,
         3.2
-      ]
+      ],
+      "scale": 2.2
     },
     {
       "file": "planter.glb",
@@ -552,7 +640,8 @@
         4.8,
         0,
         -3.2
-      ]
+      ],
+      "scale": 2.2
     }
   ]
 }

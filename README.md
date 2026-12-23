@@ -88,18 +88,19 @@ AFPS_WORLD_HIT_BACKEND=mesh_only AFPS_LOG_SHOTS=1 AFPS_SHOT_LOG_PATH=tmp/shot_de
 node tools/build_collision_meshes.mjs
 ```
 
-Server startup now auto-builds the collision mesh registry when the file is missing or any prefab is missing explicit `triangles`.
+Server startup now auto-builds the collision mesh registry when the file is missing, any prefab is missing explicit `triangles`, or the map uses a prefab it does not have.
 
 Map mode/seed with `run_dev.sh`:
 
 ```bash
-# Procedural map (default), shared seed on server+client:
+# Procedural map (default): streets, houses, walls, barriers and trees from a seed that the
+# server sends to its clients:
 ./tools/run_dev.sh --procedural --map-seed 1337
 
 # Advanced suburban (parity-safe): generates a static manifest and uses it on client+server:
 ./tools/run_dev.sh --advanced-generator --map-seed 1337
 
-# Procedural + legacy generator:
+# The same default generator, named explicitly:
 ./tools/run_dev.sh --procedural --legacy-generator --map-seed 1337
 
 # Static client map manifest:

@@ -10,13 +10,13 @@ Rectangle/compound AABB colliders are fast and stable for movement, but they can
 
 - Movement + blocking collisions are still AABB-based (`afps::sim::CollisionWorld`).
 - Authoritative hitscan world-hit and projectile world-impact resolution are backend-policy driven (`AFPS_WORLD_HIT_BACKEND`):
-  - `mesh_only` (default): triangle/BVH authoritative for buildings, AABB fallback only for non-building world bounds (`collider_id <= 0`).
+  - `mesh_only` (default): triangle/BVH authoritative for buildings and solid props, AABB fallback only for non-building world bounds (`collider_id <= 0`).
   - `hybrid`: prefer mesh/BVH when available, but allow AABB fallback for misses.
   - `aabb`: disable mesh/BVH world-hit resolution.
 - Near-muzzle retry resolves ignored collider IDs to mesh instance IDs before retracing.
 - Projectile impacts use the same shared world-hit resolver, so coarse building AABBs no longer block projectiles when the mesh misses.
 - Server shot debug logging also records a shadow detailed trace (`world_shadow`) for comparison.
-- On server boot, registry validation auto-runs `tools/build_collision_meshes.mjs` if the file is missing/invalid or any prefab lacks explicit `triangles`.
+- On server boot, registry validation auto-runs `tools/build_collision_meshes.mjs` if the file is missing/invalid or any prefab lacks explicit `triangles`, or if the map uses a prefab that is not in it.
 
 ## Data artifact
 
@@ -32,7 +32,9 @@ Structure per prefab:
 - `bounds.min/max`: local-space AABB in simulation coordinates
 - `triangles`: local-space triangle list (`[[v0],[v1],[v2]]`)
 
-The current generated dataset includes all `building-type-a..u.glb` prefabs.
+The current generated dataset includes all `building-type-a..u.glb` prefabs and every solid prop: trees, planters, fences, barriers, cones, street lights and the highway bridge.
+
+To add a solid prop, give it collision boxes in both `client/src/environment/map_props.ts` and `server/src/map_props.cpp`, list it in `kProps` in the generator tool, and rebuild the registry. Tests compare the boxes with the model and check that every solid prop has a mesh.
 
 ## Coordinate convention
 
@@ -60,7 +62,7 @@ node tools/build_collision_meshes.mjs
 
 What it does:
 
-1. Parses `building-type-a..u.obj` from `assets/environments/cc0/kenney_city_kit_suburban_20/Models/OBJ format/`.
+1. Parses the building and solid prop `.obj` files of the suburban and road kits under `assets/environments/cc0/`.
 2. Triangulates polygon faces (fan triangulation).
 3. Converts vertices to simulation coordinates with map scale.
 4. Drops degenerate triangles.

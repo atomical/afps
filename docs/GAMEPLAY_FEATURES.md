@@ -150,9 +150,10 @@ Sources: `client/src/killcam/*`, `client/src/app.ts` (`setViewOverride`), `clien
 
 ## Spawning
 
-- Spawns are randomized within valid map bounds.
-- Spawn selection rejects blocked/invalid points against world colliders.
-- Fallback spawn logic exists if random sampling fails.
+- The server picks spawns for joins and respawns in `server/src/spawn_points.cpp`.
+- Only places that can be walked to count, with a little room to spare.
+- A random sample is scored by distance to living enemies, whether any of them could see the spot, and how close and recent the last deaths were. One of the best few is then drawn at random, so spawns are safe but not predictable.
+- If every spot is in someone's sight, the least bad one is used.
 
 Sources: `server/src/tick.cpp`
 

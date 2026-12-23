@@ -1,72 +1,19 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { generateProceduralRetroUrbanMap } from '../../src/environment/procedural_map';
+import { kitDir, readTriangles, type Vec3 } from './kit_models';
 
-type Vec3 = [number, number, number];
 type Side = 'N' | 'E' | 'S' | 'W';
 interface RoadTile {
   file: string;
   position: Vec3;
   rotation?: Vec3;
+  scale?: number;
 }
-
-const kitDir = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../public/assets/environments/cc0/kenney_city_kit_suburban_20'
-);
 
 // North is +z in the scene.
 const SIDES: Record<Side, [number, number]> = { N: [0, 1], E: [1, 0], S: [0, -1], W: [-1, 0] };
-
-// These do not have a regular one-tile edge profile to sample, but are laid out like
-// the plain piece they replace.
-const LAID_OUT_LIKE: Record<string, string> = {
-  'roads/road-straight-half.glb': 'roads/road-straight.glb',
-  'roads/road-straight-barrier.glb': 'roads/road-straight.glb',
-  'roads/road-straight-barrier-half.glb': 'roads/road-straight.glb',
-  'roads/road-side.glb': 'roads/road-straight.glb',
-  'roads/road-curve.glb': 'roads/road-bend.glb',
-  'roads/road-curve-pavement.glb': 'roads/road-bend.glb'
-};
-
-const readTriangles = (file: string): Vec3[][] => {
-  const data = readFileSync(path.join(kitDir, 'glb', file));
-  const jsonLength = data.readUInt32LE(12);
-  const gltf = JSON.parse(data.toString('utf8', 20, 20 + jsonLength));
-  const binStart = 20 + jsonLength + 8;
-  const readAccessor = (index: number): number[][] => {
-    const accessor = gltf.accessors[index];
-    const view = gltf.bufferViews[accessor.bufferView];
-    const width = { SCALAR: 1, VEC3: 3 }[accessor.type as 'SCALAR' | 'VEC3'];
-    const size = { 5121: 1, 5123: 2, 5125: 4, 5126: 4 }[accessor.componentType as 5121]!;
-    const start = binStart + (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
-    const stride = view.byteStride ?? width * size;
-    return Array.from({ length: accessor.count }, (_row, row) =>
-      Array.from({ length: width }, (_col, col) => {
-        const at = start + row * stride + col * size;
-        if (accessor.componentType === 5126) return data.readFloatLE(at);
-        return data.readUIntLE(at, size);
-      })
-    );
-  };
-  const triangles: Vec3[][] = [];
-  for (const node of gltf.nodes) {
-    if (node.mesh === undefined) continue;
-    const offset = node.translation ?? [0, 0, 0];
-    for (const primitive of gltf.meshes[node.mesh].primitives) {
-      const points = readAccessor(primitive.attributes.POSITION).map(
-        (point) => point.map((value, axis) => value + offset[axis]) as Vec3
-      );
-      const indices = readAccessor(primitive.indices).map((entry) => entry[0]!);
-      for (let i = 0; i < indices.length; i += 3) {
-        triangles.push([points[indices[i]!]!, points[indices[i + 1]!]!, points[indices[i + 2]!]!]);
-      }
-    }
-  }
-  return triangles;
-};
 
 const surfaceHeight = (triangles: Vec3[][], x: number, z: number) => {
   let height = Number.NEGATIVE_INFINITY;
@@ -85,10 +32,9 @@ const surfaceHeight = (triangles: Vec3[][], x: number, z: number) => {
 // both of its corners.
 const openingsCache = new Map<string, Side[]>();
 const modelOpenings = (file: string): Side[] => {
-  const source = LAID_OUT_LIKE[file] ?? file;
-  let open = openingsCache.get(source);
+  let open = openingsCache.get(file);
   if (!open) {
-    const triangles = readTriangles(source);
+    const triangles = readTriangles(file);
     open = (Object.keys(SIDES) as Side[]).filter((side) => {
       const [dx, dz] = SIDES[side];
       const at = (along: number) =>
@@ -96,7 +42,7 @@ const modelOpenings = (file: string): Side[] => {
       const middle = at(0.01);
       return Number.isFinite(middle) && middle < at(0.45) - 0.005 && middle < at(-0.45) - 0.005;
     });
-    openingsCache.set(source, open);
+    openingsCache.set(file, open);
   }
   return open;
 };
@@ -152,17 +98,18 @@ describe('road tile orientation', () => {
     for (const seed of [1, 42, 1337, 9001]) {
       const map = generateProceduralRetroUrbanMap({ seed, arenaHalfSize: 30, generator });
       const roads = map.placements.filter((entry) => entry.kind === 'road');
+      const elevated = roads.filter((entry) => entry.file === 'roads/road-bridge.glb');
       expectConnected(
-        roads.filter((entry) => entry.position[1] === 0),
+        roads.filter((entry) => !elevated.includes(entry)),
         map.tileSize
       );
-      for (const tile of roads.filter((entry) => entry.position[1] > 0)) {
-        const axis = neighbourSides(
-          roads.filter((entry) => entry.position[1] > 0),
-          tile,
-          map.tileSize
-        );
+      for (const tile of elevated) {
+        const axis = neighbourSides(elevated, tile, map.tileSize);
         expect(placedOpenings(tile), tile.file).toBe(/N|S/.test(axis) ? 'NS' : 'EW');
+      }
+      // Street tiles are one unit wide, so this is what makes neighbours touch.
+      for (const tile of roads) {
+        expect(tile.scale, tile.file).toBe(map.tileSize);
       }
     }
   });

@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
-#include <random>
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
@@ -95,7 +94,6 @@ constexpr double kEnergyCoolPerSecond = 0.25;
 constexpr double kEnergyVentCoolPerSecond = 0.6;
 constexpr double kEnergyVentSeconds = 1.5;
 constexpr double kTraceCullDistanceMeters = 85.0;
-constexpr int kSpawnAngleSamples = 24;
 constexpr double kShotMuzzleOffsetMeters = 0.2;
 constexpr double kShotNearMuzzleGraceMeters = 0.22;
 constexpr double kShotRetraceEpsilonMeters = 0.02;
@@ -692,119 +690,6 @@ double SegmentSegmentDistanceSquared(const afps::combat::Vec3 &p1, const afps::c
   return Dot(diff, diff);
 }
 
-bool IsSpawnPointBlocked(const afps::sim::CollisionWorld &world, const afps::sim::SimConfig &config,
-                         double x, double y, double z) {
-  const double radius = std::max(0.0, config.player_radius);
-  const double player_min_z = z;
-  const double player_max_z = z + std::max(0.01, config.player_height);
-  for (const auto &collider : world.colliders) {
-    if (!afps::sim::IsValidAabbCollider(collider)) {
-      continue;
-    }
-    if (player_max_z <= collider.min_z || player_min_z >= collider.max_z) {
-      continue;
-    }
-    if (x < collider.min_x - radius || x > collider.max_x + radius) {
-      continue;
-    }
-    if (y < collider.min_y - radius || y > collider.max_y + radius) {
-      continue;
-    }
-    return true;
-  }
-  return false;
-}
-
-bool ResolveSpawnPoint(const afps::sim::CollisionWorld &world, const afps::sim::SimConfig &config,
-                       double start_angle, double &out_x, double &out_y) {
-  const double half = (std::isfinite(config.arena_half_size) && config.arena_half_size > 0.0)
-                          ? config.arena_half_size
-                          : 10.0;
-  const double radius = std::max(0.0, std::min(half * 0.5, half - config.player_radius));
-  const std::array<double, 4> ring_radii = {radius, radius * 0.66, radius * 0.33, 0.0};
-  const double span = 2.0 * kPi;
-  for (double ring : ring_radii) {
-    for (int step = 0; step < kSpawnAngleSamples; ++step) {
-      const double angle = start_angle + (span * static_cast<double>(step) /
-                                          static_cast<double>(kSpawnAngleSamples));
-      const double x = std::cos(angle) * ring;
-      const double y = std::sin(angle) * ring;
-      if (x < -half + config.player_radius || x > half - config.player_radius ||
-          y < -half + config.player_radius || y > half - config.player_radius) {
-        continue;
-      }
-      if (!IsSpawnPointBlocked(world, config, x, y, 0.0)) {
-        out_x = x;
-        out_y = y;
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-bool ResolveRandomSpawnPoint(const afps::sim::CollisionWorld &world,
-                             const afps::sim::SimConfig &config, std::mt19937 &rng, double &out_x,
-                             double &out_y) {
-  const double half = (std::isfinite(config.arena_half_size) && config.arena_half_size > 0.0)
-                          ? config.arena_half_size
-                          : 10.0;
-  const double max_radius = std::max(0.0, std::min(half * 0.85, half - config.player_radius));
-  if (!std::isfinite(max_radius) || max_radius <= 0.0) {
-    return false;
-  }
-  const double min_bound = -half + config.player_radius;
-  const double max_bound = half - config.player_radius;
-  std::uniform_real_distribution<double> angle_dist(0.0, 2.0 * kPi);
-  std::uniform_real_distribution<double> unit_dist(0.0, 1.0);
-  constexpr int kRandomSpawnAttempts = 96;
-  for (int attempt = 0; attempt < kRandomSpawnAttempts; ++attempt) {
-    const double angle = angle_dist(rng);
-    const double radius = std::sqrt(unit_dist(rng)) * max_radius;
-    const double x = std::cos(angle) * radius;
-    const double y = std::sin(angle) * radius;
-    if (x < min_bound || x > max_bound || y < min_bound || y > max_bound) {
-      continue;
-    }
-    if (!IsSpawnPointBlocked(world, config, x, y, 0.0)) {
-      out_x = x;
-      out_y = y;
-      return true;
-    }
-  }
-  return false;
-}
-
-afps::sim::PlayerState MakeSpawnState(const std::string &connection_id,
-                                      const afps::sim::SimConfig &config,
-                                      const afps::sim::CollisionWorld &world) {
-  afps::sim::PlayerState state;
-  const double half = (std::isfinite(config.arena_half_size) && config.arena_half_size > 0.0)
-                          ? config.arena_half_size
-                          : 10.0;
-  const double radius = std::max(0.0, std::min(half * 0.5, half - config.player_radius));
-  static thread_local std::mt19937 rng{std::random_device{}()};
-  std::uniform_real_distribution<double> angle_dist(0.0, 2.0 * kPi);
-  const double random_angle = angle_dist(rng);
-  state.x = std::cos(random_angle) * radius;
-  state.y = std::sin(random_angle) * radius;
-  if (!ResolveRandomSpawnPoint(world, config, rng, state.x, state.y) &&
-      !ResolveSpawnPoint(world, config, random_angle, state.x, state.y)) {
-    const size_t hash = std::hash<std::string>{}(connection_id);
-    const double fallback_angle = static_cast<double>(hash % 360) * (kPi / 180.0);
-    state.x = std::cos(fallback_angle) * radius;
-    state.y = std::sin(fallback_angle) * radius;
-    ResolveSpawnPoint(world, config, fallback_angle, state.x, state.y);
-  }
-  state.z = 0.0;
-  state.vel_x = 0.0;
-  state.vel_y = 0.0;
-  state.vel_z = 0.0;
-  state.grounded = true;
-  state.dash_cooldown = 0.0;
-  return state;
-}
-
 void LogSpawnState(const std::string &connection_id, const afps::sim::PlayerState &state,
                    const char *reason) {
   std::cout << "{\"event\":\"spawn\",\"connection_id\":\"" << connection_id << "\",\"reason\":\""
@@ -829,6 +714,7 @@ TickLoop::TickLoop(SignalingStore &store, int tick_rate, int snapshot_keyframe_i
   const auto generated =
       afps::world::GenerateMapWorld(sim_config_, map_seed_, accumulator_.tick_rate(), map_options_);
   collision_world_ = generated.collision_world;
+  walkable_area_ = afps::spawn::WalkableArea(collision_world_, sim_config_);
   static_mesh_instances_ = generated.static_mesh_instances;
   collider_instance_lookup_.clear();
   for (const auto &instance : static_mesh_instances_) {
@@ -888,6 +774,32 @@ void TickLoop::Stop() {
   if (thread_.joinable()) {
     thread_.join();
   }
+}
+
+afps::sim::PlayerState TickLoop::MakeSpawnState(const std::string &connection_id) {
+  afps::spawn::Situation situation;
+  for (const auto &[id, state] : players_) {
+    const auto combat_iter = combat_states_.find(id);
+    if (id != connection_id && combat_iter != combat_states_.end() && combat_iter->second.alive) {
+      situation.enemies.push_back(state);
+    }
+  }
+  const double tick_rate = std::max(1, accumulator_.tick_rate());
+  recent_deaths_.erase(std::remove_if(recent_deaths_.begin(), recent_deaths_.end(),
+                                      [&](const RecentDeath &death) {
+                                        return server_tick_ - death.tick >
+                                               afps::spawn::kDeathMemorySeconds * tick_rate;
+                                      }),
+                       recent_deaths_.end());
+  for (const auto &death : recent_deaths_) {
+    situation.deaths.push_back({death.position, (server_tick_ - death.tick) / tick_rate});
+  }
+  const afps::spawn::Point point = afps::spawn::ChooseSpawn(
+      walkable_area_, collision_world_, sim_config_, situation, spawn_rng_);
+  afps::sim::PlayerState state;
+  state.x = point.x;
+  state.y = point.y;
+  return state;
 }
 
 void TickLoop::Run() {
@@ -1015,6 +927,9 @@ void TickLoop::Step() {
                                 int weapon_slot) {
     if (killer_id.empty() || victim_id.empty()) {
       return;
+    }
+    if (const auto victim_iter = players_.find(victim_id); victim_iter != players_.end()) {
+      recent_deaths_.push_back({{victim_iter->second.x, victim_iter->second.y}, server_tick_});
     }
     KillFeedFx kill_event;
     kill_event.killer_id = killer_id;
@@ -1193,11 +1108,11 @@ void TickLoop::Step() {
   for (const auto &connection_id : active_ids) {
     if (combat_states_.find(connection_id) == combat_states_.end()) {
       combat_states_[connection_id] = afps::combat::CreateCombatState();
-      players_[connection_id] = MakeSpawnState(connection_id, sim_config_, collision_world_);
+      players_[connection_id] = MakeSpawnState(connection_id);
       LogSpawnState(connection_id, players_[connection_id], "join");
       RestoreScore(connection_id);
     } else if (players_.find(connection_id) == players_.end()) {
-      players_[connection_id] = MakeSpawnState(connection_id, sim_config_, collision_world_);
+      players_[connection_id] = MakeSpawnState(connection_id);
       LogSpawnState(connection_id, players_[connection_id], "restore");
     }
     auto weapon_iter = weapon_states_.find(connection_id);
@@ -1358,7 +1273,7 @@ void TickLoop::Step() {
     }
 
     if (afps::combat::UpdateRespawn(combat_state, dt)) {
-      state = MakeSpawnState(connection_id, sim_config_, collision_world_);
+      state = MakeSpawnState(connection_id);
       LogSpawnState(connection_id, state, "respawn");
       auto weapon_iter = weapon_states_.find(connection_id);
       if (weapon_iter != weapon_states_.end()) {
@@ -2226,9 +2141,12 @@ void TickLoop::Step() {
         emit_reliable_decal_all(to_spawn_fx(pickup));
       }
     }
+    // Spawns are chosen around players already placed, not where people stood in the last match.
+    players_.clear();
+    recent_deaths_.clear();
     for (const auto &connection_id : active_ids) {
       combat_states_[connection_id] = afps::combat::CreateCombatState();
-      players_[connection_id] = MakeSpawnState(connection_id, sim_config_, collision_world_);
+      players_[connection_id] = MakeSpawnState(connection_id);
       LogSpawnState(connection_id, players_[connection_id], "match");
       init_weapon_state(weapon_states_[connection_id], connection_id);
       // Nobody can be hit where they stood before the reset.

@@ -9,6 +9,8 @@ import {
   generateProceduralRetroUrbanMap,
   type RetroMapPlacement
 } from '../../src/environment/procedural_map';
+import { getPropProfile, listSolidPropFiles, toQuarterTurns } from '../../src/environment/map_props';
+import type { AabbCollider } from '../../src/world/collision';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(testDir, '..', '..', '..');
@@ -60,7 +62,7 @@ const hashColliders = (colliders: Array<{
   maxY: number;
   minZ: number;
   maxZ: number;
-  surfaceType: number;
+  surfaceType?: number;
 }>) => {
   const rows = colliders
     .map((collider) => ({
@@ -70,7 +72,7 @@ const hashColliders = (colliders: Array<{
       maxY: Number(quantizeCenti(collider.maxY)),
       minZ: Number(quantizeCenti(collider.minZ)),
       maxZ: Number(quantizeCenti(collider.maxZ)),
-      surfaceType: Number.isFinite(collider.surfaceType) ? Math.trunc(collider.surfaceType) : 0
+      surfaceType: Math.trunc(collider.surfaceType ?? 0)
     }))
     .sort((a, b) => {
       if (a.minX !== b.minX) return a.minX - b.minX;
@@ -99,7 +101,7 @@ const colliderRows = (colliders: Array<{
   maxY: number;
   minZ: number;
   maxZ: number;
-  surfaceType: number;
+  surfaceType?: number;
 }>) =>
   colliders
     .map((collider) => [
@@ -109,7 +111,7 @@ const colliderRows = (colliders: Array<{
       Number(quantizeCenti(collider.maxY)),
       Number(quantizeCenti(collider.minZ)),
       Number(quantizeCenti(collider.maxZ)),
-      Number.isFinite(collider.surfaceType) ? Math.trunc(collider.surfaceType) : 0
+      Math.trunc(collider.surfaceType ?? 0)
     ])
     .sort((a, b) => {
       for (let i = 0; i < a.length; i += 1) {
@@ -230,6 +232,8 @@ type ServerSignature = {
   pickupHash: string;
   colliderRows?: number[][];
   pickupRows?: number[][];
+  colliders?: number[][];
+  meshes?: Array<[string, number, number, number, number, number]>;
 };
 
 const parseServerSignature = (stdout: string): ServerSignature => {
@@ -361,15 +365,8 @@ const loadNormalizedManifest = (manifestPath: string) => {
 };
 
 type ClientWorldSignatureSource = {
-  colliders: Array<{
-    minX: number;
-    maxX: number;
-    minY: number;
-    maxY: number;
-    minZ: number;
-    maxZ: number;
-    surfaceType: number;
-  }>;
+  placements: readonly RetroMapPlacement[];
+  colliders: AabbCollider[];
   pickupSpawns: Array<{
     kind: string;
     position: [number, number, number];
@@ -380,6 +377,27 @@ type ClientWorldSignatureSource = {
   }>;
 };
 
+const MAP_SCALE = 2.5;
+
+// Where the client draws every solid model, to compare with where the server has it stop shots.
+const drawnMeshes = (placements: readonly RetroMapPlacement[]) =>
+  placements
+    .filter((entry) => entry.file.startsWith('building-type-') || getPropProfile(entry.file))
+    .map((entry) => [
+      entry.file,
+      entry.position[0] * MAP_SCALE,
+      entry.position[2] * MAP_SCALE,
+      entry.position[1] * MAP_SCALE,
+      toQuarterTurns(entry.rotation?.[1] ?? 0),
+      entry.scale ?? 1
+    ] as const);
+
+const meshKeys = (meshes: ReadonlyArray<readonly [string, ...number[]]>) =>
+  meshes
+    .map(([file, ...values]) => [file, ...values.map((value) => (value + 0).toFixed(6))].join())
+    .map((key) => key.replaceAll('-0.000000', '0.000000'))
+    .sort();
+
 const assertClientMatchesServer = (
   label: string,
   client: ClientWorldSignatureSource,
@@ -389,6 +407,16 @@ const assertClientMatchesServer = (
   expect(client.pickupSpawns.length, `${label}: pickup count`).toBe(server.pickupCount);
   expect(colliderRows(client.colliders), `${label}: collider rows`).toEqual(server.colliderRows ?? []);
   expect(pickupRows(client.pickupSpawns, tickRate), `${label}: pickup rows`).toEqual(server.pickupRows ?? []);
+  client.colliders.forEach((collider, index) => {
+    const { id, minX, maxX, minY, maxY, minZ, maxZ } = collider;
+    const expected = server.colliders![index]!;
+    [id, minX, maxX, minY, maxY, minZ, maxZ].forEach((value, column) => {
+      if (value !== expected[column]) {
+        throw new Error(`${label}: collider ${index} is ${JSON.stringify(collider)}, server has ${expected.join()}`);
+      }
+    });
+  });
+  expect(meshKeys(drawnMeshes(client.placements)), `${label}: meshes`).toEqual(meshKeys(server.meshes ?? []));
   expect(hashColliders(client.colliders), `${label}: collider hash`).toBe(server.colliderHash);
   expect(hashPickups(client.pickupSpawns, tickRate), `${label}: pickup hash`).toBe(server.pickupHash);
 };
@@ -465,7 +493,7 @@ const buildScaleAndYawOptionPlacements = () => {
     }
   }
 
-  // Non-building entries should be ignored by both parsers.
+  // Props are solid too; street tiles are ignored by both parsers.
   placements.push({ file: 'tree-large.glb', position: [0, 0, 0], randomYaw: true, scale: 1.1 });
   placements.push({ file: 'roads/road-straight.glb', position: [6, 0, -6], rotation: [0, Math.PI / 2, 0] });
   return placements;
@@ -500,7 +528,7 @@ describe('map parity matrix', () => {
   it.skipIf(maybeSkip)(
     'keeps legacy procedural mode in strict parity across seed matrix',
     () => {
-      const legacySeeds = [0, 1, 1337, 2026];
+      const legacySeeds = [...Array(40).keys(), 1337, 2026, 0x7fffffff, 0xffffffff];
       for (const seed of legacySeeds) {
         const clientMap = generateProceduralRetroUrbanMap({
           seed,
@@ -512,7 +540,8 @@ describe('map parity matrix', () => {
         assertClientMatchesServer(`legacy seed=${seed}`, clientMap, server);
         expect(hashPlacements(clientMap.placements)).toMatch(/[0-9a-f]{16}/);
       }
-    }
+    },
+    30_000
   );
 
   it.skipIf(maybeSkip)(
@@ -541,7 +570,26 @@ describe('map parity matrix', () => {
           buildSingleVsCompoundPlacements()
         );
 
+        const allPropsManifest = writeManifestFile(
+          tempDir,
+          'all-props-rotations',
+          7,
+          [
+            { file: 'building-type-a.glb', position: [0, 0, -8] as [number, number, number] },
+            ...listSolidPropFiles().flatMap((file, row) =>
+              defaultYawChoices.map((yaw, column) => ({
+                file,
+                position: [column * 3, row % 2 === 0 ? 0 : 0.2, row * 3] as [number, number, number],
+                rotation: [0, yaw, 0] as [number, number, number],
+                scale: 0.5 + column * 0.7
+              }))
+            ),
+            { file: 'tree-small.glb', position: [-6, 0, 0] as [number, number, number], randomYaw: true }
+          ]
+        );
+
         const cases: Array<{ name: string; path: string; serverSeeds: number[] }> = [
+          { name: 'all-props-rotations', path: allPropsManifest, serverSeeds: [0] },
           { name: 'builtin', path: staticManifestPath, serverSeeds: [0, 1337] },
           { name: 'all-profiles-rotations', path: allProfilesManifest, serverSeeds: [0, 11] },
           { name: 'scaled-random-yaw', path: scaleYawManifest, serverSeeds: [0, 77] },
@@ -550,7 +598,10 @@ describe('map parity matrix', () => {
 
         for (const testCase of cases) {
           const normalized = loadNormalizedManifest(testCase.path);
-          const clientStatic = buildStaticWorldFromPlacements(normalized.placements, tickRate);
+          const clientStatic = {
+            placements: normalized.placements,
+            ...buildStaticWorldFromPlacements(normalized.placements, tickRate)
+          };
           expect(clientStatic.colliders.length, `${testCase.name}: has colliders`).toBeGreaterThan(0);
           expect(clientStatic.pickupSpawns.length, `${testCase.name}: has pickups`).toBeGreaterThan(0);
           expect(hashPlacements(normalized.placements)).toMatch(/[0-9a-f]{16}/);
@@ -562,7 +613,8 @@ describe('map parity matrix', () => {
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }
-    }
+    },
+    30_000
   );
 
   it.skipIf(maybeSkip)(
@@ -570,7 +622,7 @@ describe('map parity matrix', () => {
     () => {
       const tempDir = mkdtempSync(path.join(tmpdir(), 'afps-advanced-manifest-'));
       try {
-        const advancedSeeds = [1337, 2026];
+        const advancedSeeds = [7, 1337, 2026];
         for (const advancedSeed of advancedSeeds) {
           const generatedManifest = path.join(tempDir, `advanced_map_${advancedSeed}.json`);
           const generateResult = spawnSync(
@@ -583,7 +635,10 @@ describe('map parity matrix', () => {
           );
           expect(generateResult.status, `advanced seed ${advancedSeed}`).toBe(0);
           const normalized = loadNormalizedManifest(generatedManifest);
-          const clientStatic = buildStaticWorldFromPlacements(normalized.placements, tickRate);
+          const clientStatic = {
+            placements: normalized.placements,
+            ...buildStaticWorldFromPlacements(normalized.placements, tickRate)
+          };
           const server = serverSignature('static', advancedSeed, generatedManifest);
           assertClientMatchesServer(`advanced seed=${advancedSeed}`, clientStatic, server);
           expect(hashPlacements(normalized.placements)).toMatch(/[0-9a-f]{16}/);

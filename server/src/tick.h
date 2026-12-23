@@ -28,6 +28,7 @@ private:
 #include <atomic>
 #include <cstddef>
 #include <optional>
+#include <random>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -39,6 +40,7 @@ private:
 #include "match.h"
 #include "signaling.h"
 #include "sim/sim.h"
+#include "spawn_points.h"
 #include "weapons/weapon_defs.h"
 #include "world_collision_mesh.h"
 
@@ -97,12 +99,19 @@ private:
     double rewind_tick = 0.0; // where the client was drawing its targets
   };
 
+  struct RecentDeath {
+    afps::spawn::Point position;
+    int tick = 0;
+  };
+
   void Run();
   void Step();
   // Match bookkeeping around the simulation; the state machine itself is in match.h.
   void KeepDepartedScores(const std::unordered_set<std::string> &active);
   void RestoreScore(const std::string &connection_id);
   void SendMatchState(const std::vector<std::string> &active_ids);
+  // Used for the first join and every respawn.
+  afps::sim::PlayerState MakeSpawnState(const std::string &connection_id);
 
   SignalingStore &store_;
   TickAccumulator accumulator_;
@@ -140,6 +149,9 @@ private:
   uint32_t map_seed_ = 0;
   afps::world::MapWorldOptions map_options_{};
   afps::sim::CollisionWorld collision_world_;
+  afps::spawn::WalkableArea walkable_area_;
+  std::vector<RecentDeath> recent_deaths_;
+  std::mt19937 spawn_rng_{std::random_device{}()};
   std::vector<afps::world::StaticMeshInstance> static_mesh_instances_;
   std::unordered_map<int, uint32_t> collider_instance_lookup_;
   afps::world::CollisionMeshRegistry collision_mesh_registry_{};

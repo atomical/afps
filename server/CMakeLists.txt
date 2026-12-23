@@ -47,8 +47,11 @@ set(AFPS_SERVER_SOURCES
   src/combat.cpp
   src/config.cpp
   src/health.cpp
+  src/arena_layout.cpp
+  src/map_props.cpp
   src/map_world.cpp
   src/match.cpp
+  src/spawn_points.cpp
   src/rate_limiter.cpp
   src/security_headers.cpp
   src/tick.cpp
@@ -68,6 +71,11 @@ if (AFPS_ENABLE_WEBRTC)
 endif()
 
 add_library(afps_server_lib ${AFPS_SERVER_SOURCES})
+# Fused multiply-add rounds differently from JavaScript, and the client builds the same map.
+if (NOT MSVC)
+  set_source_files_properties(src/arena_layout.cpp src/map_props.cpp src/map_world.cpp
+    PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 
 target_include_directories(afps_server_lib PUBLIC src third_party ${CMAKE_CURRENT_SOURCE_DIR}/../shared
   ${CMAKE_CURRENT_SOURCE_DIR}/../shared/schema/generated/cpp)
@@ -111,6 +119,7 @@ set(AFPS_SERVER_TEST_SOURCES
   tests/test_combat.cpp
   tests/test_config.cpp
   tests/test_health.cpp
+  tests/test_map_props.cpp
   tests/test_map_world.cpp
   tests/test_match.cpp
   tests/test_property.cpp
@@ -118,6 +127,7 @@ set(AFPS_SERVER_TEST_SOURCES
   tests/test_security_headers.cpp
   tests/test_shared_sim.cpp
   tests/test_snapshot_bandwidth.cpp
+  tests/test_spawn_points.cpp
   tests/test_tick.cpp
   tests/test_world_collision_mesh.cpp
   tests/test_world_hit.cpp
