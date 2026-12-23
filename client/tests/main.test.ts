@@ -2760,6 +2760,38 @@ describe('main entry', () => {
       expect(remote.position.z).toBeCloseTo(-0.2);
     });
 
+    it('plays footsteps on roofs but not in the air', async () => {
+      await connectSession();
+      const walk = (velZ: number) => {
+        audioManagerMock.play.mockClear();
+        for (let i = 0; i < 20; i += 1) {
+          appInstance.getPlayerPose.mockReturnValue({ posX: i, posY: 0, posZ: 2.8, velX: 5, velY: 0, velZ });
+          beforeRenderHook?.(0.016, 1000 + i * 200);
+        }
+        return audioManagerMock.play.mock.calls.filter(([key]) => key === 'footstep').length;
+      };
+      expect(walk(0)).toBeGreaterThan(0);
+      expect(walk(-3)).toBe(0);
+      appInstance.getPlayerPose.mockReturnValue({ posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0 });
+    });
+
+    it('does not rebuild the scoreboard for snapshots that change nothing on it', async () => {
+      const { config, snapshot } = await connectSession();
+      snapshot('here');
+      const body = Array.from(document.querySelectorAll('.scoreboard-overlay tbody')).at(-1)!;
+      const row = body.firstChild;
+      snapshot('here');
+      snapshot('conn');
+      snapshot('conn');
+      const settled = body.firstChild;
+      snapshot('here');
+      snapshot('conn');
+      expect(body.firstChild).toBe(settled);
+      expect(row).toBeTruthy();
+      config.onSnapshot({ type: 'StateSnapshot', serverTick: 2, clientId: 'here', health: 100, posX: 0, posY: 0, posZ: 0, kills: 3 });
+      expect(body.textContent).toContain('3');
+    });
+
     it('starts without access to browser storage', async () => {
       const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
       Object.defineProperty(window, 'localStorage', {

@@ -9,7 +9,7 @@ import { findMuzzleLocal, viewmodelPointToWorld } from './environment/viewmodel_
 import { SIM_CONFIG, resolveEyeHeight } from './sim/config';
 import { WEAPON_DEFS } from './weapons/config';
 import { generateDecalTexture, generateImpactTexture, generateMuzzleFlashTexture, hashString } from './rendering/procedural_textures';
-import type { AabbCollider } from './world/collision';
+import { resolveSurfaceHeight, type AabbCollider } from './world/collision';
 
 export interface CreateAppOptions {
   three: ThreeLike;
@@ -844,6 +844,8 @@ export const createApp = ({
     seed: number;
     size?: number;
     ttl?: number;
+    /** Keeps the flash on the first-person gun while the player moves and turns. */
+    followViewmodel?: boolean;
   }) => {
     const position = payload.position;
     if (!Number.isFinite(position.x) || !Number.isFinite(position.y) || !Number.isFinite(position.z)) {
@@ -875,6 +877,9 @@ export const createApp = ({
     }
     vfx.ttl = ttl;
     vfx.seed = seed;
+    vfx.followOffset = payload.followViewmodel
+      ? { x: safeDir.x * forwardOffset, y: safeDir.y * forwardOffset, z: safeDir.z * forwardOffset }
+      : null;
     muzzleFlashes.push(vfx);
   };
 
@@ -883,9 +888,6 @@ export const createApp = ({
     normal: { x: number; y: number; z: number };
     surfaceType: number;
     seed: number;
-    vfx.followOffset = payload.followViewmodel
-      ? { x: safeDir.x * forwardOffset, y: safeDir.y * forwardOffset, z: safeDir.z * forwardOffset }
-      : null;
     size?: number;
     ttl?: number;
   }) => {
@@ -1107,14 +1109,6 @@ export const createApp = ({
   });
 
   const getPlayerPose = () => ({ ...lastPlayerPose });
-  const getRenderTick = () => lastRenderTick;
-
-  const setLookSensitivity = (value: number) => {
-    if (Number.isFinite(value) && value > 0) {
-      lookSensitivity = value;
-    }
-  };
-
 
   const getSurfaceHeight = (position: { x: number; y: number; z: number }) =>
     resolveSurfaceHeight(worldColliders, position.x, position.z, position.y);
@@ -1130,6 +1124,14 @@ export const createApp = ({
       }
     }
   };
+  const getRenderTick = () => lastRenderTick;
+
+  const setLookSensitivity = (value: number) => {
+    if (Number.isFinite(value) && value > 0) {
+      lookSensitivity = value;
+    }
+  };
+
   const renderFrame = (deltaSeconds: number, nowMs?: number) => {
     const now = nowMs ?? performance.now();
     const safeDelta = Math.max(0, deltaSeconds);
@@ -1221,9 +1223,10 @@ export const createApp = ({
     const deadBlend = isDead ? 1 : 0;
     camera.position.set(pose.posX, cameraEyeHeight + height - DEAD_CAMERA_DROP_METERS * deadBlend, pose.posY);
     camera.rotation.y = -lookYaw;
-    camera.rotation.x = -lookPitch - DEAD_CAMERA_FALL_PITCH * deadBlend;
+    camera.rotation.x = Math.max(-DEFAULTS.maxPitch, -lookPitch - DEAD_CAMERA_FALL_PITCH * deadBlend);
     camera.rotation.z = -DEAD_CAMERA_FALL_ROLL * deadBlend;
     beforeRenderHook?.(safeDelta, now);
+    updateFollowingMuzzleFlashes();
     cloudLayer?.update(safeDelta, {
       x: camera.position.x,
       y: camera.position.y,
@@ -1232,7 +1235,6 @@ export const createApp = ({
     refreshOutlineFlash(now);
     if (composer) {
       composer.render();
-    updateFollowingMuzzleFlashes();
     } else {
       renderer.render(scene, camera);
     }
@@ -1244,9 +1246,9 @@ export const createApp = ({
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(nextDpr);
     renderer.setSize(nextWidth, nextHeight);
+    // The composer resizes its passes itself, in device pixels.
+    composer?.setPixelRatio?.(nextDpr);
     composer?.setSize?.(nextWidth, nextHeight);
-    outlinePasses.forEach((pass) => pass.setSize?.(nextWidth, nextHeight));
-    viewmodelOutlinePass?.setSize?.(nextWidth, nextHeight);
   };
 
   const dispose = () => {
@@ -1269,6 +1271,8 @@ export const createApp = ({
     resize,
     setBeforeRender,
     getPlayerPose,
+    getSurfaceHeight,
+    getViewmodelMuzzle,
     ingestSnapshot,
     setSnapshotRate,
     recordInput,
@@ -1277,8 +1281,6 @@ export const createApp = ({
     removeProjectileVfx,
     spawnTracerVfx,
     spawnMuzzleFlashVfx,
-    getSurfaceHeight,
-    getViewmodelMuzzle,
     spawnImpactVfx,
     spawnDecalVfx,
     getFxPoolStats,

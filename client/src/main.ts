@@ -1088,7 +1088,8 @@ const casingPool = createCasingPool({
   three,
   scene: app.state.scene,
   audio,
-  impactSounds: ['casing:impact:1', 'casing:impact:2']
+  impactSounds: ['casing:impact:1', 'casing:impact:2'],
+  getSurfaceHeight: app.getSurfaceHeight
 });
 if (shouldValidateWeapons) {
   void casingPool.ready.then((ready) => {
@@ -1313,7 +1314,8 @@ app.setBeforeRender((deltaSeconds, nowMs) => {
   }
   const pose = app.getPlayerPose();
   const horizontalSpeed = Math.hypot(pose.velX, pose.velY);
-  if (pose.posZ <= 0.05 && horizontalSpeed > 0.2) {
+  // Vertical speed is zero on the ground and on roofs alike.
+  if (Math.abs(pose.velZ) < 0.05 && horizontalSpeed > 0.2) {
     if (lastFootstepPos) {
       const dx = pose.posX - lastFootstepPos.x;
       const dy = pose.posY - lastFootstepPos.y;
@@ -1419,9 +1421,6 @@ const resolveTeamIndex = (connectionId: string | null) => {
 };
 const swapYZ = (vec: { x: number; y: number; z: number }) => ({ x: vec.x, y: vec.z, z: vec.y });
 const anglesToDirection = (angles: { yaw: number; pitch: number }) => {
-// Set from the first failure until a session is up, so the player always sees why nothing happens.
-let connectionProblem = false;
-const retryPolicy = createRetryPolicy();
   const cosPitch = Math.cos(angles.pitch);
   return {
     x: Math.sin(angles.yaw) * cosPitch,
@@ -1457,6 +1456,9 @@ let lastFootstepAt = 0;
 let lastFootstepPos: { x: number; y: number } | null = null;
 let reconnecting = false;
 let reconnectTimer: number | null = null;
+// Set from the first failure until a session is up, so the player always sees why nothing happens.
+let connectionProblem = false;
+const retryPolicy = createRetryPolicy();
 let activeSession: WebRtcSession | null = null;
 let activeCleanup: (() => void) | null = null;
 let activeProfile: LocalPlayerProfile | null = null;
@@ -1466,10 +1468,6 @@ const settings = createSettingsOverlay(document, {
   initialAudioSettings: savedAudioSettings,
   initialFxSettings: fxSettings,
   initialLoadoutBits: localLoadoutBits,
-  if (visible) {
-    // Keys held while the menu opens must not keep moving the player.
-    sampler?.reset?.();
-  }
   onSensitivityChange: (value) => {
     app.setLookSensitivity(value);
     hudStore.dispatch({ type: 'sensitivity', value });
@@ -1505,6 +1503,10 @@ let settingsVisible = false;
 const setSettingsVisible = (visible: boolean) => {
   settingsVisible = visible;
   settings.setVisible(visible);
+  if (visible) {
+    // Keys held while the menu opens must not keep moving the player.
+    sampler?.reset?.();
+  }
   if (visible && typeof document.exitPointerLock === 'function') {
     document.exitPointerLock();
   }
@@ -1676,12 +1678,8 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
-  connectionProblem = true;
-  refreshStatusVisibility();
   if (event.code === 'Escape') {
     if (!event.repeat) {
-  connectionProblem = true;
-  refreshStatusVisibility();
       setSettingsVisible(!settingsVisible);
     }
     return;
@@ -1698,25 +1696,8 @@ window.addEventListener('keyup', (event) => {
     return;
   }
   scoreboardVisible = false;
-      window.clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-  });
-  const queueReconnectAttempt = (reason: string) => {
-    if (reconnectTimer !== null) {
-      return;
-    }
-    connectionProblem = true;
-    const retry = retryPolicy.next();
-    connectionActions.setMode(retry ? 'retrying' : 'failed');
-    if (!retry) {
-      status.setState('error', `Could not reach the server: ${reason}`);
-      document.exitPointerLock?.();
   scoreboard.setVisible(false);
 });
-    status.setDetail(
-      `${reason}. Next try in ${retry.delayMs / 1000} s (${retry.attempt} of ${MAX_RETRY_ATTEMPTS})`
-    );
 
 window.addEventListener('blur', () => {
   if (!scoreboardVisible) {
@@ -1728,8 +1709,12 @@ window.addEventListener('blur', () => {
 
 if (!signalingUrl) {
   status.setState('disabled', 'Set VITE_SIGNALING_URL');
+  connectionProblem = true;
+  refreshStatusVisibility();
 } else if (!signalingAuthToken) {
   status.setState('disabled', 'Set VITE_SIGNALING_AUTH_TOKEN');
+  connectionProblem = true;
+  refreshStatusVisibility();
 } else {
   status.setState('idle', 'Awaiting pre-join');
   const storedProfile = loadProfile(localStorageRef);
@@ -1746,11 +1731,27 @@ if (!signalingUrl) {
   });
   window.addEventListener('beforeunload', () => {
     if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  });
+  const queueReconnectAttempt = (reason: string) => {
+    if (reconnectTimer !== null) {
       return;
     }
+    connectionProblem = true;
+    const retry = retryPolicy.next();
+    connectionActions.setMode(retry ? 'retrying' : 'failed');
+    if (!retry) {
+      status.setState('error', `Could not reach the server: ${reason}`);
+      document.exitPointerLock?.();
+      return;
+    }
+    status.setDetail(
+      `${reason}. Next try in ${retry.delayMs / 1000} s (${retry.attempt} of ${MAX_RETRY_ATTEMPTS})`
+    );
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null;
-    queueReconnectAttempt(`Reconnecting: ${reason}`);
       if (!activeProfile) {
         reconnecting = false;
         refreshStatusVisibility();
@@ -1782,6 +1783,7 @@ if (!signalingUrl) {
       }
     }
     status.setState('connecting', `Reconnecting: ${reason}`);
+    queueReconnectAttempt(`Reconnecting: ${reason}`);
     refreshStatusVisibility();
     refreshHudLockState();
   };
@@ -1940,6 +1942,7 @@ if (!signalingUrl) {
         Boolean(snapshot.clientId) &&
         snapshot.clientId === localConnectionId;
       if (snapshot.clientId) {
+        const previous = lastSnapshots.get(snapshot.clientId);
         lastSnapshots.set(snapshot.clientId, snapshot);
         playerLastSeenAt.set(snapshot.clientId, now);
         if (!previous || previous.kills !== snapshot.kills) {
@@ -2820,9 +2823,6 @@ const debugFxLog = (...args: unknown[]) => {
       onSnapshot,
       onPong,
       onGameEvent,
-        connectionProblem = false;
-        retryPolicy.reset();
-        connectionActions.setMode('hidden');
       onPlayerProfile: handlePlayerProfile
     })
       .then((session) => {
@@ -2848,6 +2848,9 @@ const debugFxLog = (...args: unknown[]) => {
             : '';
         status.setState('connected', `conn ${session.connectionId}${keyframeDetail}`);
         reconnecting = false;
+        connectionProblem = false;
+        retryPolicy.reset();
+        connectionActions.setMode('hidden');
         if (reconnectTimer !== null) {
           window.clearTimeout(reconnectTimer);
           reconnectTimer = null;
@@ -2999,10 +3002,15 @@ const debugFxLog = (...args: unknown[]) => {
                       session.getServerSeqAck()
                     )
                   );
-                  const kick = resolveRecoilKick(weapon, localLoadoutBits, adsBlend, clientShotSeq);
-                  // Look pitch is positive downward, so an upward kick is negative.
-                  recoilPitch = Math.max(recoilPitch - kick.pitch, -0.6);
-                  recoilYaw = Math.max(-0.6, Math.min(0.6, recoilYaw + kick.yaw));
+                  // The server keeps the magazine at zero until a reload finishes, so this covers both.
+                  const own = localConnectionId ? lastSnapshots.get(localConnectionId) : undefined;
+                  const magazineEmpty = own?.weaponSlot === currentWeaponSlot && own.ammoInMag <= 0;
+                  if (!magazineEmpty) {
+                    const kick = resolveRecoilKick(weapon, localLoadoutBits, adsBlend, clientShotSeq);
+                    // Look pitch is positive downward, so an upward kick is negative.
+                    recoilPitch = Math.max(recoilPitch - kick.pitch, -0.6);
+                    recoilYaw = Math.max(-0.6, Math.min(0.6, recoilYaw + kick.yaw));
+                  }
                 }
               }
             }
@@ -3078,7 +3086,6 @@ const debugFxLog = (...args: unknown[]) => {
             activeSession = null;
           }
           if (activeCleanup === cleanup) {
-          queueReconnectAttempt(detail);
             activeCleanup = null;
           }
           window.removeEventListener('beforeunload', cleanup);
@@ -3097,14 +3104,11 @@ const debugFxLog = (...args: unknown[]) => {
           scheduleReconnect(`network error (${detail})`);
         } else {
           status.setState('error', detail);
+          queueReconnectAttempt(detail);
           refreshStatusVisibility();
-          reconnecting = false;
           refreshHudLockState();
         }
         console.error('network bootstrap failed', error);
-    connectionProblem = true;
-    connectionActions.setMode('retrying');
-    refreshStatusVisibility();
       });
   };
 
@@ -3124,6 +3128,9 @@ const debugFxLog = (...args: unknown[]) => {
   })().catch((error: unknown) => {
     const detail = error instanceof Error ? error.message : String(error);
     status.setState('error', detail);
+    connectionProblem = true;
+    connectionActions.setMode('retrying');
+    refreshStatusVisibility();
     console.error('pre-join bootstrap failed', error);
   });
 }
