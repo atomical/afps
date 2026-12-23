@@ -4,11 +4,25 @@ type ViewmodelPose = {
   scale: number;
 };
 
-export type WeaponModelSpec = {
+type Point = readonly [number, number, number];
+
+/** How a character holds a weapon model, in the model's own units. Barrels point along -Z. */
+export type WeaponHold = {
+  grip: Point;
+  support: Point;
+  muzzle: Point;
+  /** Height of the top of the weapon, which is raised to the eye when aiming. */
+  sight: number;
+  stance?: 'pistol' | 'rifle';
+};
+
+type WeaponModelEntry = {
   file: string;
   worldScale: number;
   viewmodel: ViewmodelPose;
 };
+
+export type WeaponModelSpec = WeaponModelEntry & { hold: WeaponHold };
 
 const BASE_URL = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
 const NORMALIZED_BASE = BASE_URL.endsWith('/') ? BASE_URL : `${BASE_URL}/`;
@@ -16,7 +30,19 @@ const WEAPON_MODEL_ROOT = `${NORMALIZED_BASE}assets/weapons/cc0/kenney_blaster_k
 
 const withRoot = (file: string) => `${WEAPON_MODEL_ROOT}${file}`;
 
-const DEFAULT_SPEC: WeaponModelSpec = {
+const HOLD_BY_FILE: Record<string, WeaponHold> = {
+  [withRoot('blaster-a.glb')]: { grip: [0, -0.17, 0.19], support: [0, -0.14, -0.05], muzzle: [0, 0.07, -0.37], sight: 0.14 },
+  [withRoot('blaster-b.glb')]: { grip: [0, -0.1, 0.09], support: [0, -0.1, -0.07], muzzle: [0, 0.02, -0.26], sight: 0.11 },
+  [withRoot('blaster-c.glb')]: { grip: [0, -0.08, 0.16], support: [0, -0.1, -0.06], muzzle: [0, 0.02, -0.24], sight: 0.17 },
+  [withRoot('blaster-d.glb')]: { grip: [0, -0.06, 0.17], support: [0, -0.07, -0.23], muzzle: [0, 0.06, -0.45], sight: 0.18 },
+  // The origin of this one is at its muzzle.
+  [withRoot('blaster-e.glb')]: { grip: [0, -0.08, 1.01], support: [0, -0.08, 0.57], muzzle: [0, 0.03, 0], sight: 0.17 },
+  [withRoot('blaster-f.glb')]: { grip: [0, -0.06, 0.35], support: [0, -0.05, -0.12], muzzle: [0, 0.06, -0.65], sight: 0.2 },
+  [withRoot('blaster-g.glb')]: { grip: [0, -0.08, 0.27], support: [0, -0.07, 0], muzzle: [0, 0.08, -0.35], sight: 0.17 },
+  [withRoot('blaster-h.glb')]: { grip: [0, -0.07, 0.25], support: [0, -0.05, -0.08], muzzle: [0, 0.04, -0.32], sight: 0.13 }
+};
+
+const DEFAULT_SPEC: WeaponModelEntry = {
   file: withRoot('blaster-a.glb'),
   worldScale: 0.6,
   viewmodel: {
@@ -38,7 +64,7 @@ const SHARED_LAUNCHER: ViewmodelPose = {
   scale: 0.6
 };
 
-const WEAPON_MODELS_BY_ID: Record<string, WeaponModelSpec> = {
+const WEAPON_MODELS_BY_ID: Record<string, WeaponModelEntry> = {
   rifle: {
     file: withRoot('blaster-d.glb'),
     worldScale: 0.62,
@@ -151,9 +177,6 @@ const WEAPON_MODELS_BY_ID: Record<string, WeaponModelSpec> = {
 };
 
 export const resolveWeaponModelSpec = (weaponId?: string): WeaponModelSpec => {
-  if (weaponId && WEAPON_MODELS_BY_ID[weaponId]) {
-    return WEAPON_MODELS_BY_ID[weaponId];
-  }
-  return DEFAULT_SPEC;
+  const entry = (weaponId && WEAPON_MODELS_BY_ID[weaponId]) || DEFAULT_SPEC;
+  return { ...entry, hold: HOLD_BY_FILE[entry.file]! };
 };
-

@@ -32,6 +32,11 @@ client/public/assets/characters/ultimate_modular_men/weapon_mounts.json
 
 Runtime still reads `manifest.json` for character discovery/model paths. Mount data is overlaid from `weapon_mounts.json`.
 
+Only `handBone` and `scale` affect the shipped characters in game. Their full skeletons are posed by
+`client/src/players/avatar_rig.ts`, which works out position and rotation so that the weapon points exactly
+where the player looks. Where the hands go on each weapon model is set by `HOLD_BY_FILE` in
+`client/src/weapons/model_catalog.ts`. Position and rotation still apply to models without that skeleton.
+
 ## Workflow
 
 1. Pick a character and weapon.

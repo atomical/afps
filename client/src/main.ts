@@ -2534,7 +2534,11 @@ const debugFxLog = (...args: unknown[]) => {
             const projectileMuzzle = projectileMuzzleByShot.get(traceKey) ?? null;
             const snapshotAim = resolveSnapshotAim(event.shooterId);
             const dir = trace?.dir ?? projectileMuzzle?.dir ?? snapshotAim?.dir ?? null;
+            // Other players' shots leave the weapon in their hands, not their eyes.
+            const drawnMuzzle =
+              event.shooterId === localConnectionId ? null : remoteAvatars.getMuzzlePosition(event.shooterId);
             const muzzlePos =
+              drawnMuzzle ??
               trace?.muzzlePos ??
               projectileMuzzle?.muzzlePos ??
               (snapshotAim?.origin && dir ? advance(snapshotAim.origin, dir, MUZZLE_FORWARD_OFFSET) : snapshotAim?.muzzle) ??
@@ -2594,6 +2598,18 @@ const debugFxLog = (...args: unknown[]) => {
                   }
                 }
                 let length = Math.max(0, hitDistance - MUZZLE_FORWARD_OFFSET);
+                let tracerDir = trace.dir;
+                if (drawnMuzzle && trace.muzzlePos) {
+                  const end = advance(trace.muzzlePos, trace.dir, length);
+                  const toEnd = {
+                    x: end.x - drawnMuzzle.x,
+                    y: end.y - drawnMuzzle.y,
+                    z: end.z - drawnMuzzle.z
+                  };
+                  // A target closer than the muzzle leaves nothing to draw.
+                  length = dot(toEnd, trace.dir) > 0 ? Math.hypot(toEnd.x, toEnd.y, toEnd.z) : 0;
+                  tracerDir = length > 0 ? normalize(toEnd) : trace.dir;
+                }
                 if (hasSuppressor) {
                   length *= 0.7;
                 } else if (hasCompensator) {
@@ -2601,7 +2617,7 @@ const debugFxLog = (...args: unknown[]) => {
                 }
                 app.spawnTracerVfx({
                   origin: muzzlePos,
-                  dir: trace.dir,
+                  dir: tracerDir,
                   length
                 });
               }

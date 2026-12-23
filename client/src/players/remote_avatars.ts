@@ -1,3 +1,4 @@
+import type { Object3D } from 'three';
 import type {
   DataTextureLike,
   NetworkSnapshot,
@@ -14,7 +15,8 @@ import type { PlayerProfile } from '../net/protocol';
 import { decodePitchQ, decodeYawQ } from '../net/quantization';
 import { SIM_CONFIG, resolveCrouchHeight, resolvePlayerHeight } from '../sim/config';
 import { resolveWeaponModelSpec as resolveWeaponVisualSpec } from '../weapons/model_catalog';
-import { resolveGripPose } from './hand_grip';
+import { createAvatarRig, type AvatarRig } from './avatar_rig';
+import { resolveGripPose, resolveGripProfile } from './hand_grip';
 
 type AnimationActionLike = {
   play: () => void;
@@ -59,10 +61,10 @@ type RemoteAvatar = {
   simPosZ?: number;
   health?: number;
   deadBlend?: number;
-  crouchBones?: CrouchBoneBinding[];
-  crouchFeet?: CrouchFootBinding[];
-  // Foot lift sampled at even steps of the crouch blend, from 0 to 1.
-  crouchDropCurve?: number[];
+  // Set when the model has the full skeleton; it then owns the whole pose.
+  rig?: AvatarRig;
+  shield?: Object3DLike;
+  shieldBlend?: number;
   handGripBones?: HandGripBoneBinding[];
   loadoutBits?: number;
   adsBlend?: number;
@@ -94,28 +96,7 @@ type RemoteAvatar = {
 
 type QuaternionTuple = [number, number, number, number];
 
-type CrouchBoneBinding = {
-  bone: Object3DLike;
-  baseQuat: QuaternionTuple;
-  targetQuat?: QuaternionTuple;
-  // Animated pose underneath the crouch blend, and what we last wrote over it. The
-  // mixer skips bones whose animated value did not change, so the bone may still
-  // hold our own output on the next frame.
-  sourceQuat?: QuaternionTuple;
-  writtenQuat?: QuaternionTuple;
-};
-
 type Vec3Tuple = [number, number, number];
-
-// Foot bones in these rigs hang off the root rather than the lower leg, so they have
-// to be carried along with the leg when it folds.
-type CrouchFootBinding = {
-  foot: Object3DLike;
-  lowerLeg: Object3DLike;
-  ankleOffset: Vec3Tuple;
-  sourcePos?: Vec3Tuple;
-  writtenPos?: Vec3Tuple;
-};
 
 type HandGripBoneBinding = {
   bone: Object3DLike;
@@ -131,6 +112,8 @@ export interface RemoteAvatarManager {
   setCatalog: (catalog: CharacterCatalog) => void;
   setNameplatesVisible: (visible: boolean) => void;
   pulseWeaponRecoil: (clientId: string, shotSeq: number, loadoutBits?: number) => void;
+  /** Where the drawn weapon's muzzle is, or null until its model has loaded. */
+  getMuzzlePosition: (clientId: string) => { x: number; y: number; z: number } | null;
   setAimDebugEnabled: (enabled: boolean) => void;
   update: (deltaSeconds: number) => void;
   prune: (nowMs?: number) => void;
@@ -157,8 +140,6 @@ const BODY_HEIGHT = resolvePlayerHeight(SIM_CONFIG);
 const BODY_HALF = BODY_HEIGHT / 2;
 const CROUCH_HEIGHT = resolveCrouchHeight(SIM_CONFIG);
 const CROUCH_SCALE_REDUCTION = Math.max(0, Math.min(0.7, 1 - CROUCH_HEIGHT / Math.max(0.01, BODY_HEIGHT)));
-const CROUCH_DROP_SAMPLES = 8;
-const CROUCH_KNEEL_DROP_METERS = Math.max(0.45, BODY_HEIGHT - CROUCH_HEIGHT);
 const STALE_MS = 8000;
 const NAMEPLATE_WIDTH = 192;
 const NAMEPLATE_HEIGHT = 48;
@@ -167,6 +148,7 @@ const NAMEPLATE_OFFSET_Y = BODY_HEIGHT + 0.45;
 const PLAYER_FLAG_ADS = 1 << 0;
 const PLAYER_FLAG_SPRINT = 1 << 1;
 const PLAYER_FLAG_RELOAD = 1 << 2;
+const PLAYER_FLAG_SHIELD = 1 << 3;
 const PLAYER_FLAG_OVERHEAT = 1 << 4;
 const PLAYER_FLAG_CROUCHED = 1 << 5;
 const ADS_BLEND_SPEED = 12;
@@ -174,6 +156,7 @@ const SPRINT_BLEND_SPEED = 10;
 const RELOAD_BLEND_SPEED = 8;
 const OVERHEAT_BLEND_SPEED = 7;
 const CROUCH_BLEND_SPEED = 14;
+const SHIELD_BLEND_SPEED = 18;
 const HAND_GRIP_BLEND_SPEED = 12;
 const AIM_PITCH_BLEND_SPEED = 16;
 const RECOIL_DECAY_SPEED = 18;
@@ -208,22 +191,8 @@ const HAND_DEFAULT_OFFSET: WeaponOffset = {
 // Character GLBs are authored facing +Z, while gameplay yaw 0 faces -Y (client -Z).
 // Keep an offset of PI so remote body facing matches authoritative view yaw.
 const MODEL_YAW_OFFSET = Math.PI;
-const KNEEL_POSE_QUATS: Readonly<Record<string, QuaternionTuple>> = Object.freeze({
-  Body: [-0.132576868, 0.123875953, 0.001070219, 0.983400762],
-  Abdomen: [0.142660126, 0.033740167, -0.04820184, 0.988021493],
-  Torso: [0.163900867, -0.097130023, 0.019018965, 0.981499135],
-  'UpperLeg.L': [0.486219853, -0.605932593, -0.419758677, 0.469296038],
-  'LowerLeg.L': [0.608122408, 0.36081472, -0.608122289, 0.360814512],
-  'Foot.L': [0.705213606, 0.000019745, 0.000019787, 0.708994925],
-  'UpperLeg.R': [0.398578197, 0.496639222, 0.513448, 0.575201035],
-  'LowerLeg.R': [0.618648708, -0.342452705, 0.618648708, 0.342452466],
-  'Foot.R': [0.677819908, 0.038980834, -0.042749692, 0.732948244]
-});
 // GLTFLoader strips dots from node names ("UpperLeg.L" loads as "UpperLegL").
 const normalizeName = (value?: string) => (value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const KNEEL_POSE_BY_BONE: ReadonlyMap<string, QuaternionTuple> = new Map(
-  Object.entries(KNEEL_POSE_QUATS).map(([name, quat]) => [normalizeName(name), quat])
-);
 const BASE_URL = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
 const NORMALIZED_BASE = BASE_URL.endsWith('/') ? BASE_URL : `${BASE_URL}/`;
 
@@ -279,6 +248,7 @@ export const createRemoteAvatarManager = ({
   const weaponModelFailures = new Set<string>();
   let gltfLoaderPromise: Promise<{ load: Function } | null> | null = null;
   let skeletonClonePromise: Promise<((root: Object3DLike) => Object3DLike) | null> | null = null;
+  let shieldGeometry: object | null = null;
   let aimDebugEnabled = false;
   let nameplatesVisible = true;
 
@@ -737,6 +707,7 @@ export const createRemoteAvatarManager = ({
     return tag.__afpsBaseScale;
   };
 
+  const lerp = (from: number, to: number, t: number) => from + (to - from) * t;
   const clamp01 = (value: number) => Math.max(0, Math.min(1, value));
 
   const normalizeQuat = (quat: QuaternionTuple): QuaternionTuple => {
@@ -881,25 +852,27 @@ export const createRemoteAvatarManager = ({
       byName.set(normalizeName(child.name), child);
     });
     const bindings: HandGripBoneBinding[] = [];
-    pose.forEach((entry) => {
-      const bone = byName.get(normalizeName(entry.bone));
+    const bind = (name: string, rotation: Vec3Tuple, trigger?: Vec3Tuple) => {
+      const bone = byName.get(normalizeName(name));
       if (!bone) {
         return;
       }
-      const gripDelta = eulerToQuat(entry.rotation[0], entry.rotation[1], entry.rotation[2]);
-      const triggerDelta = entry.triggerPullRotation
-        ? eulerToQuat(
-            entry.triggerPullRotation[0],
-            entry.triggerPullRotation[1],
-            entry.triggerPullRotation[2]
-          )
-        : undefined;
+      // Grip poses give how far a finger closes; these skeletons close about -X.
+      const close = ([x, y, z]: Vec3Tuple) => eulerToQuat(-x, y, z);
       bindings.push({
         bone,
         baseQuat: getGripBindQuat(bone),
-        gripDelta,
-        triggerDelta
+        gripDelta: close(rotation),
+        triggerDelta: trigger ? close(trigger) : undefined
       });
+    };
+    pose.forEach(({ bone, rotation, triggerPullRotation }) => {
+      bind(bone, rotation, triggerPullRotation);
+      if (avatar.rig && bone.endsWith('.R')) {
+        // The other hand holds the weapon from below, less tightly.
+        const [x, y, z] = rotation;
+        bind(`${bone.slice(0, -2)}.L`, [x * 0.65, -y * 0.65, -z * 0.65]);
+      }
     });
     avatar.handGripBones = bindings;
     if (!Number.isFinite(avatar.handGripBlend)) {
@@ -930,35 +903,16 @@ export const createRemoteAvatarManager = ({
     }
   };
 
-  const hasKneelPoseTargets = (avatar: RemoteAvatar) =>
-    (avatar.crouchBones ?? []).some((binding) => Boolean(binding.targetQuat));
-
-  const resolveCrouchDrop = (avatar: RemoteAvatar, crouchBlend: number) => {
-    const groundOffset = avatar.groundOffsetY ?? BODY_HALF;
-    const blend = clamp01(crouchBlend);
-    if (hasKneelPoseTargets(avatar)) {
-      // Drop by however far the kneel pose lifts the feet, so they stay on the ground.
-      // Rigged models often use feet-at-origin roots (groundOffset ~= 0), so without a
-      // measurement fall back to the configured body/crouch heights.
-      const curve = avatar.crouchDropCurve;
-      if (!curve) {
-        return CROUCH_KNEEL_DROP_METERS * blend;
-      }
-      const position = blend * (curve.length - 1);
-      const index = Math.min(curve.length - 2, Math.floor(position));
-      const from = curve[index] ?? 0;
-      return from + ((curve[index + 1] ?? from) - from) * (position - index);
-    }
-    return groundOffset * CROUCH_SCALE_REDUCTION * blend;
-  };
+  const resolveCrouchDrop = (avatar: RemoteAvatar, crouchBlend: number) =>
+    avatar.rig ? 0 : (avatar.groundOffsetY ?? BODY_HALF) * CROUCH_SCALE_REDUCTION * clamp01(crouchBlend);
 
   const resolveDeathDrop = (avatar: RemoteAvatar, deadBlend: number) => {
     const blend = clamp01(deadBlend);
-    if (blend <= 0) {
+    if (blend <= 0 || avatar.rig) {
       return 0;
     }
     const groundOffset = avatar.groundOffsetY ?? BODY_HALF;
-    if (groundOffset <= 0.12 || hasKneelPoseTargets(avatar)) {
+    if (groundOffset <= 0.12) {
       return 0.08 * blend;
     }
     const drop = Math.max(0, groundOffset - DEAD_DROP_CENTER_Y);
@@ -992,149 +946,67 @@ export const createRemoteAvatarManager = ({
     const deadBlend = clamp01(Number.isFinite(avatar.deadBlend) ? (avatar.deadBlend as number) : 0);
     const yaw = avatar.viewYaw ?? 0;
     avatar.root.rotation.y = MODEL_YAW_OFFSET - yaw;
-    avatar.root.rotation.x = -DEAD_FALL_PITCH_RADIANS * deadBlend;
+    // Rigged characters have their own death animation.
+    avatar.root.rotation.x = avatar.rig ? 0 : -DEAD_FALL_PITCH_RADIANS * deadBlend;
     avatar.root.rotation.z = 0;
   };
 
-  type SpatialNode = Object3DLike & {
-    parent?: SpatialNode | null;
-    updateWorldMatrix?: (updateParents: boolean, updateChildren: boolean) => void;
-    localToWorld?: (vector: Vector3Like) => Vector3Like;
-    worldToLocal?: (vector: Vector3Like) => Vector3Like;
-  };
-
-  const convertPoint = (
-    node: Object3DLike | null | undefined,
-    method: 'localToWorld' | 'worldToLocal',
-    point: Vec3Tuple
-  ): Vec3Tuple | null => {
-    const spatial = node as SpatialNode | null | undefined;
-    if (!three.Vector3 || !spatial?.[method] || !spatial.updateWorldMatrix) {
-      return null;
-    }
-    spatial.updateWorldMatrix(true, false);
-    const vector = new three.Vector3() as unknown as Vector3Like;
-    vector.set(point[0], point[1], point[2]);
-    const converted = spatial[method]!(vector);
-    return [converted.x, converted.y, converted.z];
-  };
-
-  const parentOf = (node: Object3DLike) => (node as SpatialNode).parent ?? null;
-  const readPosition = (node: Object3DLike): Vec3Tuple => [
-    node.position.x,
-    node.position.y,
-    node.position.z
-  ];
-
-  const resolveAnklePosition = (binding: CrouchFootBinding): Vec3Tuple | null => {
-    const world = convertPoint(binding.lowerLeg, 'localToWorld', binding.ankleOffset);
-    return world ? convertPoint(parentOf(binding.foot), 'worldToLocal', world) : null;
-  };
-
-  const measureCrouchDropCurve = (bindings: CrouchBoneBinding[], feet: CrouchFootBinding[]) => {
-    const ankleHeights = () =>
-      feet.map((entry) => convertPoint(entry.lowerLeg, 'localToWorld', entry.ankleOffset)?.[1]);
-    const standing = ankleHeights();
-    const curve: number[] = [];
-    for (let step = 0; step <= CROUCH_DROP_SAMPLES; step += 1) {
-      const blend = step / CROUCH_DROP_SAMPLES;
-      bindings.forEach(({ bone, baseQuat, targetQuat }) =>
-        setBoneQuat(bone, slerpQuat(baseQuat, targetQuat ?? baseQuat, blend))
-      );
-      const lifts = ankleHeights().map(
-        (height, index) => (height ?? NaN) - (standing[index] ?? NaN)
-      );
-      // The feet themselves follow the ankles in proportion to the blend.
-      curve.push(Math.max(0, Math.min(...lifts)) * blend);
-    }
-    bindings.forEach(({ bone, baseQuat }) => setBoneQuat(bone, baseQuat));
-    return curve.every((value) => Number.isFinite(value)) ? curve : undefined;
-  };
-
-  const updateCrouchBindings = (avatar: RemoteAvatar) => {
-    const bindings: CrouchBoneBinding[] = [];
-    const feet: CrouchFootBinding[] = [];
-    avatar.crouchBones = bindings;
-    avatar.crouchFeet = feet;
-    avatar.crouchDropCurve = undefined;
-    if (typeof avatar.root.traverse !== 'function') {
-      return;
-    }
-    const bones = new Map<string, Object3DLike>();
-    avatar.root.traverse((node) => {
-      const candidate = node as unknown as { isBone?: boolean; name?: string };
-      if (candidate.isBone !== true || typeof candidate.name !== 'string') {
-        return;
-      }
-      const name = normalizeName(candidate.name);
-      const targetQuat = KNEEL_POSE_BY_BONE.get(name);
-      if (!targetQuat) {
-        return;
-      }
-      const bone = node as Object3DLike;
-      bones.set(name, bone);
-      bindings.push({
-        bone,
-        baseQuat: getBoneQuat(bone),
-        targetQuat
-      });
-    });
-    for (const side of ['l', 'r']) {
-      const foot = bones.get(`foot${side}`);
-      const lowerLeg = bones.get(`lowerleg${side}`);
-      if (!foot || !lowerLeg || parentOf(foot) === lowerLeg) {
-        continue;
-      }
-      const world = convertPoint(foot, 'localToWorld', [0, 0, 0]);
-      const ankleOffset = world ? convertPoint(lowerLeg, 'worldToLocal', world) : null;
-      if (ankleOffset) {
-        feet.push({ foot, lowerLeg, ankleOffset });
-      }
-    }
-    if (feet.length > 0) {
-      avatar.crouchDropCurve = measureCrouchDropCurve(bindings, feet);
-    }
-  };
-
-  const tuplesMatch = (a: readonly number[], b?: readonly number[]) =>
-    b !== undefined && a.every((value, index) => Math.abs(value - b[index]!) < 1e-9);
+  const parentOf = (node: Object3DLike) =>
+    (node as Object3DLike & { parent?: Object3DLike | null }).parent ?? null;
 
   const applyCrouchPose = (avatar: RemoteAvatar) => {
     const deadBlend = clamp01(Number.isFinite(avatar.deadBlend) ? (avatar.deadBlend as number) : 0);
     const blend = deadBlend > 0 ? 0 : clamp01(Number.isFinite(avatar.crouchBlend) ? (avatar.crouchBlend as number) : 0);
-    const bindings = avatar.crouchBones ?? [];
     const rootBaseScale = ensureRootBaseScale(avatar);
-    if (bindings.length === 0) {
-      const targetScaleY = rootBaseScale.y * (1 - CROUCH_SCALE_REDUCTION * blend);
-      avatar.root.scale?.set?.(rootBaseScale.x, targetScaleY, rootBaseScale.z);
+    const scaleY = avatar.rig ? rootBaseScale.y : rootBaseScale.y * (1 - CROUCH_SCALE_REDUCTION * blend);
+    avatar.root.scale?.set?.(rootBaseScale.x, scaleY, rootBaseScale.z);
+  };
+
+  const equipRigWeapon = (avatar: RemoteAvatar) => {
+    if (!avatar.rig || (avatar.weaponParent as unknown) !== avatar.rig.hand) {
+      avatar.rig?.setWeapon(null, resolveWeaponModelForSlot(avatar.weaponSlot).hold, 1);
       return;
     }
-    avatar.root.scale?.set?.(rootBaseScale.x, rootBaseScale.y, rootBaseScale.z);
-    for (const binding of bindings) {
-      const current = getBoneQuat(binding.bone);
-      if (!binding.sourceQuat || !tuplesMatch(current, binding.writtenQuat)) {
-        binding.sourceQuat = current;
-      }
-      setBoneQuat(
-        binding.bone,
-        slerpQuat(binding.sourceQuat, binding.targetQuat ?? binding.sourceQuat, blend)
-      );
-      binding.writtenQuat = getBoneQuat(binding.bone);
+    avatar.rig.setWeapon(
+      avatar.weapon as unknown as Object3D,
+      {
+        ...resolveWeaponModelForSlot(avatar.weaponSlot).hold,
+        stance: resolveGripProfile(resolveWeaponIdForSlot(avatar.weaponSlot)) === 'pistol' ? 'pistol' : 'rifle'
+      },
+      avatar.weapon.scale?.x ?? 1
+    );
+  };
+
+  const updateShield = (avatar: RemoteAvatar, deltaSeconds: number) => {
+    const active =
+      ((avatar.playerFlags ?? 0) & PLAYER_FLAG_SHIELD) !== 0 && (avatar.health ?? 100) > DEAD_HEALTH_EPSILON;
+    if (!active && !avatar.shield) {
+      return;
     }
-    for (const binding of avatar.crouchFeet ?? []) {
-      const current = readPosition(binding.foot);
-      if (!binding.sourcePos || !tuplesMatch(current, binding.writtenPos)) {
-        binding.sourcePos = current;
+    if (!avatar.shield) {
+      if (!three.SphereGeometry || !three.MeshBasicMaterial) {
+        return;
       }
-      const source = binding.sourcePos;
-      const ankle = blend > 0 ? resolveAnklePosition(binding) : null;
-      const next = ankle ?? source;
-      binding.foot.position.set(
-        source[0] + (next[0] - source[0]) * blend,
-        source[1] + (next[1] - source[1]) * blend,
-        source[2] + (next[2] - source[2]) * blend
-      );
-      binding.writtenPos = readPosition(binding.foot);
+      shieldGeometry ??= new three.SphereGeometry(1, 20, 14) as unknown as object;
+      const material = new three.MeshBasicMaterial({
+        color: 0x5ad1ff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false
+      });
+      avatar.shield = new three.Mesh(shieldGeometry as never, material as never) as unknown as Object3DLike;
+      avatar.root.add?.(avatar.shield);
+    }
+    avatar.shieldBlend = approachBlend(avatar.shieldBlend ?? 0, active ? 1 : 0, SHIELD_BLEND_SPEED, deltaSeconds);
+    const blend = avatar.shieldBlend;
+    const height = lerp(BODY_HEIGHT, CROUCH_HEIGHT, avatar.crouchBlend ?? 0);
+    const size = 0.85 + 0.15 * blend;
+    avatar.shield.visible = blend > 0.01;
+    avatar.shield.position.set(0, height / 2 - (avatar.groundOffsetY ?? 0), 0);
+    avatar.shield.scale?.set?.(0.75 * size, (height / 2 + 0.2) * size, 0.75 * size);
+    const material = (avatar.shield as unknown as { material?: { opacity: number } }).material;
+    if (material) {
+      material.opacity = 0.28 * blend;
     }
   };
 
@@ -1353,6 +1225,7 @@ export const createRemoteAvatarManager = ({
     const parent = attachWeapon(current.root, loaded.root, offset, current.handBone);
     current.weapon = loaded.root;
     current.weaponParent = parent;
+    equipRigWeapon(current);
     updateHandGripBindings(current);
     updateAimDebug(current);
   };
@@ -1413,7 +1286,6 @@ export const createRemoteAvatarManager = ({
       lastSeenMs: nowMs
     };
     ensureRootBaseScale(avatar);
-    updateCrouchBindings(avatar);
     updateHandGripBindings(avatar);
     applyVisibility(avatar);
     avatars.set(id, avatar);
@@ -1440,6 +1312,7 @@ export const createRemoteAvatarManager = ({
     avatar.weaponModelKey = undefined;
     avatar.weaponParent = parent;
     avatar.weaponSlot = safeSlot;
+    equipRigWeapon(avatar);
     updateHandGripBindings(avatar);
     updateAimDebug(avatar);
     void requestWeaponModel(avatar, safeSlot);
@@ -1488,9 +1361,13 @@ export const createRemoteAvatarManager = ({
     current.weaponParent = weaponParent;
     current.groundOffsetY = computeGroundOffset(model.root);
     ensureRootBaseScale(current);
-    updateCrouchBindings(current);
+    current.shield = undefined;
+    current.rig = createAvatarRig(model.root as unknown as Object3D, model.animations) ?? undefined;
     updateHandGripBindings(current);
-    setupAnimations(current, model);
+    equipRigWeapon(current);
+    if (!current.rig) {
+      setupAnimations(current, model);
+    }
     applyAvatarRootPosition(current);
     applyCrouchPose(current);
     applyDeathPose(current);
@@ -1641,6 +1518,22 @@ export const createRemoteAvatarManager = ({
     );
   };
 
+  const updatePoseBlends = (avatar: RemoteAvatar, deltaSeconds: number) => {
+    const flags = avatar.playerFlags ?? 0;
+    const wantsOverheat = (flags & PLAYER_FLAG_OVERHEAT) !== 0;
+    const wantsReload = (flags & PLAYER_FLAG_RELOAD) !== 0 && !wantsOverheat;
+    const wantsSprint = (flags & PLAYER_FLAG_SPRINT) !== 0 && !wantsReload && !wantsOverheat;
+    const wantsAds = (flags & PLAYER_FLAG_ADS) !== 0 && !wantsSprint && !wantsReload && !wantsOverheat;
+    avatar.adsBlend = approachBlend(avatar.adsBlend ?? 0, wantsAds ? 1 : 0, ADS_BLEND_SPEED, deltaSeconds);
+    avatar.sprintBlend = approachBlend(avatar.sprintBlend ?? 0, wantsSprint ? 1 : 0, SPRINT_BLEND_SPEED, deltaSeconds);
+    avatar.reloadBlend = approachBlend(avatar.reloadBlend ?? 0, wantsReload ? 1 : 0, RELOAD_BLEND_SPEED, deltaSeconds);
+    avatar.overheatBlend = approachBlend(avatar.overheatBlend ?? 0, wantsOverheat ? 1 : 0, OVERHEAT_BLEND_SPEED, deltaSeconds);
+    const recoilPitch = (avatar.recoilPitch ?? 0) * Math.exp(-RECOIL_DECAY_SPEED * Math.max(0, deltaSeconds));
+    const recoilYaw = (avatar.recoilYaw ?? 0) * Math.exp(-RECOIL_DECAY_SPEED * Math.max(0, deltaSeconds));
+    avatar.recoilPitch = Math.abs(recoilPitch) < 1e-4 ? 0 : recoilPitch;
+    avatar.recoilYaw = Math.abs(recoilYaw) < 1e-4 ? 0 : recoilYaw;
+  };
+
   const updateWeaponPose = (avatar: RemoteAvatar, deltaSeconds: number) => {
     const weapon = avatar.weapon;
     if (!weapon || !weapon.rotation || !weapon.position) {
@@ -1655,22 +1548,9 @@ export const createRemoteAvatarManager = ({
     if (!baseRotation || !basePosition) {
       return;
     }
-    const flags = avatar.playerFlags ?? 0;
-    const wantsOverheat = (flags & PLAYER_FLAG_OVERHEAT) !== 0;
-    const wantsReload = (flags & PLAYER_FLAG_RELOAD) !== 0 && !wantsOverheat;
-    const wantsSprint = (flags & PLAYER_FLAG_SPRINT) !== 0 && !wantsReload && !wantsOverheat;
-    const wantsAds = (flags & PLAYER_FLAG_ADS) !== 0 && !wantsSprint && !wantsReload && !wantsOverheat;
-    avatar.adsBlend = approachBlend(avatar.adsBlend ?? 0, wantsAds ? 1 : 0, ADS_BLEND_SPEED, deltaSeconds);
-    avatar.sprintBlend = approachBlend(avatar.sprintBlend ?? 0, wantsSprint ? 1 : 0, SPRINT_BLEND_SPEED, deltaSeconds);
-    avatar.reloadBlend = approachBlend(avatar.reloadBlend ?? 0, wantsReload ? 1 : 0, RELOAD_BLEND_SPEED, deltaSeconds);
-    avatar.overheatBlend = approachBlend(avatar.overheatBlend ?? 0, wantsOverheat ? 1 : 0, OVERHEAT_BLEND_SPEED, deltaSeconds);
     const targetPitch = avatar.viewPitch ?? 0;
     const startingPitch = Number.isFinite(avatar.aimPitch) ? (avatar.aimPitch as number) : targetPitch;
     avatar.aimPitch = approachBlend(startingPitch, targetPitch, AIM_PITCH_BLEND_SPEED, deltaSeconds);
-    const recoilPitch = (avatar.recoilPitch ?? 0) * Math.exp(-RECOIL_DECAY_SPEED * Math.max(0, deltaSeconds));
-    const recoilYaw = (avatar.recoilYaw ?? 0) * Math.exp(-RECOIL_DECAY_SPEED * Math.max(0, deltaSeconds));
-    avatar.recoilPitch = Math.abs(recoilPitch) < 1e-4 ? 0 : recoilPitch;
-    avatar.recoilYaw = Math.abs(recoilYaw) < 1e-4 ? 0 : recoilYaw;
     const scale = weaponScaleForSlot(avatar.weaponSlot);
     const lengthScale = scale.length;
     const adsBlend = avatar.adsBlend ?? 0;
@@ -1759,6 +1639,7 @@ export const createRemoteAvatarManager = ({
         resolveAvatarWeaponOffset(avatar),
         avatar.handBone
       );
+      equipRigWeapon(avatar);
       updateHandGripBindings(avatar);
       if (!avatar.weaponModelKey) {
         void requestWeaponModel(avatar, avatar.weaponSlot);
@@ -1794,6 +1675,7 @@ export const createRemoteAvatarManager = ({
         resolveAvatarWeaponOffset(avatar),
         avatar.handBone
       );
+      equipRigWeapon(avatar);
       updateHandGripBindings(avatar);
       if (!avatar.weaponModelKey) {
         void requestWeaponModel(avatar, avatar.weaponSlot);
@@ -1869,9 +1751,28 @@ export const createRemoteAvatarManager = ({
       avatar.triggerPull = approachBlend(pull, 0, TRIGGER_PULL_DECAY_SPEED, deltaSeconds);
       applyAvatarRootPosition(avatar);
       applyCrouchPose(avatar);
-      applyHandGripPose(avatar);
       applyDeathPose(avatar);
-      updateWeaponPose(avatar, deltaSeconds);
+      updatePoseBlends(avatar, deltaSeconds);
+      updateShield(avatar, deltaSeconds);
+      if (!avatar.rig) {
+        applyHandGripPose(avatar);
+        updateWeaponPose(avatar, deltaSeconds);
+        continue;
+      }
+      avatar.rig.update(deltaSeconds, {
+        velocity: avatar.velocity ?? { x: 0, y: 0, z: 0 },
+        viewYaw: avatar.viewYaw ?? 0,
+        viewPitch: avatar.viewPitch ?? 0,
+        crouched: wantsCrouch,
+        alive: !isDead,
+        ads: avatar.adsBlend ?? 0,
+        sprint: avatar.sprintBlend ?? 0,
+        reload: avatar.reloadBlend ?? 0,
+        overheat: avatar.overheatBlend ?? 0,
+        recoilPitch: avatar.recoilPitch ?? 0,
+        recoilYaw: avatar.recoilYaw ?? 0
+      });
+      applyHandGripPose(avatar);
     }
   };
 
@@ -1892,6 +1793,20 @@ export const createRemoteAvatarManager = ({
     avatar.recoilPitch = nextPitch;
     avatar.recoilYaw = nextYaw;
     avatar.triggerPull = 1;
+  };
+
+  const getMuzzlePosition = (clientId: string) => {
+    const avatar = avatars.get(clientId);
+    if (!avatar?.rig || !avatar.weaponModelKey || !three.Vector3) {
+      return null;
+    }
+    const { muzzle } = resolveWeaponModelForSlot(avatar.weaponSlot).hold;
+    const weapon = avatar.weapon as unknown as Object3D;
+    weapon.updateWorldMatrix(true, false);
+    const point = new three.Vector3() as unknown as Vector3Like;
+    point.set(muzzle[0], muzzle[1], muzzle[2]);
+    const world = weapon.localToWorld(point as never) as unknown as Vector3Like;
+    return { x: world.x, y: world.y, z: world.z };
   };
 
   const setAimDebugEnabled = (enabled: boolean) => {
@@ -1971,6 +1886,7 @@ export const createRemoteAvatarManager = ({
     setCatalog,
     setNameplatesVisible,
     pulseWeaponRecoil,
+    getMuzzlePosition,
     setAimDebugEnabled,
     update,
     prune,
