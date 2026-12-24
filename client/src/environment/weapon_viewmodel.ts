@@ -1,6 +1,7 @@
 import { createGltfLoader } from '../assets/gltf_loader';
 import type { CameraLike, Object3DLike, SceneLike, Vector3Like } from '../types';
-import { resolveWeaponModelSpec } from '../weapons/model_catalog';
+import { resolveWeaponModelSpec, type WeaponModelSpec } from '../weapons/model_catalog';
+import { createViewmodelHands } from './viewmodel_hands';
 
 const BASE_URL = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
 const NORMALIZED_BASE = BASE_URL.endsWith('/') ? BASE_URL : `${BASE_URL}/`;
@@ -40,6 +41,15 @@ const applyTransform = (
   object.rotation.z = pose.rotation[2];
   if (object.scale) {
     object.scale.set(pose.scale, pose.scale, pose.scale);
+  }
+};
+
+/** Puts the hands inside the gun model, so they move, hide and are disposed of with it. */
+const addHands = (root: Object3DLike, spec: WeaponModelSpec) => {
+  try {
+    root.add?.(createViewmodelHands(spec) as unknown as Object3DLike);
+  } catch (error) {
+    console.warn('weapon viewmodel has no hands', error);
   }
 };
 
@@ -91,6 +101,7 @@ export const loadWeaponViewmodel = async ({
           return;
         }
         applyTransform(root, weaponId);
+        addHands(root as unknown as Object3DLike, spec);
         if (attach) {
           attachWeaponViewmodel(scene, camera, root as unknown as Object3DLike);
         }

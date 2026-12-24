@@ -48,7 +48,7 @@ Remote players are drawn slightly in the past. See `docs/NETCODE.md`.
 ## Players and weapons
 
 - Characters: 11 GLBs in `client/public/assets/characters/ultimate_modular_men`, each with 62 joints and 24 clips. `client/src/players/remote_avatars.ts` loads, clones and animates them. `avatar_rig.ts` layers aim and movement poses, and `hand_grip.ts` attaches weapons using `weapon_mounts.json`.
-- The first-person weapon is a separate model attached to the camera (`client/src/environment/weapon_viewmodel.ts`).
+- The first-person weapon is a separate model attached to the camera (`client/src/environment/weapon_viewmodel.ts`). Its hands are a mesh made in code inside that model (`docs/WEAPONS.md`): one draw call, about 1,700 triangles.
 
 ### Compressed models
 
