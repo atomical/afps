@@ -1,4 +1,5 @@
 import type { CameraLike, Object3DLike } from '../types';
+import { isViewmodelHands } from './viewmodel_hands';
 
 type Vec3 = { x: number; y: number; z: number };
 type VectorLike = Vec3 & { set: (x: number, y: number, z: number) => unknown };
@@ -31,7 +32,7 @@ export const findMuzzleLocal = (root: Object3DLike, scratch: VectorLike): Vec3 |
   root.traverse((child) => {
     const node = child as unknown as MuzzleNode;
     const positions = node.geometry?.getAttribute?.('position');
-    if (!positions || !node.localToWorld) {
+    if (!positions || !node.localToWorld || isViewmodelHands(child)) {
       return;
     }
     for (let i = 0; i < positions.count; i += 1) {

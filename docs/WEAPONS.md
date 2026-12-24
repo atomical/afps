@@ -8,12 +8,27 @@ This project uses a shared, data-driven weapon configuration that is loaded by b
    - Required fields: `id`, `displayName`, `maxAmmoInMag`, `cooldownSeconds`, `fireMode`, `ejectShellsWhileFiring`, `reloadSeconds`, `sfxProfile`, `casingEject`, `sounds`.
 2. **Add the weapon to `slots`** if it should be selectable by players.
 3. **Client viewmodel/worldmodel mapping**:
-   - Update `client/src/environment/weapon_viewmodel.ts` and `client/src/players/remote_avatars.ts` to point the new `id` to a weapon model.
+   - Add the new `id` to `WEAPON_MODELS_BY_ID` in `client/src/weapons/model_catalog.ts`, which maps it to a weapon model for both the first-person view and remote players.
+   - A new model file also needs an entry in `HOLD_BY_FILE` (how characters hold it) and `HANDS_BY_FILE` (first-person hands, see below).
    - The default project models come from Kenney Blaster Kit under `client/public/assets/weapons/cc0/kenney_blaster_kit/`.
    - Remote avatars attach the worldmodel to the character `handBone` (from the character catalog) and apply `weaponOffset` as a local delta.
 4. **SFX profile**:
    - Pick an existing `sfxProfile` from `client/src/weapons/sfx.ts` or add a new profile there.
 5. **Run tests** to ensure validation passes.
+
+## First-Person Hands
+
+`client/src/environment/viewmodel_hands.ts` builds the player's hands and sleeves in code: one mesh with vertex colours, no asset. `loadWeaponViewmodel` puts it inside the gun model, so it moves with the gun, is outlined and disposed of with it, and shows in the kill cam. If the hands cannot be built, the gun is shown without them.
+
+`HANDS_BY_FILE` in `model_catalog.ts` places them per model file, in the model's own units:
+
+- `trigger` is the right hand. `support` is the left hand and may be left out, as on the small pistol.
+- `at` is the middle of a handle (`wrap`) or the underside of a fore-end (`cradle`). The half widths, `halfDepth` and `height` are the size of the part being held. The hand itself has the same size on every gun.
+- `tilt` leans the bottom of a handle back. `arm` points from the wrist to the elbow and has to lead out of the bottom of the view.
+
+Some grips are below the view when held at the hip (`blaster-a`, `blaster-e`), so their support hand is placed where it shows. Aiming zooms the view, which pushes most hands further out of it.
+
+Code that measures the gun, such as the muzzle search, must skip nodes for which `isViewmodelHands` is true. `client/tests/environment/viewmodel_hands.test.ts` fails if a configured weapon has no model entry, its hands are out of view at the hip, they come near the crosshair, or a sleeve ends inside the view. It cannot tell whether a grip looks right, so look at a new gun in the game too.
 
 ## Casing Replication
 

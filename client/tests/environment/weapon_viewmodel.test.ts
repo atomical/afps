@@ -1,4 +1,6 @@
+import * as THREE from 'three';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { isViewmodelHands } from '../../src/environment/viewmodel_hands';
 import { loadWeaponViewmodel } from '../../src/environment/weapon_viewmodel';
 
 let loadMock: ReturnType<typeof vi.fn>;
@@ -114,6 +116,41 @@ describe('loadWeaponViewmodel', () => {
     await loadWeaponViewmodel({ scene: scene as unknown as any, camera: camera as unknown as any, weaponId: 'rifle' });
 
     expect(warn).toHaveBeenCalledWith('weapon viewmodel load skipped', expect.any(Error));
+    warn.mockRestore();
+  });
+
+  const loadGun = async (gun: THREE.Group) => {
+    loadMock.mockImplementation((_file: string, onLoad: (gltf: { scene: THREE.Group }) => void) => {
+      onLoad({ scene: gun });
+    });
+    return loadWeaponViewmodel({
+      scene: makeScene() as never,
+      camera: makeCamera() as never,
+      weaponId: 'AR_556',
+      attach: false
+    });
+  };
+
+  it('puts hands inside the gun, made anew for each load', async () => {
+    const first = new THREE.Group();
+    const second = new THREE.Group();
+    await loadGun(first);
+    await loadGun(second);
+    const [handsA, handsB] = [first, second].map((gun) => gun.children.find(isViewmodelHands) as THREE.Mesh);
+    expect(handsA).toBeDefined();
+    // The gun's owner disposes of everything inside it, so nothing here may be shared.
+    expect(handsA!.geometry).not.toBe(handsB!.geometry);
+    expect(handsA!.material).not.toBe(handsB!.material);
+  });
+
+  it('still returns the gun when the hands cannot be made', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const gun = new THREE.Group();
+    gun.add = () => {
+      throw new Error('no hands');
+    };
+    expect(await loadGun(gun)).toBe(gun);
+    expect(warn).toHaveBeenCalledWith('weapon viewmodel has no hands', expect.any(Error));
     warn.mockRestore();
   });
 });
