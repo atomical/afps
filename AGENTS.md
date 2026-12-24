@@ -1,1 +1,2 @@
 - Always run the full test suite at the end of a round.
+- Push finished work to `main` on GitHub automatically, without asking, once the full test suite has run.

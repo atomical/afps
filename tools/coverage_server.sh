@@ -10,9 +10,12 @@ root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 build_dir="$root_dir/server/build-coverage"
 out_dir="$root_dir/server/coverage"
 
+# The server is multi-threaded. Without atomic updates the counters get corrupted and gcovr stops.
+coverage_flags="--coverage -fprofile-update=atomic"
+
 cmake -S "$root_dir/server" -B "$build_dir" \
   -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_CXX_FLAGS="--coverage" \
+  -DCMAKE_CXX_FLAGS="$coverage_flags" \
   -DCMAKE_EXE_LINKER_FLAGS="--coverage"
 
 cmake --build "$build_dir"

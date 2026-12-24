@@ -34,6 +34,7 @@ test('time-to-interactive meets budget', async ({ page }) => {
 });
 
 test('frame time stays within budget', async ({ page }) => {
+  test.skip(process.env.GITHUB_ACTIONS === 'true', 'GitHub runners have no graphics card');
   const budgets = loadBudgets();
   const maxMs = scaleBudget(budgets.frameTime?.maxMs ?? 16.6);
   const sampleFrames = budgets.frameTime?.sampleFrames ?? 120;

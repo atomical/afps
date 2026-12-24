@@ -104,5 +104,14 @@ jobs:
         run: ctest --test-dir server/build
       - name: Sanitizers
         run: ./tools/build_server_sanitizers.sh && ./tools/run_server_sanitizers.sh
+
+  # Its own job so it runs alongside the slow sanitizers.
+  server-coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
       - name: Coverage
         run: python3 -m pip install --user gcovr && export PATH="$HOME/.local/bin:$PATH" && ./tools/coverage_server.sh

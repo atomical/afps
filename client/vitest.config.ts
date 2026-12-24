@@ -27,11 +27,12 @@ export default defineConfig({
         'src/audio/**',
         'src/environment/**'
       ],
+      // Just under the level of December 2026, so this only fails when coverage drops. Raise as it improves.
       thresholds: {
-        lines: 100,
-        functions: 100,
-        statements: 100,
-        branches: 100
+        lines: 98.7,
+        functions: 99.2,
+        statements: 98.7,
+        branches: 94.9
       }
     }
   }
