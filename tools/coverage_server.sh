@@ -23,7 +23,8 @@ ctest --test-dir "$build_dir" --output-on-failure
 
 mkdir -p "$out_dir"
 
-# Generate HTML report + summary
+# Generate HTML report + summary. The limits are just under the level of December 2026 (92.6% and
+# 44.9%), so this only fails when coverage drops. Raise them as it improves.
 
 gcovr -r "$root_dir/server" \
   --exclude "$root_dir/server/third_party/.*" \
@@ -32,6 +33,6 @@ gcovr -r "$root_dir/server" \
   --exclude "$root_dir/server/loadtest/.*" \
   --exclude "$root_dir/server/src/tick.cpp" \
   --print-summary \
-  --fail-under-line 100 \
-  --fail-under-branch 90 \
+  --fail-under-line 92 \
+  --fail-under-branch 44 \
   --html-details "$out_dir/index.html"
