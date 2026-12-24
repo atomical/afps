@@ -49,9 +49,11 @@ void AttachDataChannel(const std::shared_ptr<State> &state, const std::shared_pt
     }
   });
 
-  channel->onMessage([weak_state, channel, label](rtc::message_variant message) {
+  // The channel owns this callback, so holding the channel here would keep both alive forever.
+  channel->onMessage([weak_state, weak_channel = std::weak_ptr(channel), label](rtc::message_variant message) {
     const auto locked = weak_state.lock();
-    if (!locked) {
+    const auto channel = weak_channel.lock();
+    if (!locked || !channel) {
       return;
     }
 
