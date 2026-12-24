@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <random>
 
 TEST_CASE("GenerateMapWorld is deterministic for seed") {
@@ -222,4 +223,18 @@ TEST_CASE("GenerateMapWorld static mode loads colliders from manifest") {
   CHECK(generated.pickups.size() >= 6);
   CHECK_FALSE(generated.building_prefab_ids.empty());
   CHECK_FALSE(generated.static_mesh_instances.empty());
+}
+
+TEST_CASE("GenerateMapWorld static mode keeps an empty map empty") {
+  const auto path = std::filesystem::temp_directory_path() / "afps_empty_map_test.json";
+  std::ofstream(path) << R"({"version":1,"placements":[]})";
+  afps::world::MapWorldOptions options;
+  options.mode = afps::world::MapWorldMode::Static;
+  options.static_manifest_path = path.string();
+
+  const auto generated = afps::world::GenerateMapWorld(afps::sim::kDefaultSimConfig, 7u, 60, options);
+  std::filesystem::remove(path);
+  CHECK(generated.collision_world.colliders.empty());
+  CHECK(generated.static_mesh_instances.empty());
+  CHECK(generated.pickups.size() == 6);
 }

@@ -645,7 +645,8 @@ bool ParseStaticManifest(const std::string &manifest_path,
     building.scale = placement.scale;
     buildings.push_back(building);
   }
-  return !buildings.empty();
+  // A map without buildings is still the map that was asked for.
+  return true;
 }
 
 void AppendFallbackPickups(GeneratedMapWorld &generated,
