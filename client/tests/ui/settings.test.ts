@@ -143,7 +143,7 @@ describe('settings overlay', () => {
       fov: 80,
       resolutionScale: 0.75,
       autoResolution: true,
-      outlines: false
+      outlines: true
     });
   });
 

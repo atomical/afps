@@ -15,7 +15,7 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
   fov: 70,
   resolutionScale: 1,
   autoResolution: false,
-  outlines: true
+  outlines: false
 };
 
 // Beyond two device pixels per CSS pixel the extra detail is hard to see, but every pixel costs time.
@@ -36,7 +36,7 @@ export const normalizeGraphicsSettings = (value: unknown): GraphicsSettings => {
       DEFAULT_GRAPHICS_SETTINGS.resolutionScale
     ),
     autoResolution: record.autoResolution === true,
-    outlines: record.outlines !== false
+    outlines: record.outlines === true
   };
 };
 

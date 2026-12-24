@@ -160,7 +160,7 @@ export const createProceduralCloudLayer = ({
   cloudTexture.minFilter = three.NearestFilter;
   cloudTexture.magFilter = three.NearestFilter;
   cloudTexture.generateMipmaps = false;
-  (cloudTexture as unknown as { colorSpace?: unknown }).colorSpace = three.SRGBColorSpace;
+  cloudTexture.colorSpace = three.SRGBColorSpace;
   cloudTexture.needsUpdate = true;
 
   const materials = [

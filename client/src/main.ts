@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutlinePass } from 'three/examples/jsm/postprocessing/OutlinePass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { startApp } from './bootstrap';
 import { describeConnectFailure } from './net/connect_refused';
 import { connectIfConfigured } from './net/runtime';
@@ -89,6 +90,7 @@ const three = {
   EffectComposer,
   RenderPass,
   OutlinePass,
+  OutputPass,
   Vector2: THREE.Vector2
 };
 

@@ -323,12 +323,20 @@ describe('createApp', () => {
     expect(viewmodelPass.edgeThickness).toBeGreaterThan(outlinePasses[0].edgeThickness ?? 0);
   });
 
-  it('draws without the outline passes, in the same colours, when outlines are off', () => {
-    const three = { ...createFakeThree(), LinearSRGBColorSpace: 'linear' };
+  it('converts the outlined picture for the screen in the last pass', () => {
+    class OutputPass {}
+    const three = { ...createFakeThree(), OutputPass };
+    createApp({ three, canvas: document.createElement('canvas'), width: 640, height: 480, devicePixelRatio: 1 });
+    expect(FakeEffectComposer.instances[0]!.passes.at(-1)).toBeInstanceOf(OutputPass);
+  });
+
+  it('skips the outline passes unless outlines are on', () => {
+    const three = createFakeThree();
     const canvas = document.createElement('canvas');
     const app = createApp({ three, canvas, width: 640, height: 480, devicePixelRatio: 1 });
     const composer = FakeEffectComposer.instances[0]!;
     const renderer = app.state.renderer;
+    app.setOutlinesEnabled(true);
     app.renderFrame(0.016, 1000);
     expect(composer.renderCalls).toBe(1);
 
@@ -337,8 +345,7 @@ describe('createApp', () => {
     app.setOutlinesEnabled(false);
     app.renderFrame(0.016, 1016);
     expect(composer.renderCalls).toBe(1);
-    expect(colorSpaces).toEqual(['linear']);
-    expect(renderer.outputColorSpace).toBe(three.SRGBColorSpace);
+    expect(colorSpaces).toEqual([three.SRGBColorSpace]);
 
     app.setOutlinesEnabled(true);
     app.renderFrame(0.016, 1032);
@@ -2118,8 +2125,7 @@ describe('createApp', () => {
     const newFx = spawnAll();
 
     let drawn: Record<string, unknown> | null = null;
-    const composer = FakeEffectComposer.instances[0]!;
-    vi.spyOn(composer, 'render').mockImplementation(() => {
+    vi.spyOn(app.state.renderer, 'render').mockImplementation(() => {
       drawn = {
         position: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
         rotation: { x: camera.rotation.x, y: camera.rotation.y, z: camera.rotation.z },

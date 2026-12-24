@@ -348,6 +348,10 @@ export const createApp = ({
     applyViewmodelOutline(viewPass);
     viewmodelOutlinePass = viewPass;
     composer.addPass(viewPass);
+    // The passes above work in linear colour. This converts the result for the screen.
+    if (three.OutputPass) {
+      composer.addPass(new three.OutputPass());
+    }
     refreshOutlineSelection();
   }
 
@@ -392,7 +396,7 @@ export const createApp = ({
     texture.minFilter = three.NearestFilter;
     texture.magFilter = three.NearestFilter;
     texture.generateMipmaps = false;
-    (texture as unknown as { colorSpace?: unknown }).colorSpace = three.SRGBColorSpace;
+    texture.colorSpace = three.SRGBColorSpace;
     texture.needsUpdate = true;
     return texture;
   };
@@ -589,7 +593,7 @@ export const createApp = ({
     }
   };
 
-  let outlinesEnabled = true;
+  let outlinesEnabled = false;
   const setOutlinesEnabled = (enabled: boolean) => {
     outlinesEnabled = enabled;
   };
@@ -597,11 +601,6 @@ export const createApp = ({
   const drawScene = () => {
     if (composer && outlinesEnabled) {
       composer.render();
-    } else if (composer && three.LinearSRGBColorSpace) {
-      // The composer shows linear colours as they are. Match it, so that only the outlines go.
-      renderer.outputColorSpace = three.LinearSRGBColorSpace;
-      renderer.render(scene, camera);
-      renderer.outputColorSpace = three.SRGBColorSpace;
     } else {
       renderer.render(scene, camera);
     }

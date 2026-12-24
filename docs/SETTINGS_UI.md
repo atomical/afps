@@ -53,7 +53,7 @@ Net stats and FX toggles are not in settings.
 - `Field of view`: vertical, 55 to 95 degrees, default 70. Aiming zooms by the same factor from any value. The gun keeps its size and place on screen (`client/src/environment/viewmodel_fov.ts`). Kill cam replays use the viewer's value.
 - `Resolution`: 50% to 100% of the display, which is capped at two device pixels per CSS pixel.
 - `Automatic resolution`: off by default. Lowers the resolution further, down to half, below about 48 frames per second. See `client/src/rendering/auto_resolution.ts` for how it avoids switching back and forth.
-- `Outlines`: on by default. Off skips the outline passes, which cost more than the rest of the frame.
+- `Outlines`: off by default. On adds the outline passes, which cost more than the rest of the frame.
 - Persistence key: `afps.graphics.settings`
 
 ### Loadout

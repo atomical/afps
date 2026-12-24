@@ -40,6 +40,7 @@ export const createReplayFx = (three: ThreeLike, parent: Object3DLike): ReplayFx
     const texture: DataTextureLike = new three.DataTexture(pixels.data, pixels.width, pixels.height);
     texture.minFilter = three.NearestFilter;
     texture.magFilter = three.NearestFilter;
+    texture.colorSpace = three.SRGBColorSpace;
     texture.needsUpdate = true;
     const material = unlitMaterial(color);
     Object.assign(material, { map: texture, transparent: true, depthWrite: false });

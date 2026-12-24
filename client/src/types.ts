@@ -69,6 +69,7 @@ export interface DataTextureLike {
   minFilter?: unknown;
   magFilter?: unknown;
   generateMipmaps?: boolean;
+  colorSpace?: unknown;
   needsUpdate?: boolean;
 }
 
@@ -134,11 +135,11 @@ export interface ThreeLike {
   DataTexture: new (data: Uint8Array, width: number, height: number) => DataTextureLike;
   NearestFilter: unknown;
   SRGBColorSpace: unknown;
-  LinearSRGBColorSpace?: unknown;
   NoToneMapping: unknown;
   Vector2?: new (x: number, y: number) => Vector2Like;
   EffectComposer?: new (renderer: RendererLike) => EffectComposerLike;
   RenderPass?: new (scene: SceneLike, camera: CameraLike) => unknown;
+  OutputPass?: new () => unknown;
   OutlinePass?: new (resolution: Vector2Like, scene: SceneLike, camera: CameraLike) => OutlinePassLike;
 }
 

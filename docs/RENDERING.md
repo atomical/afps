@@ -22,15 +22,16 @@ How a frame is drawn today. Three.js r164, WebGL 2. Settings live in `DEFAULTS` 
 
 ## Passes
 
-`main.ts` passes in `EffectComposer`, `RenderPass` and `OutlinePass`. The composer then runs:
+By default the renderer draws the scene straight to the canvas, with MSAA. The `Outlines` graphics setting (off by default, it takes about half of each frame) switches to a composer. `main.ts` passes in `EffectComposer`, `RenderPass`, `OutlinePass` and `OutputPass`, and the composer runs:
 
 1. `RenderPass`: the scene.
 2. One `OutlinePass` per team colour (two). They only ever select the local debug cube, so with the cube hidden they have nothing to outline. The hit-confirm flash changes these passes too, and is therefore only visible with the cube.
 3. One `OutlinePass` for the first-person weapon: near-black, thicker.
+4. `OutputPass`: converts linear colour to sRGB for the screen, so both paths show the same colours.
 
 Outline passes work at half resolution. Other players are not outlined. Without the composer classes (as in unit tests) the renderer draws the scene directly. `docs/OUTLINES.md` compares outline techniques.
 
-There is no `OutputPass`, bloom or anti-aliasing pass. The canvas asks for MSAA, but the composer draws into its own targets.
+There is no bloom or anti-aliasing pass, and the canvas's MSAA does not reach the composer's own targets. Colour textures made in code need `colorSpace = SRGBColorSpace`, or they look washed out.
 
 ## Frame order
 
@@ -69,7 +70,6 @@ Files in `client/public` are all shipped. Keep source files (FBX and the like) i
 
 ## Known gaps
 
-- Colours reach the screen without sRGB conversion, so everything is darker and more saturated than its configured value: the `0x86bff0` sky shows as `rgb(61, 133, 222)`. The composer renders in linear colour and has no `OutputPass` to convert it. Adding one is easy but changes the look of the whole game, so lights and colours would need another pass.
 - No shadows, and no level of detail or instancing for map prefabs.
 - Remote players have no outline or team colour in the scene.
 - The three outline passes run even when nothing is selected for two of them. `OutlinePass` returns early in that case, so the cost is small.

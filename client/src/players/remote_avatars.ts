@@ -523,6 +523,7 @@ export const createRemoteAvatarManager = ({
     }
     drawNameplate(ctx, label);
     const texture = new three.CanvasTexture(canvas);
+    texture.colorSpace = three.SRGBColorSpace;
     texture.needsUpdate = true;
     const material = new three.SpriteMaterial({
       map: texture,
@@ -1074,6 +1075,7 @@ export const createRemoteAvatarManager = ({
       loader.load(
         skinUrl,
         (texture) => {
+            texture.colorSpace = three.SRGBColorSpace;
             const applyTexture = (node: Object3DLike) => {
               const anyNode = node as unknown as { material?: { map?: DataTextureLike; needsUpdate?: boolean } };
               if (anyNode.material) {
