@@ -42,7 +42,7 @@ include(FetchContent)
 FetchContent_Declare(
   rapidcheck
   GIT_REPOSITORY https://github.com/emil-e/rapidcheck.git
-  GIT_TAG 9e4a55d77bffdd08fd4bd6bad5f93153a721d836
+  GIT_TAG 2c3c4365aca21ef4e612768fdc95b1ce8b39a651
 )
 FetchContent_MakeAvailable(rapidcheck)
 

@@ -6,17 +6,22 @@ on:
 
 jobs:
   codegen:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y flatbuffers-compiler
+        # The version in server/CMakeLists.txt. Ubuntu's own package is older and generates different code.
+        run: |
+          curl -fsSL -o flatc.zip 'https://github.com/google/flatbuffers/releases/download/v25.12.19/Linux.flatc.binary.g++-13.zip'
+          unzip -q flatc.zip -d "$RUNNER_TEMP/flatc"
+          chmod +x "$RUNNER_TEMP/flatc/flatc"
+          echo "$RUNNER_TEMP/flatc" >> "$GITHUB_PATH"
       - name: Check FlatBuffers bindings
         run: ./tools/check_flatbuffers.sh
 
   client:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,6 +41,7 @@ jobs:
         working-directory: client
         run: npm test
       - name: UI tests
+        if: ${{ !cancelled() }}
         working-directory: client
         env:
           VITE_SIGNALING_URL: http://localhost:8443
@@ -45,13 +51,15 @@ jobs:
           VITE_DEBUG_MAP_STATS: true
         run: npm run test:ui
       - name: Perf budgets
+        if: ${{ !cancelled() }}
         run: ./tools/perf_check.sh
       - name: Build
+        if: ${{ !cancelled() }}
         working-directory: client
         run: npm run build
 
   map-parity:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -82,7 +90,7 @@ jobs:
         run: npm run test:match
 
   server:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
